@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"shinkansen/internal/config"
@@ -24,12 +25,18 @@ type uciEngine struct {
 	other    chan string // non-info, non-bestmove lines
 	bestmove chan string
 
-	mu        sync.Mutex
-	info      Info
-	smu       sync.Mutex // serialises searches
-	pondering bool
-	ponderKey string
+	mu          sync.Mutex
+	info        Info
+	smu         sync.Mutex // serialises searches
+	pondering   bool
+	ponderKey   string
+	infoStrings sync.Map // "info string" lines already logged
+	// ponderNow mirrors pondering for readers outside the search lock.
+	ponderNow atomic.Bool
 }
+
+// Pondering reports whether the engine is searching on the opponent's time.
+func (e *uciEngine) Pondering() bool { return e.ponderNow.Load() }
 
 func newUCI(p *process, cfg config.EngineConfig, log Logger) (*uciEngine, error) {
 	e := &uciEngine{
@@ -50,7 +57,11 @@ func (e *uciEngine) handle(line string) {
 	switch {
 	case strings.HasPrefix(line, "info "):
 		if strings.HasPrefix(line, "info string") {
-			e.log("engine: %s", line)
+			// Engines repeat these (Stockfish prints its NNUE/thread setup on
+			// every search); log each distinct message once.
+			if _, seen := e.infoStrings.LoadOrStore(line, true); !seen {
+				e.log("engine: %s", line)
+			}
 			return
 		}
 		e.parseInfo(line)
@@ -219,6 +230,7 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 	if e.pondering && e.ponderKey == key && len(req.SearchMoves) == 0 {
 		// Opponent played the expected move: convert the ponder search.
 		e.pondering = false
+		e.ponderNow.Store(false)
 		e.resetInfo()
 		_ = e.p.send("ponderhit")
 		line, err = e.waitBestmove(ctx)
@@ -243,6 +255,9 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		moves := append(append([]string{}, req.Moves...), res.Move, res.PonderMove)
 		e.ponderKey = positionCommand(req.InitialFEN, moves)
 		e.pondering = true
+		e.ponderNow.Store(true)
+		// Stats shown from here on belong to the ponder search.
+		e.resetInfo()
 		l := req.Limits
 		// Our clock after this move: what this search spent comes off and the
 		// increment goes on. After ponderhit the engine keeps these clocks, so
@@ -304,6 +319,7 @@ func (e *uciEngine) stopPonderLocked() {
 		e.log("engine did not answer stop while pondering")
 	}
 	e.pondering = false
+	e.ponderNow.Store(false)
 }
 
 func (e *uciEngine) StopPondering() {

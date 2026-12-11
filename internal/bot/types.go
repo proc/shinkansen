@@ -49,6 +49,7 @@ type GameView struct {
 	StartedAt      time.Time     `json:"started_at"`
 	Chat           []ChatMessage `json:"chat,omitempty"`
 	Correspondence bool          `json:"correspondence"`
+	Live           *EngineStats  `json:"live,omitempty"`
 }
 
 type GameRecord struct {
@@ -146,4 +147,21 @@ func formatClock(limit, inc int) string {
 		return "¾+" + itoa(inc)
 	}
 	return itoa(limit) + "s+" + itoa(inc)
+}
+
+// EngineStats is the engine's current search, updated while it thinks or
+// ponders. Eval is from our side's point of view; PV is in SAN where the
+// position is known.
+type EngineStats struct {
+	Mode       string   `json:"mode"`                  // thinking|pondering|idle
+	PonderMove string   `json:"ponder_move,omitempty"` // expected reply, SAN
+	Eval       string   `json:"eval,omitempty"`
+	Depth      int      `json:"depth,omitempty"`
+	SelDepth   int      `json:"seldepth,omitempty"`
+	Nodes      int64    `json:"nodes,omitempty"`
+	NPS        int64    `json:"nps,omitempty"`
+	TimeMs     int64    `json:"time,omitempty"`
+	HashFull   int      `json:"hashfull,omitempty"`
+	TBHits     int64    `json:"tbhits,omitempty"`
+	PV         []string `json:"pv,omitempty"`
 }

@@ -199,7 +199,9 @@ func runFakeGame(t *testing.T, engineCfg config.EngineConfig) {
 		if r.Result != "win" || r.Color != "white" || r.Opponent != "Human1" {
 			t.Errorf("unexpected record %+v", r)
 		}
-		if r.Moves < 16 {
+		// The fake opponent plays its first legal move, so a lucky engine can
+		// mate it early; just make sure a real game was played.
+		if r.Moves < 8 {
 			t.Errorf("game too short: %d plies", r.Moves)
 		}
 	case <-time.After(60 * time.Second):

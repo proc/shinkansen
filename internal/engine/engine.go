@@ -196,3 +196,9 @@ func isStartpos(fen string) bool {
 }
 
 const StartFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+// PonderReporter is implemented by engines that can ponder; Pondering is
+// safe to call from any goroutine.
+type PonderReporter interface {
+	Pondering() bool
+}

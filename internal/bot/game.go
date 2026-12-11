@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,12 @@ type gameRunner struct {
 	full  *lichess.GameFull
 	view_ GameView
 	chat  []ChatMessage
+
+	// For the live engine stats poller (guarded by mu).
+	liveEng     engine.Engine
+	livePos     *chess.Position // current position, nil for unsupported variants
+	liveOurMove string          // our last move (UCI)
+	livePonder  string          // the reply the engine expects (UCI)
 
 	// owned by the run goroutine
 	me             string // "white"|"black"
@@ -127,6 +134,7 @@ func (g *gameRunner) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cfg := g.b.cfgSnapshot()
+	go g.pollEngineStats(ctx)
 
 	for attempt := 0; ; attempt++ {
 		over, err := g.playStream(ctx, cfg)
@@ -280,6 +288,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 			return err
 		}
 		g.eng = eng
+		g.setLiveEngine(eng)
 		g.b.mu.Lock()
 		g.b.engineName = eng.Name()
 		g.b.mu.Unlock()
@@ -377,6 +386,12 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		g.lastChange = time.Now()
 	}
 	g.rebuildBoard()
+	g.mu.Lock()
+	g.livePos = nil
+	if g.board != nil {
+		g.livePos = g.board.Position()
+	}
+	g.mu.Unlock()
 	// Log the opponent's move (our own moves are logged with engine stats).
 	if n := len(moves); prevMoves > 0 && n == prevMoves+1 && g.plyIsWhite(n-1) != (g.me == "white") {
 		g.logf("info", "%s %s played by %s", g.moveLabel(n-1), g.sanAt(n-1, moves[n-1]), g.opponent().DisplayName())
@@ -525,6 +540,9 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	if err != nil {
 		return
 	}
+	g.mu.Lock()
+	g.liveOurMove, g.livePonder = res.Move, res.PonderMove
+	g.mu.Unlock()
 	g.recordMoveInfo(res)
 	if offerDraw {
 		g.logf("info", "Offering draw")
@@ -539,6 +557,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 
 func (g *gameRunner) recordMoveInfo(res *engine.Result) {
 	in := res.Info
+	pos := g.currentPos()
 	g.updateView(func(v *GameView) {
 		v.MoveSource = in.Source
 		if in.Score != nil {
@@ -546,51 +565,146 @@ func (g *gameRunner) recordMoveInfo(res *engine.Result) {
 		}
 		v.Depth, v.NPS = in.Depth, in.NPS
 		v.PV = in.PV
+		if in.Source == "" || in.Source == "engine" {
+			v.Live = statsFrom(in, "idle", pos, nil)
+		}
 	})
-	g.logf("info", "%s", g.describeMove(res))
+	// Search statistics go to the live engine panel, not the activity log.
+	msg := fmt.Sprintf("%s %s", g.moveLabel(len(g.state.MoveList())), g.sanFor(res.Move))
+	if src := in.Source; src != "" && src != "engine" {
+		msg += " (" + src + ")"
+	}
+	g.logf("info", "%s", msg)
 }
 
-// describeMove formats our move and its search stats for the activity log,
-// like lichess-bot prints them: number, SAN, source, eval, depth, nodes,
-// speed, time, hash and principal variation.
-func (g *gameRunner) describeMove(res *engine.Result) string {
-	in := res.Info
-	ply := len(g.state.MoveList())
-	parts := []string{fmt.Sprintf("%s %s", g.moveLabel(ply), g.sanFor(res.Move))}
-	src := in.Source
-	if src == "" {
-		src = "engine"
-	}
-	parts = append(parts, "source: "+src)
-	if in.Score != nil {
-		parts = append(parts, "eval: "+in.Score.String())
-	}
-	if in.Depth > 0 {
-		d := fmt.Sprint(in.Depth)
-		if in.SelDepth > 0 {
-			d += fmt.Sprintf("/%d", in.SelDepth)
+func (g *gameRunner) currentPos() *chess.Position {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.livePos
+}
+
+func (g *gameRunner) setLiveEngine(e engine.Engine) {
+	g.mu.Lock()
+	g.liveEng = e
+	g.mu.Unlock()
+}
+
+// pollEngineStats copies the engine's current search info into the game
+// view a few times a second while it thinks or ponders.
+func (g *gameRunner) pollEngineStats(ctx context.Context) {
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	var last *EngineStats
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
-		parts = append(parts, "depth: "+d)
+		g.mu.Lock()
+		eng, pos, our, ponder := g.liveEng, g.livePos, g.liveOurMove, g.livePonder
+		thinking := g.view_.Thinking
+		g.mu.Unlock()
+		if eng == nil {
+			continue
+		}
+		pondering := false
+		if pr, ok := eng.(engine.PonderReporter); ok {
+			pondering = pr.Pondering()
+		}
+		mode := "idle"
+		var prefix []string
+		switch {
+		case thinking:
+			mode = "thinking"
+		case pondering:
+			mode = "pondering"
+			// The ponder search starts after our move and the expected reply.
+			// Our move may not be on the board yet.
+			prefix = []string{ponder}
+			if pos != nil {
+				if _, err := (chess.UCINotation{}).Decode(pos, ponder); err != nil {
+					prefix = []string{our, ponder}
+				}
+			}
+		}
+		var st *EngineStats
+		in := eng.LastInfo()
+		if mode == "idle" || (in.Depth == 0 && in.Nodes == 0) {
+			// Nothing new: keep the last numbers, just update the mode.
+			g.mu.Lock()
+			if g.view_.Live == nil || g.view_.Live.Mode == mode {
+				g.mu.Unlock()
+				continue
+			}
+			cp := *g.view_.Live
+			g.mu.Unlock()
+			cp.Mode = mode
+			if mode != "pondering" {
+				cp.PonderMove = ""
+			}
+			st = &cp
+		} else {
+			st = statsFrom(in, mode, pos, prefix)
+		}
+		if last != nil && reflect.DeepEqual(last, st) {
+			continue
+		}
+		last = st
+		g.updateView(func(v *GameView) {
+			v.Live = st
+			if st.Eval != "" {
+				v.Eval = st.Eval
+			}
+		})
 	}
-	if in.Nodes > 0 {
-		parts = append(parts, "nodes: "+humanCount(in.Nodes))
+}
+
+// statsFrom builds the panel view of a search. prefix are moves played
+// from pos before the searched position (for pondering); the last of them
+// is shown as the expected reply.
+func statsFrom(in engine.Info, mode string, pos *chess.Position, prefix []string) *EngineStats {
+	st := &EngineStats{
+		Mode: mode, Depth: in.Depth, SelDepth: in.SelDepth, Nodes: in.Nodes, NPS: in.NPS,
+		TimeMs: in.TimeMs, HashFull: in.HashFull, TBHits: in.TBHits,
 	}
-	if in.NPS > 0 {
-		parts = append(parts, "speed: "+humanCount(in.NPS)+"nps")
+	if in.Score != nil {
+		st.Eval = in.Score.String()
 	}
-	if in.TimeMs > 0 {
-		parts = append(parts, fmt.Sprintf("time: %.1fs", float64(in.TimeMs)/1000))
+	moves := append(append([]string{}, prefix...), in.PV...)
+	san := sanLine(pos, moves)
+	if len(prefix) > 0 {
+		st.PonderMove = san[len(prefix)-1]
+		san = san[len(prefix):]
 	}
-	if in.HashFull > 0 {
-		parts = append(parts, fmt.Sprintf("hash: %.1f%%", float64(in.HashFull)/10))
+	if len(san) > 12 {
+		san = san[:12]
 	}
-	if in.TBHits > 0 {
-		parts = append(parts, "tbhits: "+humanCount(in.TBHits))
+	st.PV = san
+	return st
+}
+
+// sanLine converts a sequence of UCI moves from pos to SAN, falling back to
+// UCI once a move can't be decoded (or when pos is unknown).
+func sanLine(pos *chess.Position, moves []string) []string {
+	out := make([]string, len(moves))
+	for i, u := range moves {
+		if pos == nil {
+			out[i] = u
+			continue
+		}
+		m, err := chess.UCINotation{}.Decode(pos, u)
+		if err != nil {
+			if m, err = (chess.UCINotation{}).Decode(pos, fixCastling(u)); err != nil {
+				pos = nil
+				out[i] = u
+				continue
+			}
+		}
+		out[i] = chess.AlgebraicNotation{}.Encode(pos, m)
+		pos = pos.Update(m)
 	}
-	if pv := g.pvSAN(in.PV, 12); pv != "" {
-		parts = append(parts, "pv: "+pv)
-	}
-	return strings.Join(parts, " · ")
+	return out
 }
 
 // gameURL links to the game on lichess from our side of the board.
@@ -660,45 +774,6 @@ func (g *gameRunner) sanFor(uci string) string {
 		}
 	}
 	return chess.AlgebraicNotation{}.Encode(pos, m)
-}
-
-// pvSAN renders up to max moves of a principal variation in SAN.
-func (g *gameRunner) pvSAN(pv []string, max int) string {
-	if len(pv) == 0 {
-		return ""
-	}
-	if len(pv) > max {
-		pv = pv[:max]
-	}
-	if g.board == nil {
-		return strings.Join(pv, " ")
-	}
-	pos := g.board.Position()
-	out := make([]string, 0, len(pv))
-	for _, u := range pv {
-		m, err := chess.UCINotation{}.Decode(pos, u)
-		if err != nil {
-			if m, err = (chess.UCINotation{}).Decode(pos, fixCastling(u)); err != nil {
-				out = append(out, u)
-				break
-			}
-		}
-		out = append(out, chess.AlgebraicNotation{}.Encode(pos, m))
-		pos = pos.Update(m)
-	}
-	return strings.Join(out, " ")
-}
-
-func humanCount(n int64) string {
-	switch {
-	case n >= 1_000_000_000:
-		return fmt.Sprintf("%.2fG", float64(n)/1e9)
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.2fM", float64(n)/1e6)
-	case n >= 10_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1e3)
-	}
-	return fmt.Sprint(n)
 }
 
 func (g *gameRunner) myTime() int64 {
@@ -818,6 +893,7 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 			}
 			_ = eng.NewGame(g.full.Variant.Key)
 			g.eng = eng
+			g.setLiveEngine(eng)
 			return eng.Search(ctx, req)
 		}
 		return nil, err

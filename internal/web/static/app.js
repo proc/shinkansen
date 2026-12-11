@@ -115,6 +115,9 @@ function renderLive() {
   if (!S.me || !$('#sidebar')) return;
   renderTopbar(); renderSidebar(); renderHead();
   if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
+  // Activity: refresh only the engine card so the log keeps its scroll position.
+  const le = $('#liveEngine'); const b = cur();
+  if (S.tab === 'activity' && le && b) le.innerHTML = liveEngineHTML(b);
 }
 
 function preserveFocus(fn) {
@@ -320,13 +323,11 @@ function gameHTML(b, g) {
     <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">(${esc(g.color)})</span></span>${clock(myClock)}</div>
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${esc(g.speed)}</a>
-      <span>${g.thinking ? '🤔 thinking…' : g.my_turn ? 'my move' : 'their move'}</span>
-      ${g.eval ? `<span>eval ${esc(g.eval)}${g.depth ? ` d${g.depth}` : ''}</span>` : ''}
+      <span>${g.my_turn ? 'my move' : 'their move'}</span>
       ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
-      ${g.nps ? `<span>${Math.round(g.nps / 1000)} kn/s</span>` : ''}
       <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
     </div>
-    ${g.pv && g.pv.length ? `<div class="info"><span>pv: ${esc(g.pv.slice(0, 8).join(' '))}</span></div>` : ''}
+    ${engineStatsHTML(g.live)}
     <div class="chat" data-chat="${esc(g.id)}">${chat.length ? chat.map((c) => `<div><span class="room">[${esc(c.room === 'spectator' ? 'spec' : 'game')}]</span> <b>${esc(c.username)}</b>: ${esc(c.text)}</div>`).join('') : '<span class="subtle">No chat</span>'}</div>
     <form class="chatform" data-game="${esc(g.id)}">
       <select name="room"><option value="player">game</option><option value="spectator">spectators</option></select>
@@ -337,6 +338,47 @@ function gameHTML(b, g) {
       <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">Resign</button>
     </div>
   </div>`;
+}
+
+// Live engine search statistics for a game card.
+function fmtCount(n) {
+  if (!n) return '–';
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}G`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e4) return `${(n / 1e3).toFixed(1)}k`;
+  return String(n);
+}
+function engineStatsHTML(st) {
+  if (!st) return '';
+  const mode = st.mode === 'thinking' ? '<span class="estat-mode on">● thinking</span>'
+    : st.mode === 'pondering' ? `<span class="estat-mode pon">● pondering${st.ponder_move ? ` on ${esc(st.ponder_move)}` : ''}</span>`
+      : '<span class="estat-mode">idle · last search</span>';
+  const cell = (label, v) => `<div><div class="l">${label}</div><div class="v">${v}</div></div>`;
+  return `<div class="estats">
+    <div class="estat-head">Engine ${mode}</div>
+    <div class="estat-grid">
+      ${cell('eval', esc(st.eval || '–'))}
+      ${cell('depth', st.depth ? `${st.depth}${st.seldepth ? `/${st.seldepth}` : ''}` : '–')}
+      ${cell('nodes', fmtCount(st.nodes))}
+      ${cell('speed', st.nps ? `${fmtCount(st.nps)}/s` : '–')}
+      ${cell('time', st.time ? `${(st.time / 1000).toFixed(1)}s` : '–')}
+      ${cell('hash', st.hashfull ? `${(st.hashfull / 10).toFixed(1)}%` : '–')}
+      ${st.tbhits ? cell('tb hits', fmtCount(st.tbhits)) : ''}
+    </div>
+    ${st.pv && st.pv.length ? `<div class="estat-pv"><span class="l">pv</span> ${esc(st.pv.join(' '))}</div>` : ''}
+  </div>`;
+}
+
+// Engine stats for every game in progress, for the history and activity tabs.
+function liveEngineHTML(b) {
+  const games = b.games || [];
+  if (!games.length) return '';
+  return `<div class="card"><h3>Engine · games in progress</h3><div class="live-engines">${games.map((g) => `
+    <div class="live-engine">
+      <div class="le-head"><a href="${esc(g.url)}" target="_blank" rel="noopener">vs ${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)}</a>
+        <span class="subtle">${esc(g.color)} · ${esc(g.speed)} · move ${Math.floor((g.moves || []).length / 2) + 1} · ${g.my_turn ? 'our move' : 'their move'}</span></div>
+      ${g.live ? engineStatsHTML(g.live) : '<div class="subtle" style="margin-top:6px">No search yet</div>'}
+    </div>`).join('')}</div></div>`;
 }
 
 function sideToMove(g) {
@@ -436,7 +478,7 @@ function renderHistory(el, b) {
   const row = (k) => (by[k] = by[k] || { playing: 0, win: 0, loss: 0, draw: 0, aborted: 0 });
   for (const g of live) row(g.speed).playing++;
   for (const r of h) row(r.speed)[r.result] = (row(r.speed)[r.result] || 0) + 1;
-  el.innerHTML = `
+  el.innerHTML = `${liveEngineHTML(b)}
     <div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th></tr>
       ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
     <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
@@ -445,6 +487,7 @@ function renderHistory(el, b) {
 // ---------- activity ----------
 async function renderActivity(el, b) {
   el.innerHTML = `
+    <div id="liveEngine">${liveEngineHTML(b)}</div>
     <div class="toolbar">
       <label>Level <select id="lvl">${['debug', 'info', 'warn', 'error'].map((l) => `<option ${S.logFilter.level === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <input type="search" id="lq" placeholder="Filter…" value="${esc(S.logFilter.q)}">
