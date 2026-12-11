@@ -11,6 +11,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // control they sit in.
 const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
@@ -494,6 +495,7 @@ function renderHead() {
       ${b.username ? `<a href="${esc(base)}/@/${esc(b.username)}" target="_blank" rel="noopener">${esc(b.title ? b.title + ' ' : '')}${esc(b.username)}</a>` : ''}
       <span class="subtle">engine: ${esc(b.engine)}</span>
       <div class="actions">
+        <button id="cloneBtn" title="Create a new bot with the same settings">${ic('copy')}Clone</button>
         ${running || stopping ? `
           ${!stopping ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">${ic('stop')}Stop</button>` : ''}
           <button class="danger" id="killBtn" title="Disconnect now; games continue on lichess and resume on next start">${ic('power')}Force stop</button>`
@@ -503,6 +505,7 @@ function renderHead() {
     ${b.error ? `<div class="banner err">${esc(b.error)}</div>` : ''}
     ${b.rate_limited_until ? `<div class="banner warn">Rate limited by lichess until ${esc(new Date(b.rate_limited_until).toLocaleTimeString())}</div>` : ''}
     <div class="tabs">${TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${ic(i)}${l}</button>`).join('')}</div>`;
+  $('#cloneBtn').onclick = () => cloneModal(b);
   const sb = $('#startBtn'); if (sb) sb.onclick = () => act(() => api('POST', `/api/bots/${b.id}/start`, {}), 'Starting…');
   const st = $('#stopBtn'); if (st) st.onclick = () => act(() => api('POST', `/api/bots/${b.id}/stop`, { force: false }), 'Stopping after current games');
   const kb = $('#killBtn'); if (kb) kb.onclick = () => { if (confirm('Disconnect immediately? Running games keep going on lichess and the clock keeps ticking until you restart.')) act(() => api('POST', `/api/bots/${b.id}/stop`, { force: true })); };
@@ -1502,6 +1505,29 @@ function newBotModal() {
     $('#nbGo', m).onclick = async () => {
       const r = await act(() => api('POST', '/api/bots', { name: $('#nbName', m).value.trim(), token: $('#nbToken', m).value.trim(), yaml: $('#nbYaml', m).value }), 'Bot created');
       close(); await refreshBots(); S.sel = r.id; S.tab = 'engine'; S.draft = null; localStorage.setItem('sel', r.id); render();
+    };
+  });
+}
+
+function cloneModal(b) {
+  modal(`<h2>Clone ${esc(b.name)}</h2>
+    <p class="subtle" style="margin:-6px 0 14px">Creates a new bot with the same saved settings: engine, opening books, challenge filters, matchmaking, greetings and so on. Game history is not copied.</p>
+    ${isDirty() ? '<div class="banner warn">This bot has unsaved changes. The clone gets the last saved settings.</div>' : ''}
+    <div class="row"><label for="clName">Name</label><input id="clName" value="${esc(`${b.name} (copy)`)}"></div>
+    <div class="row"><label for="clToken">Lichess API token for the new bot — optional, can be added later</label><input id="clToken" type="password" autocomplete="off" placeholder="lip_…">
+      <div class="help">The original's token is not copied: each bot needs its own lichess BOT account.</div></div>
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="clGo">${ic('copy')}Clone bot</button></div>`, (m, close) => {
+    const name = $('#clName', m); name.select();
+    $('#clGo', m).onclick = async () => {
+      const token = $('#clToken', m).value.trim();
+      const r = await act(() => api('POST', `/api/bots/${b.id}/clone`, { name: name.value.trim(), token }), 'Bot cloned');
+      close();
+      await refreshBots();
+      // Without a token the next step is adding one, on the Settings tab.
+      S.sel = r.id; S.tab = token ? 'overview' : 'settings';
+      S.draft = null; S.orig = null; S.yaml = null; S.probe = null; S.history = null; S.account = null; S.logs = []; S.logsLoaded = false;
+      localStorage.setItem('sel', r.id); localStorage.setItem('tab', S.tab);
+      render();
     };
   });
 }

@@ -236,6 +236,7 @@ details.section > .body { padding: 0 16px 16px; }
 .modal h2 { margin-bottom: 14px; }
 .modal .row { margin-bottom: 12px; }
 .modal .row label { display: block; color: var(--muted); margin-bottom: 4px; font-size: 12.5px; }
+.modal .help { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
 .modal .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }

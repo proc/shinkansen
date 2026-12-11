@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -177,4 +178,64 @@ func TestTVPageServesApp(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "/static/app.js") {
 		t.Fatalf("/tv: %d %q", resp.StatusCode, b)
 	}
+}
+
+func TestCloneBot(t *testing.T) {
+	dir := t.TempDir()
+	srv, c := newTestServer(t, dir)
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	if code, out := call(t, c, "POST", srv.URL+"/api/bots", `{"name":"Fish","token":"lip_original1234"}`, true); code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	st, _ := store.Open(dir)
+	orig, _ := st.LoadBot("fish")
+	orig.AutoStart = true
+	orig.Engine.Name = "custom-engine"
+	orig.Challenge.Concurrency = 7
+	orig.Engine.UCIOptions = map[string]any{"Threads": 4}
+	_, _ = call(t, c, "PUT", srv.URL+"/api/bots/fish/config", mustJSON(t, orig), true)
+
+	// Default name, no token: settings copied, token and auto start dropped.
+	code, out := call(t, c, "POST", srv.URL+"/api/bots/fish/clone", `{}`, true)
+	if code != 201 || out["id"] != "fish-copy" || out["name"] != "Fish (copy)" {
+		t.Fatalf("clone: %d %v", code, out)
+	}
+	cl, err := st.LoadBot("fish-copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cl.Token != "" || cl.AutoStart {
+		t.Fatalf("token or auto start copied: %q %v", cl.Token, cl.AutoStart)
+	}
+	if cl.Engine.Name != "custom-engine" || cl.Challenge.Concurrency != 7 || fmt.Sprint(cl.Engine.UCIOptions["Threads"]) != "4" {
+		t.Fatalf("settings not copied: %+v", cl)
+	}
+
+	// A second clone with a name and token gets its own id and keeps auto start.
+	code, out = call(t, c, "POST", srv.URL+"/api/bots/fish/clone", `{"name":"Fish (copy)","token":"lip_second5678"}`, true)
+	if code != 201 || out["id"] != "fish-copy-2" {
+		t.Fatalf("second clone: %d %v", code, out)
+	}
+	cl2, _ := st.LoadBot("fish-copy-2")
+	if cl2.Token != "lip_second5678" || !cl2.AutoStart {
+		t.Fatalf("second clone: token %q auto start %v", cl2.Token, cl2.AutoStart)
+	}
+	// The original is untouched.
+	if o, _ := st.LoadBot("fish"); o.Token != "lip_original1234" || o.Name != "Fish" {
+		t.Fatalf("original changed: %+v", o)
+	}
+	if code, _ := call(t, c, "POST", srv.URL+"/api/bots/nope/clone", `{}`, true); code != 404 {
+		t.Fatalf("clone of missing bot: %d", code)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

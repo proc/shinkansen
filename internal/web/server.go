@@ -108,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bots", s.auth(s.handleCreateBot))
 	mux.HandleFunc("GET /api/bots/{id}", s.auth(s.withBot(s.handleGetBot)))
 	mux.HandleFunc("DELETE /api/bots/{id}", s.auth(s.withBot(s.handleDeleteBot)))
+	mux.HandleFunc("POST /api/bots/{id}/clone", s.auth(s.withBot(s.handleCloneBot)))
 	mux.HandleFunc("GET /api/bots/{id}/config", s.auth(s.withBot(s.handleGetConfig)))
 	mux.HandleFunc("PUT /api/bots/{id}/config", s.auth(s.withBot(s.handlePutConfig)))
 	mux.HandleFunc("PUT /api/bots/{id}/yaml", s.auth(s.withBot(s.handlePutYAML)))
@@ -470,16 +471,52 @@ func (s *Server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	if req.Token != "" {
 		cfg.Token = strings.TrimSpace(req.Token)
 	}
-	id := store.NewID(cfg.Name)
-	for i := 2; s.mgr.Get(id) != nil; i++ {
-		id = fmt.Sprintf("%s-%d", store.NewID(cfg.Name), i)
-	}
-	b, err := s.mgr.Add(id, cfg, true)
+	b, err := s.mgr.Add(s.newBotID(cfg.Name), cfg, true)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, b.Snapshot())
+}
+
+// newBotID derives an unused bot id from a display name.
+func (s *Server) newBotID(name string) string {
+	id := store.NewID(name)
+	for i := 2; s.mgr.Get(id) != nil; i++ {
+		id = fmt.Sprintf("%s-%d", store.NewID(name), i)
+	}
+	return id
+}
+
+// handleCloneBot creates a new bot with the same configuration as b. The
+// lichess token is not copied (a token belongs to one account, and two bots
+// on one account would fight over its event stream): the request may give a
+// new one. Game history stays with the original.
+func (s *Server) handleCloneBot(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	var req struct {
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	cfg := b.Config()
+	cfg.Name = strings.TrimSpace(req.Name)
+	if cfg.Name == "" {
+		cfg.Name = b.Config().Name + " (copy)"
+	}
+	cfg.Token = strings.TrimSpace(req.Token)
+	if cfg.Token == "" {
+		// Without a token it cannot connect, so do not try at launch.
+		cfg.AutoStart = false
+	}
+	c, err := s.mgr.Add(s.newBotID(cfg.Name), cfg, true)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c.Snapshot())
 }
 
 func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
