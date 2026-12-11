@@ -377,13 +377,11 @@ function renderTopbar() {
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <button class="small" id="settingsBtn">Server settings</button>
-    <button class="small" id="pwBtn">Change password</button>
-    <button class="small" id="logoutBtn">Log out (${esc(S.me?.username)})</button>`;
-  $('#pwBtn').onclick = passwordModal;
-  $('#settingsBtn').onclick = settingsModal;
+    <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}">${esc(S.me?.username)} <span aria-hidden="true">▾</span></button>`;
+  $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
+  if (S.menuOpen) placeMenu();
   bindLatencyHeader();
-  $('#logoutBtn').onclick = async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); };
+
 }
 
 function renderSidebar() {
@@ -1468,6 +1466,70 @@ function challengeModal(b) {
       close();
     };
   });
+}
+
+// ---------- account menu ----------
+// The menu lives outside the top bar, which is redrawn on every update, so
+// it stays open (and keeps focus) while the bar refreshes behind it.
+const MENU_ITEMS = [
+  ['Server settings', () => settingsModal()],
+  ['Change password', () => passwordModal()],
+  ['Log out', async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); }],
+];
+
+function openMenu() {
+  closeMenu();
+  S.menuOpen = true;
+  const m = document.createElement('div');
+  m.id = 'userMenu'; m.className = 'menu'; m.setAttribute('role', 'menu');
+  m.setAttribute('aria-label', 'Account');
+  MENU_ITEMS.forEach(([label, fn], i) => {
+    const it = document.createElement('button');
+    it.type = 'button'; it.setAttribute('role', 'menuitem'); it.tabIndex = -1;
+    it.textContent = label;
+    if (i === MENU_ITEMS.length - 1) it.classList.add('sep');
+    it.onclick = () => { closeMenu(true); fn(); };
+    m.appendChild(it);
+  });
+  m.addEventListener('keydown', (e) => {
+    const items = [...m.querySelectorAll('[role=menuitem]')];
+    const i = items.indexOf(document.activeElement);
+    const go = (k) => { e.preventDefault(); items[(k + items.length) % items.length].focus(); };
+    if (e.key === 'ArrowDown') go(i + 1);
+    else if (e.key === 'ArrowUp') go(i - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(items.length - 1);
+    else if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+    else if (e.key === 'Tab') closeMenu();
+  });
+  document.body.appendChild(m);
+  placeMenu();
+  const btn = $('#menuBtn'); if (btn) btn.setAttribute('aria-expanded', 'true');
+  m.querySelector('[role=menuitem]').focus();
+  setTimeout(() => document.addEventListener('pointerdown', menuOutside), 0);
+}
+
+window.addEventListener('resize', () => placeMenu());
+
+function placeMenu() {
+  const m = $('#userMenu'), btn = $('#menuBtn');
+  if (!m || !btn) return;
+  const r = btn.getBoundingClientRect();
+  m.style.top = `${r.bottom + 6}px`;
+  m.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+}
+
+function menuOutside(e) {
+  const m = $('#userMenu');
+  if (m && !m.contains(e.target) && !e.target.closest('#menuBtn')) closeMenu();
+}
+
+function closeMenu(refocus = false) {
+  S.menuOpen = false;
+  const m = $('#userMenu'); if (m) m.remove();
+  document.removeEventListener('pointerdown', menuOutside);
+  const btn = $('#menuBtn');
+  if (btn) { btn.setAttribute('aria-expanded', 'false'); if (refocus) btn.focus(); }
 }
 
 function settingsModal() {

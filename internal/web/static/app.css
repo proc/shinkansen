@@ -62,6 +62,11 @@ textarea { resize: vertical; }
 .topbar .spacer { flex: 1; }
 .conn { font-size: 12px; color: var(--muted); }
 .limit-hit { color: var(--yellow); }
+.menu-btn span { color: var(--muted); margin-left: 2px; }
+.menu { position: fixed; z-index: 900; min-width: 180px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.4); display: flex; flex-direction: column; }
+.menu [role=menuitem] { background: none; border: none; text-align: left; padding: 7px 10px; border-radius: 5px; color: var(--text); font-size: 13px; }
+.menu [role=menuitem]:hover, .menu [role=menuitem]:focus { background: var(--line); outline: none; }
+.menu [role=menuitem].sep { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; }
 .lat { display: flex; align-items: center; gap: 6px; background: none; border: 1px solid transparent; padding: 2px 8px; font-size: 12px; color: var(--muted); }
 .lat:hover { border-color: var(--line); }
 .lat b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
