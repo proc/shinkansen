@@ -1,0 +1,149 @@
+package bot
+
+import (
+	"time"
+
+	"shinkansen/internal/lichess"
+)
+
+type Status string
+
+const (
+	StatusStopped  Status = "stopped"
+	StatusStarting Status = "starting"
+	StatusRunning  Status = "running"
+	StatusStopping Status = "stopping"
+	StatusError    Status = "error"
+)
+
+type ChatMessage struct {
+	Time     time.Time `json:"time"`
+	Room     string    `json:"room"`
+	Username string    `json:"username"`
+	Text     string    `json:"text"`
+}
+
+type GameView struct {
+	ID             string        `json:"id"`
+	URL            string        `json:"url"`
+	Color          string        `json:"color"`
+	Opponent       string        `json:"opponent"`
+	OpponentTitle  string        `json:"opponent_title,omitempty"`
+	OpponentRating int           `json:"opponent_rating,omitempty"`
+	Variant        string        `json:"variant"`
+	Speed          string        `json:"speed"`
+	Rated          bool          `json:"rated"`
+	FEN            string        `json:"fen,omitempty"`
+	Moves          []string      `json:"moves"`
+	WTime          int64         `json:"wtime"`
+	BTime          int64         `json:"btime"`
+	MyTurn         bool          `json:"my_turn"`
+	Thinking       bool          `json:"thinking"`
+	Status         string        `json:"status"`
+	Eval           string        `json:"eval,omitempty"`
+	Depth          int           `json:"depth,omitempty"`
+	NPS            int64         `json:"nps,omitempty"`
+	PV             []string      `json:"pv,omitempty"`
+	MoveSource     string        `json:"move_source,omitempty"`
+	Engine         string        `json:"engine,omitempty"`
+	StartedAt      time.Time     `json:"started_at"`
+	Chat           []ChatMessage `json:"chat,omitempty"`
+	Correspondence bool          `json:"correspondence"`
+}
+
+type GameRecord struct {
+	ID             string    `json:"id"`
+	Opponent       string    `json:"opponent"`
+	OpponentRating int       `json:"opponent_rating,omitempty"`
+	Color          string    `json:"color"`
+	Result         string    `json:"result"` // win|loss|draw|aborted
+	Status         string    `json:"status"`
+	Variant        string    `json:"variant"`
+	Speed          string    `json:"speed"`
+	Rated          bool      `json:"rated"`
+	Moves          int       `json:"moves"`
+	EndedAt        time.Time `json:"ended_at"`
+}
+
+type ChallengeView struct {
+	ID          string    `json:"id"`
+	Challenger  string    `json:"challenger"`
+	Title       string    `json:"title,omitempty"`
+	Rating      int       `json:"rating,omitempty"`
+	Opponent    string    `json:"opponent,omitempty"` // for outgoing
+	Variant     string    `json:"variant"`
+	Speed       string    `json:"speed"`
+	TimeControl string    `json:"time_control"`
+	Rated       bool      `json:"rated"`
+	ReceivedAt  time.Time `json:"received_at"`
+}
+
+type Stats struct {
+	Wins    int `json:"wins"`
+	Losses  int `json:"losses"`
+	Draws   int `json:"draws"`
+	Aborted int `json:"aborted"`
+}
+
+type Snapshot struct {
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Status           Status          `json:"status"`
+	Error            string          `json:"error,omitempty"`
+	Username         string          `json:"username,omitempty"`
+	Title            string          `json:"title,omitempty"`
+	Ratings          map[string]int  `json:"ratings,omitempty"`
+	StartedAt        *time.Time      `json:"started_at,omitempty"`
+	Quitting         bool            `json:"quitting"`
+	Games            []GameView      `json:"games"`
+	Queue            []ChallengeView `json:"queue"`
+	Outgoing         []ChallengeView `json:"outgoing"`
+	Recent           []GameRecord    `json:"recent"`
+	Stats            Stats           `json:"stats"`
+	Matchmaking      string          `json:"matchmaking"`
+	RateLimitedUntil *time.Time      `json:"rate_limited_until,omitempty"`
+	Engine           string          `json:"engine"`
+	AutoStart        bool            `json:"auto_start"`
+	URL              string          `json:"url"`
+}
+
+func challengeView(c *lichess.Challenge) ChallengeView {
+	v := ChallengeView{
+		ID: c.ID, Variant: c.Variant.Key, Speed: c.Speed, Rated: c.Rated, ReceivedAt: time.Now(),
+		TimeControl: timeControlString(c.TimeControl),
+	}
+	if c.Challenger != nil {
+		v.Challenger, v.Title, v.Rating = c.Challenger.Name, c.Challenger.Title, c.Challenger.Rating
+	}
+	if c.DestUser != nil {
+		v.Opponent = c.DestUser.Name
+	}
+	return v
+}
+
+func timeControlString(tc lichess.TimeControl) string {
+	switch tc.Type {
+	case "clock":
+		if tc.Show != "" {
+			return tc.Show
+		}
+		return formatClock(tc.Limit, tc.Increment)
+	case "correspondence":
+		return itoa(tc.DaysPerTurn) + " days"
+	}
+	return "unlimited"
+}
+
+func formatClock(limit, inc int) string {
+	switch {
+	case limit%60 == 0:
+		return itoa(limit/60) + "+" + itoa(inc)
+	case limit == 15:
+		return "¼+" + itoa(inc)
+	case limit == 30:
+		return "½+" + itoa(inc)
+	case limit == 45:
+		return "¾+" + itoa(inc)
+	}
+	return itoa(limit) + "s+" + itoa(inc)
+}

@@ -1,0 +1,465 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"shinkansen/internal/config"
+)
+
+type uciEngine struct {
+	p     *process
+	cfg   config.EngineConfig
+	log   Logger
+	name  string
+	opts  map[string]Option // keyed by lower-case name
+	order []string          // lower-case names in the order the engine listed them
+
+	other    chan string // non-info, non-bestmove lines
+	bestmove chan string
+
+	mu        sync.Mutex
+	info      Info
+	smu       sync.Mutex // serialises searches
+	pondering bool
+	ponderKey string
+}
+
+func newUCI(p *process, cfg config.EngineConfig, log Logger) (*uciEngine, error) {
+	e := &uciEngine{
+		p: p, cfg: cfg, log: log,
+		opts:     map[string]Option{},
+		other:    make(chan string, 512),
+		bestmove: make(chan string, 4),
+	}
+	p.setHandler(e.handle)
+	if err := e.handshake(); err != nil {
+		p.kill(time.Second)
+		return nil, err
+	}
+	return e, nil
+}
+
+func (e *uciEngine) handle(line string) {
+	switch {
+	case strings.HasPrefix(line, "info "):
+		if strings.HasPrefix(line, "info string") {
+			e.log("engine: %s", line)
+			return
+		}
+		e.parseInfo(line)
+	case strings.HasPrefix(line, "bestmove"):
+		e.bestmove <- line
+	default:
+		select {
+		case e.other <- line:
+		default:
+		}
+	}
+}
+
+func (e *uciEngine) handshake() error {
+	if err := e.p.send("uci"); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	for done := false; !done; {
+		l, err := waitLine(ctx, e.p.done, e.other, 15*time.Second, func(string) bool { return true })
+		if err != nil {
+			return fmt.Errorf("uci handshake: %w", err)
+		}
+		switch {
+		case strings.HasPrefix(l, "id name "):
+			e.name = strings.TrimSpace(strings.TrimPrefix(l, "id name "))
+		case strings.HasPrefix(l, "option "):
+			if o, ok := parseUCIOption(l); ok {
+				if _, dup := e.opts[strings.ToLower(o.Name)]; !dup {
+					e.order = append(e.order, strings.ToLower(o.Name))
+				}
+				e.opts[strings.ToLower(o.Name)] = o
+			}
+		case l == "uciok":
+			done = true
+		}
+	}
+	if e.name == "" {
+		e.name = e.cfg.Name
+	}
+	keys := make([]string, 0, len(e.cfg.UCIOptions))
+	for k := range e.cfg.UCIOptions {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		e.setOption(k, e.cfg.UCIOptions[k])
+	}
+	if e.cfg.Ponder {
+		e.setOption("Ponder", true)
+	}
+	return e.isReady(30 * time.Second)
+}
+
+func (e *uciEngine) setOption(name string, v any) {
+	o, ok := e.opts[strings.ToLower(name)]
+	if !ok {
+		e.log("engine does not support option %q; skipping", name)
+		return
+	}
+	if o.Type == "button" {
+		_ = e.p.send("setoption name " + o.Name)
+		return
+	}
+	_ = e.p.send(fmt.Sprintf("setoption name %s value %s", o.Name, optionValue(v)))
+}
+
+func (e *uciEngine) isReady(timeout time.Duration) error {
+	if err := e.p.send("isready"); err != nil {
+		return err
+	}
+	_, err := waitLine(context.Background(), e.p.done, e.other, timeout, func(l string) bool { return l == "readyok" })
+	return err
+}
+
+func (e *uciEngine) Name() string     { return e.name }
+func (e *uciEngine) Protocol() string { return "uci" }
+
+func (e *uciEngine) Options() []Option {
+	// Keep the engine's own declaration order; engines group related options.
+	out := make([]Option, 0, len(e.order))
+	for _, k := range e.order {
+		out = append(out, e.opts[k])
+	}
+	return out
+}
+
+func (e *uciEngine) NewGame(variant string) error {
+	e.StopPondering()
+	if _, ok := e.opts["uci_variant"]; ok {
+		e.setOption("UCI_Variant", uciVariantName(variant))
+	} else if variant != "" && variant != "standard" && variant != "fromPosition" && variant != "chess960" {
+		return fmt.Errorf("engine %s does not support variant %s", e.name, variant)
+	}
+	if _, ok := e.opts["uci_chess960"]; ok {
+		e.setOption("UCI_Chess960", variant == "chess960")
+	}
+	_ = e.p.send("ucinewgame")
+	return e.isReady(30 * time.Second)
+}
+
+func positionCommand(fen string, moves []string) string {
+	var b strings.Builder
+	if isStartpos(fen) {
+		b.WriteString("position startpos")
+	} else {
+		b.WriteString("position fen " + fen)
+	}
+	if len(moves) > 0 {
+		b.WriteString(" moves ")
+		b.WriteString(strings.Join(moves, " "))
+	}
+	return b.String()
+}
+
+func goCommand(l Limits, ponder bool, searchMoves []string) string {
+	parts := []string{"go"}
+	if ponder {
+		parts = append(parts, "ponder")
+	}
+	if l.WTime > 0 || l.BTime > 0 {
+		parts = append(parts,
+			"wtime", strconv.FormatInt(max64(l.WTime, 1), 10),
+			"btime", strconv.FormatInt(max64(l.BTime, 1), 10),
+			"winc", strconv.FormatInt(l.WInc, 10),
+			"binc", strconv.FormatInt(l.BInc, 10))
+	}
+	if l.MoveTime > 0 {
+		parts = append(parts, "movetime", strconv.FormatInt(l.MoveTime, 10))
+	}
+	if l.Depth > 0 {
+		parts = append(parts, "depth", strconv.Itoa(l.Depth))
+	}
+	if l.Nodes > 0 {
+		parts = append(parts, "nodes", strconv.FormatInt(l.Nodes, 10))
+	}
+	if len(parts) == 1 || (ponder && len(parts) == 2) {
+		parts = append(parts, "movetime", "1000")
+	}
+	if len(searchMoves) > 0 {
+		parts = append(parts, "searchmoves")
+		parts = append(parts, searchMoves...)
+	}
+	return strings.Join(parts, " ")
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, error) {
+	e.smu.Lock()
+	defer e.smu.Unlock()
+	if !e.p.alive() {
+		return nil, ErrEngineDied
+	}
+	key := positionCommand(req.InitialFEN, req.Moves)
+
+	var line string
+	var err error
+	// Our clock runs from here: the ponder search below is given what is left of it.
+	start := time.Now()
+	if e.pondering && e.ponderKey == key && len(req.SearchMoves) == 0 {
+		// Opponent played the expected move: convert the ponder search.
+		e.pondering = false
+		e.resetInfo()
+		_ = e.p.send("ponderhit")
+		line, err = e.waitBestmove(ctx)
+	} else {
+		if e.pondering {
+			e.stopPonderLocked()
+		}
+		e.resetInfo()
+		_ = e.p.send(key)
+		_ = e.p.send(goCommand(req.Limits, false, req.SearchMoves))
+		line, err = e.waitBestmove(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	res := e.parseBestmove(line)
+	if res.Move == "" || res.Move == "(none)" || res.Move == "0000" {
+		return nil, errors.New("engine returned no move")
+	}
+
+	if req.Ponder && res.PonderMove != "" {
+		moves := append(append([]string{}, req.Moves...), res.Move, res.PonderMove)
+		e.ponderKey = positionCommand(req.InitialFEN, moves)
+		e.pondering = true
+		l := req.Limits
+		// Our clock after this move: what this search spent comes off and the
+		// increment goes on. After ponderhit the engine keeps these clocks, so
+		// they must be the ones it will really have, or it plans with time it
+		// does not have (and a lag meter reads the difference as lag).
+		spent := time.Since(start).Milliseconds()
+		if req.WhiteToMove {
+			l.WTime = max64(l.WTime-spent, 1) + l.WInc
+		} else {
+			l.BTime = max64(l.BTime-spent, 1) + l.BInc
+		}
+		_ = e.p.send(e.ponderKey)
+		_ = e.p.send(goCommand(l, true, nil))
+	}
+	return res, nil
+}
+
+// waitBestmove waits for bestmove; on ctx cancellation it stops the engine
+// and still returns whatever move the engine reports.
+func (e *uciEngine) waitBestmove(ctx context.Context) (string, error) {
+	select {
+	case l := <-e.bestmove:
+		return l, nil
+	case <-e.p.done:
+		return "", ErrEngineDied
+	case <-ctx.Done():
+		_ = e.p.send("stop")
+		select {
+		case l := <-e.bestmove:
+			return l, nil
+		case <-e.p.done:
+			return "", ErrEngineDied
+		case <-time.After(10 * time.Second):
+			return "", errors.New("engine ignored stop")
+		}
+	}
+}
+
+func (e *uciEngine) parseBestmove(line string) *Result {
+	f := strings.Fields(line)
+	r := &Result{}
+	if len(f) >= 2 {
+		r.Move = f[1]
+	}
+	if len(f) >= 4 && f[2] == "ponder" {
+		r.PonderMove = f[3]
+	}
+	r.Info = e.LastInfo()
+	r.Info.Source = "engine"
+	return r
+}
+
+func (e *uciEngine) stopPonderLocked() {
+	_ = e.p.send("stop")
+	select {
+	case <-e.bestmove:
+	case <-e.p.done:
+	case <-time.After(10 * time.Second):
+		e.log("engine did not answer stop while pondering")
+	}
+	e.pondering = false
+}
+
+func (e *uciEngine) StopPondering() {
+	e.smu.Lock()
+	defer e.smu.Unlock()
+	if e.pondering {
+		e.stopPonderLocked()
+	}
+}
+
+func (e *uciEngine) resetInfo() {
+	e.mu.Lock()
+	e.info = Info{}
+	e.mu.Unlock()
+}
+
+func (e *uciEngine) LastInfo() Info {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i := e.info
+	i.PV = append([]string(nil), i.PV...)
+	return i
+}
+
+func (e *uciEngine) parseInfo(line string) {
+	f := strings.Fields(line)
+	var in Info
+	hasScore := false
+	multipv := 1
+	for i := 1; i < len(f); i++ {
+		next := func() string {
+			if i+1 < len(f) {
+				i++
+				return f[i]
+			}
+			return ""
+		}
+		switch f[i] {
+		case "depth":
+			in.Depth, _ = strconv.Atoi(next())
+		case "seldepth":
+			in.SelDepth, _ = strconv.Atoi(next())
+		case "nodes":
+			in.Nodes, _ = strconv.ParseInt(next(), 10, 64)
+		case "nps":
+			in.NPS, _ = strconv.ParseInt(next(), 10, 64)
+		case "time":
+			in.TimeMs, _ = strconv.ParseInt(next(), 10, 64)
+		case "tbhits":
+			in.TBHits, _ = strconv.ParseInt(next(), 10, 64)
+		case "hashfull":
+			in.HashFull, _ = strconv.Atoi(next())
+		case "multipv":
+			multipv, _ = strconv.Atoi(next())
+		case "score":
+			s := &Score{}
+			switch next() {
+			case "cp":
+				s.CP, _ = strconv.Atoi(next())
+			case "mate":
+				s.IsMate = true
+				s.Mate, _ = strconv.Atoi(next())
+			}
+			if i+1 < len(f) && (f[i+1] == "lowerbound" || f[i+1] == "upperbound") {
+				i++
+				s.Bound = f[i]
+			}
+			in.Score = s
+			hasScore = true
+		case "pv":
+			in.PV = append([]string(nil), f[i+1:]...)
+			i = len(f)
+		case "string":
+			i = len(f)
+		}
+	}
+	if multipv != 1 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if in.Depth > 0 {
+		e.info.Depth = in.Depth
+	}
+	if in.SelDepth > 0 {
+		e.info.SelDepth = in.SelDepth
+	}
+	if in.Nodes > 0 {
+		e.info.Nodes = in.Nodes
+	}
+	if in.NPS > 0 {
+		e.info.NPS = in.NPS
+	}
+	if in.TimeMs > 0 {
+		e.info.TimeMs = in.TimeMs
+	}
+	if in.TBHits > 0 {
+		e.info.TBHits = in.TBHits
+	}
+	if in.HashFull > 0 {
+		e.info.HashFull = in.HashFull
+	}
+	if hasScore && in.Score.Bound == "" {
+		e.info.Score = in.Score
+	} else if hasScore && e.info.Score == nil {
+		e.info.Score = in.Score
+	}
+	if len(in.PV) > 0 {
+		e.info.PV = in.PV
+	}
+}
+
+func (e *uciEngine) Quit() {
+	e.StopPondering()
+	_ = e.p.send("quit")
+	e.p.kill(3 * time.Second)
+}
+
+// parseUCIOption parses "option name X type spin default 1 min 0 max 9 var a var b".
+func parseUCIOption(line string) (Option, bool) {
+	f := strings.Fields(line)
+	var o Option
+	i := 1
+	if i >= len(f) || f[i] != "name" {
+		return o, false
+	}
+	i++
+	start := i
+	for i < len(f) && f[i] != "type" {
+		i++
+	}
+	o.Name = strings.Join(f[start:i], " ")
+	isKW := func(s string) bool { return s == "type" || s == "default" || s == "min" || s == "max" || s == "var" }
+	for i < len(f) {
+		kw := f[i]
+		i++
+		start := i
+		for i < len(f) && !isKW(f[i]) {
+			i++
+		}
+		val := strings.Join(f[start:i], " ")
+		switch kw {
+		case "type":
+			o.Type = val
+		case "default":
+			if val == "<empty>" {
+				val = ""
+			}
+			o.Default = val
+		case "min":
+			o.Min = val
+		case "max":
+			o.Max = val
+		case "var":
+			o.Vars = append(o.Vars, val)
+		}
+	}
+	return o, o.Name != ""
+}

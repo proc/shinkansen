@@ -1,0 +1,35 @@
+# Caddy reverse proxy for the shinkansen control panel, with automatic HTTPS.
+#
+# 1. Point a DNS A/AAAA record for your domain at the server.
+# 2. Open ports 80 and 443 (Caddy needs 80 for the certificate challenge).
+# 3. Replace bot.example.com below with your domain, then:
+#      sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
+#      sudo systemctl reload caddy
+#
+# shinkansen must run with -behind-proxy (the provided systemd unit does) and
+# keep listening on 127.0.0.1 only, so the panel is reachable through Caddy alone.
+
+bot.example.com {
+	# Compress everything except the live activity stream, which must reach
+	# the browser unbuffered.
+	@compress not path /api/events
+	encode @compress zstd gzip
+
+	reverse_proxy 127.0.0.1:8080 {
+		# The activity feed is a long-lived Server-Sent Events stream:
+		# send each event to the browser as soon as it arrives.
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/shinkansen.log
+	}
+}

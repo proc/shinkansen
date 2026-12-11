@@ -1,0 +1,129 @@
+# Shinkansen
+
+A Go port of [lichess-bot](https://github.com/lichess-bot-devs/lichess-bot) with a built-in web control panel.
+One process runs any number of Lichess bots. You log in from a browser to start and stop them,
+configure engines, send challenges and watch games live.
+
+## Quick start
+
+```bash
+go build -o shinkansen ./cmd/shinkansen
+./shinkansen                      # panel on http://127.0.0.1:8080, data in ./data
+```
+
+On first launch a random admin password is printed **once**. To choose your own, set
+`SHINKANSEN_ADMIN_PASSWORD` the first time you start it. Use `-reset-password` to generate a new one.
+
+Then, in the panel:
+
+1. **+ New bot**, then paste a Lichess API token with the `bot:play` scope (or paste a whole lichess-bot `config.yml`).
+2. **Settings → Check account.** If the account isn't a BOT yet, upgrade it there. The upgrade is permanent.
+3. **Engine → Choose engine binary…**: browse the server's filesystem and pick the binary. The directory, file name and protocol (UCI or XBoard) are filled in automatically, and the **Engine options** panel reads every option the engine advertises and shows it as a switch, slider, dropdown or text box, along with the engine's default. Only values you change are saved, and per-game options such as `UCI_Chess960` are set automatically. Pondering is on by default.
+4. **▶ Start.**
+
+| Flag | Default | |
+|---|---|---|
+| `-listen` | `127.0.0.1:8080` | panel address |
+| `-data` | `./data` | configs, game history, login, sessions |
+| `-import file.yml` | | import a lichess-bot config as a new bot |
+| `-tls-cert` / `-tls-key` | | serve HTTPS |
+| `-no-autostart` | | don't start bots marked `auto_start` |
+| `-reset-password` | | print a new admin password |
+
+Ctrl-C finishes running games first. Press it a second time to quit immediately.
+
+## Running on a Linux server
+
+[deploy/shinkansen.service](deploy/shinkansen.service) is a systemd unit that starts shinkansen on boot and
+restarts it if it crashes. Install steps are at the top of the file. Mark bots **auto_start** (Settings tab)
+so they come back on their own after a restart. To reach the panel, use an SSH tunnel
+(`ssh -L 8080:127.0.0.1:8080 you@server`) or HTTPS through Caddy.
+
+### HTTPS with Caddy
+
+[deploy/Caddyfile](deploy/Caddyfile) serves the panel on your own domain with an automatic Let's Encrypt
+certificate. Point a DNS record at the server, open ports 80 and 443, replace `bot.example.com` with your
+domain, copy the file to `/etc/caddy/Caddyfile` and run `sudo systemctl reload caddy`.
+
+shinkansen must run with `-behind-proxy` (the systemd unit already passes it). It then takes the visitor's
+address from `X-Forwarded-For` for login rate limiting and marks the login cookie `Secure`. Those headers are
+only trusted on connections from localhost, so keep `-listen 127.0.0.1:8080`.
+
+## Security
+
+Anyone who can log in can make the server run any executable, because the engine path is configurable.
+The panel binds to localhost by default. To reach it remotely, put it behind TLS (`-tls-cert`/`-tls-key`
+or a reverse proxy) and use a strong password. Other protections:
+
+- Passwords are stored with bcrypt.
+- Session tokens are stored hashed. Cookies are HttpOnly and SameSite=Strict.
+- Every state-changing request needs a custom header, which blocks CSRF.
+- Repeated failed logins trigger a lockout.
+- Lichess tokens are stored `0600` and masked in the UI and API.
+
+## What's ported from lichess-bot
+
+- **Event and game streams** reconnect with back-off. Games already in progress, and challenges already
+  pending, are picked up on start. Lichess rate limits (429) are respected per endpoint.
+- **Challenges:** filtering by variant, time control, base/increment/days, rated/casual, bots or humans,
+  block and allow lists, recent-bot-challenge limits and games per opponent. Declines send the proper
+  Lichess reason. Queued challenges are ordered `best` or `first`, with a human/bot preference, and
+  accepted up to `concurrency`.
+- **Engines:**
+  - UCI, including pondering with `ponderhit`, `UCI_Variant`, `UCI_Chess960`, `searchmoves`, and the
+    `go_commands` movetime/depth/nodes overrides.
+  - XBoard/CECP v2: features, options, `setboard`, `usermove`, SAN engines, variants.
+  - **homemade** engines, written in Go and registered with `engine.RegisterHomemade`. Built in:
+    `RandomMove`, `Alphabetical`, `FirstMove`, `MaterialSearch`.
+- **Move sources, in order:**
+  1. Polyglot books (several per variant; weighted, uniform or best selection; min weight; max depth).
+  2. Online endgame tablebase (Lichess or ChessDB; `best`, or `suggest` restricted via `searchmoves`).
+  3. ChessDB, Lichess cloud eval, and the Lichess opening explorer (masters, lichess or player), with
+     `min_time`, `max_out_of_book_moves`, `max_retries` and `max_depth`.
+  4. The engine.
+- **Draws and resignation:** score-window draw offers and resignations, tablebase-based resign/draw, and
+  accepting the opponent's draw offer when the draw criteria hold.
+- **Games:**
+  - Abort when the opponent doesn't move (`abort_time`; `!wait` extends it).
+  - Takeback handling (`max_takebacks_accepted`).
+  - Claiming victory when the opponent leaves.
+  - `fake_think_time`, `rate_limiting_delay`, `move_overhead`.
+  - Correspondence: disconnecting while waiting and periodic check-ins.
+- **Chat:** `!help`, `!commands`, `!name`, `!howto`, `!eval` (spectators only), `!queue`, `!wait`, plus
+  hello and goodbye greetings for players and spectators.
+- **Matchmaking:**
+  - Challenges random online bots after `challenge_timeout` idle minutes.
+  - Variant, time and mode selection.
+  - Rating range, difference limit and high/low preference.
+  - Block lists and TOS filter.
+  - `coarse`/`fine` filters after a decline.
+  - Unanswered challenges are cancelled.
+- **PGN saving** (`pgn_directory`, grouped by `game`, `opponent` or `all`) using Lichess's export.
+
+The config format is lichess-bot's `config.yml` (edit it raw in the **YAML** tab), plus `name` and `auto_start`.
+
+### Not ported yet
+
+- Local Syzygy/Gaviota probing (`lichess_bot_tbs`). Use the online tablebase, or give the engine
+  `SyzygyPath`.
+- `matchmaking.overrides`.
+- Engine evaluation comments inside saved PGNs.
+- Opening books, online sources and the live board need a real move generator, which here covers
+  standard chess and From Position only. Variant games (including Chess960) still play through the
+  engine; they just skip those features.
+
+## Layout
+
+```
+cmd/shinkansen     entry point: flags, login bootstrap, signals
+internal/config    lichess-bot compatible config + defaults/validation
+internal/lichess   Bot API client (NDJSON streams, rate limits)
+internal/engine    UCI / XBoard / homemade engines
+internal/book      Polyglot reader (hash verified against the spec)
+internal/bot       bot runtime: challenges, games, sources, chat, matchmaking
+internal/store     data dir persistence
+internal/web       JSON API + SSE + embedded single-page UI
+```
+
+`go test ./...` plays full games against a fake Lichess server, using a homemade engine and, if it's
+installed, Stockfish with pondering.

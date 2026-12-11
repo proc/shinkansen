@@ -1,0 +1,967 @@
+// Package bot is the lichess-bot runtime: it follows the event stream,
+// accepts and declines challenges, plays games with an engine, issues
+// matchmaking challenges and reports everything to subscribers.
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"shinkansen/internal/config"
+	"shinkansen/internal/lichess"
+)
+
+const Version = "1.0.0"
+
+type Bot struct {
+	id  string
+	hub *Hub
+	// OnGameFinished persists finished games (set by the manager).
+	OnGameFinished func(GameRecord)
+
+	logs *ring
+
+	mu        sync.Mutex
+	cfg       *config.Config
+	status    Status
+	lastErr   string
+	startedAt time.Time
+	cancel    context.CancelFunc
+	ctx       context.Context // lives while the bot runs
+	done      chan struct{}
+	quitting  bool
+
+	// runtime (valid while running)
+	client      *lichess.Client
+	account     *lichess.User
+	games       map[string]*gameRunner
+	queue       []*queuedChallenge
+	outgoing    map[string]*outgoingChallenge
+	recent      []GameRecord
+	stats       Stats
+	recentBotCh map[string][]time.Time // challenger -> times, for recent_bot_challenge_age
+	mm          *matchmaker
+	engineName  string
+	lastGameEnd time.Time
+	accepting   map[string]bool
+}
+
+type queuedChallenge struct {
+	c          *lichess.Challenge
+	receivedAt time.Time
+}
+
+type outgoingChallenge struct {
+	c        *lichess.Challenge
+	sentAt   time.Time
+	manual   bool
+	matchKey string
+}
+
+func New(id string, cfg *config.Config, hub *Hub) *Bot {
+	return &Bot{id: id, cfg: cfg, hub: hub, logs: newRing(1000), status: StatusStopped}
+}
+
+func (b *Bot) ID() string { return b.id }
+
+func (b *Bot) Config() *config.Config {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg.Clone()
+}
+
+// SetConfig replaces the configuration. A running bot picks up most
+// settings immediately; engine changes apply to the next game.
+func (b *Bot) SetConfig(c *config.Config) {
+	b.mu.Lock()
+	b.cfg = c
+	b.mu.Unlock()
+	b.publishState()
+}
+
+func (b *Bot) Status() Status {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.status
+}
+
+func (b *Bot) Logs() []Event { return b.logs.list() }
+
+func (b *Bot) logf(level, format string, args ...any) {
+	b.log(level, "", fmt.Sprintf(format, args...))
+}
+
+func (b *Bot) log(level, gameID, msg string) {
+	e := Event{Bot: b.id, Kind: "log", Time: time.Now(), Level: level, Message: msg, GameID: gameID}
+	b.logs.add(e)
+	b.hub.Publish(e)
+	prefix := b.id
+	if gameID != "" {
+		prefix += "/" + gameID
+	}
+	log.Printf("[%s] %s: %s", prefix, level, msg)
+}
+
+func (b *Bot) publishState() {
+	b.hub.Publish(Event{Bot: b.id, Kind: "state", Time: time.Now()})
+}
+
+func (b *Bot) publishGame(id string) {
+	b.hub.Publish(Event{Bot: b.id, Kind: "game", Time: time.Now(), GameID: id})
+}
+
+// ---- lifecycle ----
+
+func (b *Bot) Start() error {
+	b.mu.Lock()
+	if b.status == StatusRunning || b.status == StatusStarting || b.status == StatusStopping {
+		b.mu.Unlock()
+		return fmt.Errorf("bot is %s", b.status)
+	}
+	if b.cfg.Token == "" {
+		b.mu.Unlock()
+		return errors.New("no lichess API token configured")
+	}
+	if err := b.cfg.Validate(); err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.ctx, b.cancel = ctx, cancel
+	b.done = make(chan struct{})
+	b.status = StatusStarting
+	b.lastErr = ""
+	b.quitting = false
+	b.startedAt = time.Now()
+	b.client = lichess.New(b.cfg.URL, b.cfg.Token)
+	b.games = map[string]*gameRunner{}
+	b.queue = nil
+	b.outgoing = map[string]*outgoingChallenge{}
+	b.recentBotCh = map[string][]time.Time{}
+	b.accepting = map[string]bool{}
+	b.mm = newMatchmaker(b)
+	b.lastGameEnd = time.Now()
+	b.mu.Unlock()
+	b.publishState()
+	go b.run(ctx)
+	return nil
+}
+
+// Stop shuts the bot down. Graceful stops stop taking challenges and wait
+// for running games to end; forced stops disconnect immediately (games
+// stay alive on lichess and resume on the next start).
+func (b *Bot) Stop(graceful bool) {
+	b.mu.Lock()
+	if b.status != StatusRunning && b.status != StatusStarting && b.status != StatusStopping {
+		b.mu.Unlock()
+		return
+	}
+	cancel := b.cancel
+	nGames := len(b.games)
+	if graceful && nGames > 0 {
+		b.quitting = true
+		b.status = StatusStopping
+		b.mu.Unlock()
+		b.logf("info", "Stopping after %d running game(s) finish", nGames)
+		b.publishState()
+		b.cancelOutgoing()
+		b.declineQueue("later")
+		return
+	}
+	b.status = StatusStopping
+	b.mu.Unlock()
+	b.publishState()
+	cancel()
+}
+
+// Wait blocks until the bot has fully stopped.
+func (b *Bot) Wait() {
+	b.mu.Lock()
+	d := b.done
+	b.mu.Unlock()
+	if d != nil {
+		<-d
+	}
+}
+
+func (b *Bot) run(ctx context.Context) {
+	defer func() {
+		b.mu.Lock()
+		games := make([]*gameRunner, 0, len(b.games))
+		for _, g := range b.games {
+			games = append(games, g)
+		}
+		b.mu.Unlock()
+		for _, g := range games {
+			<-g.done
+		}
+		b.mu.Lock()
+		if b.status != StatusError {
+			b.status = StatusStopped
+		}
+		b.games = map[string]*gameRunner{}
+		close(b.done)
+		b.mu.Unlock()
+		b.logf("info", "Bot stopped")
+		b.publishState()
+	}()
+
+	acct, err := b.client.Account(ctx)
+	if err != nil {
+		b.fail(fmt.Errorf("fetching account: %w", err))
+		return
+	}
+	if acct.Title != "BOT" {
+		b.fail(fmt.Errorf("%s is not a BOT account; upgrade it from the bot's Account tab first (this is irreversible)", acct.Username))
+		return
+	}
+	b.mu.Lock()
+	b.account = acct
+	b.status = StatusRunning
+	b.mu.Unlock()
+	b.logf("info", "Logged in as %s (shinkansen %s)", acct.Username, Version)
+	b.publishState()
+
+	go b.resumeOngoing(ctx)
+	go b.controlLoop(ctx)
+	b.eventLoop(ctx)
+}
+
+func (b *Bot) fail(err error) {
+	b.mu.Lock()
+	b.status = StatusError
+	b.lastErr = err.Error()
+	b.mu.Unlock()
+	b.logf("error", "%v", err)
+	if b.cancel != nil {
+		b.cancel()
+	}
+}
+
+func (b *Bot) username() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.account == nil {
+		return ""
+	}
+	return b.account.Username
+}
+
+func (b *Bot) cfgSnapshot() *config.Config {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg
+}
+
+// ---- event stream ----
+
+func (b *Bot) eventLoop(ctx context.Context) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := b.client.Stream(ctx, "api/stream/event", 30*time.Second, func(line []byte) error {
+			if line == nil {
+				return nil
+			}
+			var ev lichess.Event
+			if err := json.Unmarshal(line, &ev); err != nil {
+				b.logf("warn", "bad event: %v", err)
+				return nil
+			}
+			b.handleEvent(ctx, &ev)
+			return nil
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(start) > time.Minute {
+			backoff = time.Second
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			b.logf("warn", "event stream: %v; reconnecting in %s", err, backoff)
+			var he *lichess.HTTPError
+			if errors.As(err, &he) && he.Status == 401 {
+				b.fail(errors.New("lichess rejected the API token (401)"))
+				return
+			}
+			if errors.As(err, &he) && he.Status == 429 {
+				backoff = time.Minute
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < time.Minute {
+			backoff *= 2
+		}
+	}
+}
+
+func (b *Bot) handleEvent(ctx context.Context, ev *lichess.Event) {
+	switch ev.Type {
+	case "challenge":
+		if ev.Challenge != nil {
+			b.onChallenge(ctx, ev.Challenge)
+		}
+	case "challengeCanceled":
+		if ev.Challenge != nil {
+			b.removeFromQueue(ev.Challenge.ID)
+			b.mu.Lock()
+			delete(b.outgoing, ev.Challenge.ID)
+			b.mu.Unlock()
+			b.publishState()
+		}
+	case "challengeDeclined":
+		if ev.Challenge != nil {
+			b.onChallengeDeclined(ev.Challenge)
+		}
+	case "gameStart":
+		if ev.Game != nil {
+			id := ev.Game.GameIDOrID()
+			b.mu.Lock()
+			for cid := range b.outgoing {
+				if cid == id {
+					delete(b.outgoing, cid)
+				}
+			}
+			delete(b.accepting, id)
+			b.mu.Unlock()
+			b.startGame(ctx, id, ev.Game.Speed == "correspondence")
+		}
+	case "gameFinish":
+		// The game stream reports the result; nothing to do here.
+	}
+}
+
+// ---- challenges ----
+
+func (b *Bot) onChallenge(ctx context.Context, c *lichess.Challenge) {
+	me := strings.ToLower(b.username())
+	if c.Challenger != nil && strings.ToLower(c.Challenger.ID) == me {
+		b.mu.Lock()
+		if _, ok := b.outgoing[c.ID]; !ok {
+			b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), manual: true}
+		}
+		b.mu.Unlock()
+		b.publishState()
+		return
+	}
+	cfg := b.cfgSnapshot()
+	b.mu.Lock()
+	quitting := b.quitting
+	b.mu.Unlock()
+	reason := ""
+	if quitting {
+		reason = "later"
+	} else {
+		reason = b.declineReason(cfg, c)
+	}
+	desc := fmt.Sprintf("%s (%d) %s %s %s", c.ChallengerName(), challengerRating(c), c.Mode(), c.Variant.Key, timeControlString(c.TimeControl))
+	if reason != "" {
+		b.logf("info", "Declining challenge %s from %s: %s", c.ID, desc, reason)
+		if err := b.client.DeclineChallenge(ctx, c.ID, reason); err != nil {
+			b.logf("warn", "decline %s: %v", c.ID, err)
+		}
+		return
+	}
+	if c.IsFromBot() {
+		b.mu.Lock()
+		b.recentBotCh[strings.ToLower(c.Challenger.ID)] = append(b.recentBotCh[strings.ToLower(c.Challenger.ID)], time.Now())
+		b.mu.Unlock()
+	}
+	b.mu.Lock()
+	b.queue = append(b.queue, &queuedChallenge{c: c, receivedAt: time.Now()})
+	b.sortQueueLocked(cfg)
+	b.mu.Unlock()
+	b.logf("info", "Queued challenge %s from %s", c.ID, desc)
+	b.publishState()
+}
+
+func challengerRating(c *lichess.Challenge) int {
+	if c.Challenger == nil {
+		return 0
+	}
+	return c.Challenger.Rating
+}
+
+func (b *Bot) sortQueueLocked(cfg *config.Config) {
+	pref := func(q *queuedChallenge) int {
+		switch cfg.Challenge.Preference {
+		case "human":
+			if !q.c.IsFromBot() {
+				return 0
+			}
+			return 1
+		case "bot":
+			if q.c.IsFromBot() {
+				return 0
+			}
+			return 1
+		}
+		return 0
+	}
+	sort.SliceStable(b.queue, func(i, j int) bool {
+		pi, pj := pref(b.queue[i]), pref(b.queue[j])
+		if pi != pj {
+			return pi < pj
+		}
+		if cfg.Challenge.SortBy == "best" {
+			return challengerRating(b.queue[i].c) > challengerRating(b.queue[j].c)
+		}
+		return b.queue[i].receivedAt.Before(b.queue[j].receivedAt)
+	})
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// declineReason returns a lichess decline reason key, or "" to accept.
+func (b *Bot) declineReason(cfg *config.Config, c *lichess.Challenge) string {
+	cc := cfg.Challenge
+	name := ""
+	if c.Challenger != nil {
+		name = c.Challenger.ID
+	}
+	if contains(cc.BlockList, name) {
+		return "generic"
+	}
+	if len(cc.AllowList) > 0 && !contains(cc.AllowList, name) {
+		return "generic"
+	}
+	if c.IsFromBot() && !cc.AcceptBot {
+		return "noBot"
+	}
+	if !c.IsFromBot() && cc.OnlyBot {
+		return "onlyBot"
+	}
+	if !contains(cc.Variants, c.Variant.Key) {
+		return "variant"
+	}
+	if !contains(cc.Modes, c.Mode()) {
+		if c.Rated {
+			return "casual"
+		}
+		return "rated"
+	}
+	tc := c.TimeControl
+	switch tc.Type {
+	case "clock":
+		if !contains(cc.TimeControls, c.Speed) {
+			return "timeControl"
+		}
+		if tc.Increment > cc.MaxIncrement || tc.Limit > cc.MaxBase {
+			return "tooSlow"
+		}
+		if tc.Increment < cc.MinIncrement || tc.Limit < cc.MinBase {
+			return "tooFast"
+		}
+		if cc.BulletRequiresIncrement && (c.Speed == "bullet" || c.Speed == "ultraBullet") && tc.Increment == 0 {
+			return "timeControl"
+		}
+	case "correspondence":
+		if !contains(cc.TimeControls, "correspondence") {
+			return "timeControl"
+		}
+		if tc.DaysPerTurn > cc.MaxDays {
+			return "tooSlow"
+		}
+		if tc.DaysPerTurn < cc.MinDays {
+			return "tooFast"
+		}
+	default:
+		return "timeControl"
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if c.IsFromBot() && cc.MaxRecentBotChallenges > 0 {
+		key := strings.ToLower(name)
+		cutoff := time.Now().Add(-time.Duration(cc.RecentBotChallengeAge) * time.Second)
+		var kept []time.Time
+		for _, t := range b.recentBotCh[key] {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		b.recentBotCh[key] = kept
+		if len(kept) >= cc.MaxRecentBotChallenges {
+			return "later"
+		}
+	}
+	if cc.MaxSimultaneousGamesPerUser > 0 {
+		n := 0
+		for _, g := range b.games {
+			if strings.EqualFold(g.opponentID(), name) {
+				n++
+			}
+		}
+		if n >= cc.MaxSimultaneousGamesPerUser {
+			return "later"
+		}
+	}
+	return ""
+}
+
+func (b *Bot) removeFromQueue(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, q := range b.queue {
+		if q.c.ID == id {
+			b.queue = append(b.queue[:i], b.queue[i+1:]...)
+			return
+		}
+	}
+}
+
+func (b *Bot) declineQueue(reason string) {
+	b.mu.Lock()
+	q := b.queue
+	b.queue = nil
+	client := b.client
+	b.mu.Unlock()
+	for _, c := range q {
+		_ = client.DeclineChallenge(context.Background(), c.c.ID, reason)
+	}
+	b.publishState()
+}
+
+func (b *Bot) cancelOutgoing() {
+	b.mu.Lock()
+	var ids []string
+	for id := range b.outgoing {
+		ids = append(ids, id)
+	}
+	client := b.client
+	b.mu.Unlock()
+	for _, id := range ids {
+		_ = client.CancelChallenge(context.Background(), id)
+	}
+}
+
+// AcceptChallenge / DeclineChallenge let the UI act on queued challenges.
+func (b *Bot) AcceptChallenge(ctx context.Context, id string) error {
+	b.removeFromQueue(id)
+	client := b.runningClient()
+	if client == nil {
+		return errors.New("bot is not running")
+	}
+	b.mu.Lock()
+	b.accepting[id] = true
+	b.mu.Unlock()
+	b.publishState()
+	return client.AcceptChallenge(ctx, id)
+}
+
+func (b *Bot) DeclineChallenge(ctx context.Context, id, reason string) error {
+	b.removeFromQueue(id)
+	b.publishState()
+	client := b.runningClient()
+	if client == nil {
+		return errors.New("bot is not running")
+	}
+	if reason == "" {
+		reason = "generic"
+	}
+	return client.DeclineChallenge(ctx, id, reason)
+}
+
+func (b *Bot) runningClient() *lichess.Client {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.status != StatusRunning && b.status != StatusStopping {
+		return nil
+	}
+	return b.client
+}
+
+// Client returns a client for one-off API calls (works while stopped too).
+func (b *Bot) Client() *lichess.Client {
+	if c := b.runningClient(); c != nil {
+		return c
+	}
+	cfg := b.cfgSnapshot()
+	return lichess.New(cfg.URL, cfg.Token)
+}
+
+// SendChallenge issues a challenge from the UI.
+func (b *Bot) SendChallenge(ctx context.Context, r lichess.ChallengeRequest) (*lichess.Challenge, error) {
+	client := b.runningClient()
+	if client == nil {
+		return nil, errors.New("bot is not running")
+	}
+	c, err := client.CreateChallenge(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), manual: true}
+	b.mu.Unlock()
+	b.logf("info", "Challenged %s (%s)", r.Username, c.ID)
+	b.publishState()
+	return c, nil
+}
+
+func (b *Bot) CancelChallenge(ctx context.Context, id string) error {
+	client := b.runningClient()
+	if client == nil {
+		return errors.New("bot is not running")
+	}
+	b.mu.Lock()
+	delete(b.outgoing, id)
+	b.mu.Unlock()
+	b.publishState()
+	return client.CancelChallenge(ctx, id)
+}
+
+func (b *Bot) onChallengeDeclined(c *lichess.Challenge) {
+	b.mu.Lock()
+	og := b.outgoing[c.ID]
+	delete(b.outgoing, c.ID)
+	b.mu.Unlock()
+	opp := "?"
+	if c.DestUser != nil {
+		opp = c.DestUser.Name
+	}
+	b.logf("info", "%s declined challenge %s: %s", opp, c.ID, orStr(c.DeclineReason, c.DeclineReasonKey))
+	if og != nil && !og.manual {
+		b.mm.declined(c)
+	}
+	b.publishState()
+}
+
+func orStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// ---- control loop: accept queued challenges, matchmaking, check-ins ----
+
+func (b *Bot) controlLoop(ctx context.Context) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	lastCheckin := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cfg := b.cfgSnapshot()
+		b.acceptFromQueue(ctx, cfg)
+		b.expireOutgoing(ctx)
+
+		b.mu.Lock()
+		quitting, nGames := b.quitting, len(b.games)
+		b.mu.Unlock()
+		if quitting {
+			if nGames == 0 {
+				b.cancel()
+				return
+			}
+			continue
+		}
+		if time.Since(lastCheckin) >= time.Duration(max(cfg.Correspondence.CheckinPeriod, 30))*time.Second {
+			lastCheckin = time.Now()
+			go b.checkinCorrespondence(ctx)
+		}
+		b.mm.tick(ctx, cfg)
+	}
+}
+
+func (b *Bot) activeCount() int {
+	return len(b.games) + len(b.accepting)
+}
+
+func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
+	for {
+		b.mu.Lock()
+		if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.quitting {
+			b.mu.Unlock()
+			return
+		}
+		q := b.queue[0]
+		b.queue = b.queue[1:]
+		b.accepting[q.c.ID] = true
+		b.mu.Unlock()
+		b.logf("info", "Accepting challenge %s from %s", q.c.ID, q.c.ChallengerName())
+		if err := b.client.AcceptChallenge(ctx, q.c.ID); err != nil {
+			b.logf("warn", "accept %s failed: %v", q.c.ID, err)
+			b.mu.Lock()
+			delete(b.accepting, q.c.ID)
+			b.mu.Unlock()
+		} else {
+			// If gameStart never arrives, free the slot eventually.
+			id := q.c.ID
+			time.AfterFunc(30*time.Second, func() {
+				b.mu.Lock()
+				delete(b.accepting, id)
+				b.mu.Unlock()
+			})
+		}
+		b.publishState()
+	}
+}
+
+func (b *Bot) expireOutgoing(ctx context.Context) {
+	b.mu.Lock()
+	var stale []string
+	for id, o := range b.outgoing {
+		if !o.manual && time.Since(o.sentAt) > 90*time.Second {
+			stale = append(stale, id)
+		}
+	}
+	b.mu.Unlock()
+	for _, id := range stale {
+		b.logf("info", "Matchmaking challenge %s not accepted; cancelling", id)
+		_ = b.client.CancelChallenge(ctx, id)
+		b.mu.Lock()
+		delete(b.outgoing, id)
+		b.mu.Unlock()
+		b.mm.timedOut(id)
+		b.publishState()
+	}
+}
+
+func (b *Bot) resumeOngoing(ctx context.Context) {
+	in, _, err := b.client.ListChallenges(ctx)
+	if err == nil {
+		for i := range in {
+			b.onChallenge(ctx, &in[i])
+		}
+	}
+	games, err := b.client.Playing(ctx)
+	if err != nil {
+		b.logf("warn", "listing ongoing games: %v", err)
+		return
+	}
+	for _, g := range games {
+		corr := g.Speed == "correspondence"
+		if corr && !g.IsMyTurn {
+			continue // check-ins will pick it up
+		}
+		b.logf("info", "Resuming game %s vs %s", g.GameIDOrID(), g.Opponent.Username)
+		b.startGame(ctx, g.GameIDOrID(), corr)
+	}
+}
+
+func (b *Bot) checkinCorrespondence(ctx context.Context) {
+	games, err := b.client.Playing(ctx)
+	if err != nil {
+		return
+	}
+	cfg := b.cfgSnapshot()
+	for _, g := range games {
+		if g.Speed != "correspondence" || !g.IsMyTurn {
+			continue
+		}
+		b.mu.Lock()
+		_, running := b.games[g.GameIDOrID()]
+		full := b.activeCount() >= cfg.Challenge.Concurrency
+		b.mu.Unlock()
+		if running || full {
+			continue
+		}
+		b.startGame(ctx, g.GameIDOrID(), true)
+	}
+}
+
+// ---- games ----
+
+func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
+	b.mu.Lock()
+	if _, ok := b.games[id]; ok {
+		b.mu.Unlock()
+		return
+	}
+	g := newGameRunner(b, id)
+	b.games[id] = g
+	b.mu.Unlock()
+	b.publishState()
+	go func() {
+		g.run(ctx)
+		b.mu.Lock()
+		delete(b.games, id)
+		b.lastGameEnd = time.Now()
+		b.mu.Unlock()
+		b.publishState()
+	}()
+}
+
+func (b *Bot) recordFinished(r GameRecord) {
+	b.mu.Lock()
+	b.recent = append([]GameRecord{r}, b.recent...)
+	if len(b.recent) > 50 {
+		b.recent = b.recent[:50]
+	}
+	switch r.Result {
+	case "win":
+		b.stats.Wins++
+	case "loss":
+		b.stats.Losses++
+	case "draw":
+		b.stats.Draws++
+	default:
+		b.stats.Aborted++
+	}
+	fn := b.OnGameFinished
+	client, ctx := b.client, b.ctx
+	b.mu.Unlock()
+	if fn != nil {
+		fn(r)
+	}
+	// Tell the web UI to reload game history and stats.
+	b.hub.Publish(Event{Bot: b.id, Kind: "history", Time: time.Now(), GameID: r.ID})
+	b.publishState()
+	if r.Rated && r.Result != "aborted" && client != nil && ctx != nil {
+		go b.refreshRatings(ctx, client)
+	}
+}
+
+// refreshRatings re-reads the account after a rated game so the ratings
+// shown in the panel follow lichess. Lichess updates them a moment after
+// the game ends.
+func (b *Bot) refreshRatings(ctx context.Context, client *lichess.Client) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(3 * time.Second):
+	}
+	acct, err := client.Account(ctx)
+	if err != nil {
+		b.logf("debug", "refreshing ratings: %v", err)
+		return
+	}
+	b.mu.Lock()
+	if b.client == client {
+		b.account = acct
+	}
+	b.mu.Unlock()
+	b.publishState()
+}
+
+// LoadHistory seeds recent games and stats from persisted records (newest first).
+func (b *Bot) LoadHistory(records []GameRecord) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stats = Stats{}
+	for _, r := range records {
+		switch r.Result {
+		case "win":
+			b.stats.Wins++
+		case "loss":
+			b.stats.Losses++
+		case "draw":
+			b.stats.Draws++
+		default:
+			b.stats.Aborted++
+		}
+	}
+	n := len(records)
+	if n > 50 {
+		n = 50
+	}
+	b.recent = append([]GameRecord(nil), records[:n]...)
+}
+
+func (b *Bot) game(id string) *gameRunner {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.games[id]
+}
+
+func (b *Bot) GameAction(ctx context.Context, id, action, text string) error {
+	client := b.runningClient()
+	if client == nil {
+		return errors.New("bot is not running")
+	}
+	switch action {
+	case "abort":
+		return client.Abort(ctx, id)
+	case "resign":
+		return client.Resign(ctx, id)
+	case "chat":
+		room := "player"
+		if strings.HasPrefix(text, "spectator:") {
+			room, text = "spectator", strings.TrimPrefix(text, "spectator:")
+		}
+		if err := client.Chat(ctx, id, room, text); err != nil {
+			return err
+		}
+		if g := b.game(id); g != nil {
+			g.addChat(room, b.username(), text)
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown action %q", action)
+}
+
+func (b *Bot) Snapshot() Snapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := Snapshot{
+		ID: b.id, Name: b.cfg.Name, Status: b.status, Error: b.lastErr, Quitting: b.quitting,
+		Stats: b.stats, AutoStart: b.cfg.AutoStart, URL: b.cfg.URL,
+		Recent: append([]GameRecord{}, b.recent...),
+		Games:  []GameView{}, Queue: []ChallengeView{}, Outgoing: []ChallengeView{},
+		Engine: b.engineName,
+	}
+	if s.Engine == "" {
+		s.Engine = b.cfg.Engine.Name
+	}
+	if b.status != StatusStopped && b.status != StatusError {
+		t := b.startedAt
+		s.StartedAt = &t
+	}
+	if b.account != nil {
+		s.Username, s.Title = b.account.Username, b.account.Title
+		s.Ratings = map[string]int{}
+		for k, p := range b.account.Perfs {
+			if p.Games > 0 {
+				s.Ratings[k] = p.Rating
+			}
+		}
+	}
+	for _, g := range b.games {
+		s.Games = append(s.Games, g.view())
+	}
+	sort.Slice(s.Games, func(i, j int) bool { return s.Games[i].StartedAt.Before(s.Games[j].StartedAt) })
+	for _, q := range b.queue {
+		v := challengeView(q.c)
+		v.ReceivedAt = q.receivedAt
+		s.Queue = append(s.Queue, v)
+	}
+	for _, o := range b.outgoing {
+		v := challengeView(o.c)
+		v.ReceivedAt = o.sentAt
+		s.Outgoing = append(s.Outgoing, v)
+	}
+	if b.mm != nil {
+		s.Matchmaking = b.mm.statusString()
+	}
+	if b.client != nil {
+		if t := b.client.RateLimitedUntil(); !t.IsZero() {
+			s.RateLimitedUntil = &t
+		}
+	}
+	return s
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }

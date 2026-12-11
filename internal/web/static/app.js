@@ -1,0 +1,1206 @@
+'use strict';
+// Shinkansen control panel. Plain JS, no build step.
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const S = {
+  me: null, meta: null, bots: [], fetchedAt: 0,
+  sel: localStorage.getItem('sel') || null,
+  tab: localStorage.getItem('tab') || 'overview',
+  logs: [], logFilter: { level: 'info', q: '', follow: true },
+  draft: null, orig: null, yaml: null, probe: null, history: null, account: null,
+  connected: false,
+};
+
+// ---------- API ----------
+async function api(method, path, body) {
+  const opts = { method, headers: { 'X-Shinkansen': '1' }, credentials: 'same-origin' };
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  let data = null;
+  try { data = await r.json(); } catch { /* empty */ }
+  if (r.status === 401 && path !== '/api/login') { S.me = null; render(); throw new Error('Not logged in'); }
+  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  return data;
+}
+
+function toast(msg, kind = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), kind === 'err' ? 7000 : 3500);
+}
+
+async function act(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg, 'ok'); return r; } catch (e) { toast(e.message, 'err'); throw e; }
+}
+
+// ---------- boot ----------
+async function boot() {
+  try {
+    S.me = await api('GET', '/api/me');
+    S.meta = await api('GET', '/api/meta');
+    await refreshBots();
+    connectEvents();
+  } catch { S.me = null; }
+  render();
+}
+
+let es = null;
+function connectEvents() {
+  if (es) es.close();
+  es = new EventSource('/api/events');
+  es.onopen = () => {
+    const reconnected = S.connected === false;
+    S.connected = true; renderTopbar();
+    // Entries logged while disconnected only exist on the server: reload them.
+    if (reconnected) { S.logsLoaded = false; if (S.tab === 'activity') renderBody(); }
+  };
+  es.onerror = () => { S.connected = false; renderTopbar(); };
+  es.onmessage = (m) => {
+    let e; try { e = JSON.parse(m.data); } catch { return; }
+    if (e.kind === 'log') {
+      if (e.bot === S.sel) {
+        S.logs.push(e);
+        if (S.logs.length > 3000) S.logs.splice(0, S.logs.length - 3000);
+        if (S.tab === 'activity') appendLogRow(e);
+      }
+    } else if (e.kind === 'history') {
+      // A game finished: reload the full history now if it is on screen,
+      // otherwise the next visit to the tab fetches it fresh.
+      if (e.bot === S.sel) { if (S.tab === 'games') loadHistory(); else S.history = null; }
+      scheduleRefresh();
+    } else {
+      scheduleRefresh();
+    }
+  };
+}
+
+let refreshTimer = null;
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    try { await refreshBots(); renderLive(); } catch { /* ignore */ }
+  }, 300);
+}
+
+async function refreshBots() {
+  S.bots = await api('GET', '/api/bots');
+  S.fetchedAt = Date.now();
+  if (S.sel && !S.bots.find((b) => b.id === S.sel)) S.sel = null;
+  if (!S.sel && S.bots.length) S.sel = S.bots[0].id;
+}
+
+const cur = () => S.bots.find((b) => b.id === S.sel);
+
+// ---------- rendering ----------
+function render() {
+  const app = $('#app');
+  if (!S.me) { app.innerHTML = loginHTML(); bindLogin(); return; }
+  app.innerHTML = `
+    <div class="shell">
+      <div class="topbar" id="topbar"></div>
+      <div class="sidebar" id="sidebar"></div>
+      <div class="main"><div id="mhead"></div><div id="mbody"></div></div>
+    </div>`;
+  renderTopbar(); renderSidebar(); renderHead(); renderBody();
+}
+
+// Re-render live parts while keeping a focused input intact.
+function renderLive() {
+  if (!S.me || !$('#sidebar')) return;
+  renderTopbar(); renderSidebar(); renderHead();
+  if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
+}
+
+function preserveFocus(fn) {
+  const a = document.activeElement;
+  const key = a && a.dataset && a.dataset.keep;
+  const val = key ? a.value : null;
+  const sel = key && a.selectionStart != null ? [a.selectionStart, a.selectionEnd] : null;
+  fn();
+  if (key) {
+    const n = document.querySelector(`[data-keep="${CSS.escape(key)}"]`);
+    if (n) { n.value = val; n.focus(); if (sel) try { n.setSelectionRange(sel[0], sel[1]); } catch { /* */ } }
+  }
+}
+
+function loginHTML() {
+  return `<form class="login" id="loginForm">
+    <h1>♞ Shinkansen</h1>
+    <p>Lichess bot control panel</p>
+    <label>Username</label><input name="username" autocomplete="username" value="admin" required>
+    <label>Password</label><input name="password" type="password" autocomplete="current-password" required autofocus>
+    <button class="primary" type="submit">Log in</button>
+    <div class="error" id="loginErr"></div>
+  </form>`;
+}
+
+function bindLogin() {
+  $('#loginForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    try {
+      await api('POST', '/api/login', { username: f.get('username'), password: f.get('password') });
+      await boot();
+    } catch (e) { $('#loginErr').textContent = e.message; }
+  };
+}
+
+function renderTopbar() {
+  const el = $('#topbar'); if (!el) return;
+  const running = S.bots.filter((b) => b.status === 'running').length;
+  const games = S.bots.reduce((n, b) => n + b.games.length, 0);
+  el.innerHTML = `
+    <div class="brand">♞ Shinkansen<span>v${esc(S.meta?.version)}</span></div>
+    <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress</div>
+    <div class="spacer"></div>
+    <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <button class="small" id="pwBtn">Change password</button>
+    <button class="small" id="logoutBtn">Log out (${esc(S.me?.username)})</button>`;
+  $('#pwBtn').onclick = passwordModal;
+  $('#logoutBtn').onclick = async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); };
+}
+
+function renderSidebar() {
+  const el = $('#sidebar'); if (!el) return;
+  el.innerHTML = S.bots.map((b) => `
+    <div class="botitem ${b.id === S.sel ? 'active' : ''}" data-id="${esc(b.id)}">
+      <span class="dot ${esc(b.status)}"></span>
+      <div><div>${esc(b.name)}</div>
+      <div class="meta">${esc(b.username || b.id)} · ${b.games.length ? `${b.games.length} playing` : esc(b.status)}</div></div>
+    </div>`).join('') + `<button class="new" id="newBot">+ New bot</button>`;
+  $$('.botitem', el).forEach((n) => n.onclick = () => selectBot(n.dataset.id));
+  $('#newBot').onclick = newBotModal;
+}
+
+function selectBot(id) {
+  if (S.sel === id) return;
+  if (isDirty() && !confirm('Discard unsaved changes?')) return;
+  S.sel = id; localStorage.setItem('sel', id);
+  S.logs = []; S.logsLoaded = false; S.draft = null; S.orig = null; S.yaml = null; S.probe = null; S.history = null; S.account = null;
+  renderSidebar(); renderHead(); renderBody();
+}
+
+const TABS = [
+  ['overview', 'Overview'], ['games', 'Game history'], ['activity', 'Activity'], ['engine', 'Engine'],
+  ['challenges', 'Challenges'], ['matchmaking', 'Matchmaking'], ['settings', 'Settings'], ['yaml', 'YAML'],
+];
+
+function renderHead() {
+  const el = $('#mhead'); if (!el) return;
+  const b = cur();
+  if (!b) {
+    el.innerHTML = `<div class="card"><h2>No bots yet</h2><p class="subtle">Create a bot to get started. You will need a
+      <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
+      for a BOT account (you can upgrade a fresh account from the Settings tab).</p>
+      <button class="primary" id="nb2">+ New bot</button></div>`;
+    $('#nb2').onclick = newBotModal;
+    return;
+  }
+  const running = b.status === 'running' || b.status === 'starting';
+  const stopping = b.status === 'stopping';
+  const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
+  el.innerHTML = `
+    <div class="header">
+      <h2>${esc(b.name)}</h2>
+      <span class="pill ${esc(b.status)}">${esc(b.status)}${b.quitting ? ' (finishing games)' : ''}</span>
+      ${b.username ? `<a href="${esc(base)}/@/${esc(b.username)}" target="_blank" rel="noopener">${esc(b.title ? b.title + ' ' : '')}${esc(b.username)}</a>` : ''}
+      <span class="subtle">engine: ${esc(b.engine)}</span>
+      <div class="actions">
+        ${running || stopping ? `
+          ${!stopping ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">Stop</button>` : ''}
+          <button class="danger" id="killBtn" title="Disconnect now; games continue on lichess and resume on next start">Force stop</button>`
+        : `<button class="primary" id="startBtn">▶ Start</button>`}
+      </div>
+    </div>
+    ${b.error ? `<div class="banner err">${esc(b.error)}</div>` : ''}
+    ${b.rate_limited_until ? `<div class="banner warn">Rate limited by lichess until ${esc(new Date(b.rate_limited_until).toLocaleTimeString())}</div>` : ''}
+    <div class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+  const sb = $('#startBtn'); if (sb) sb.onclick = () => act(() => api('POST', `/api/bots/${b.id}/start`, {}), 'Starting…');
+  const st = $('#stopBtn'); if (st) st.onclick = () => act(() => api('POST', `/api/bots/${b.id}/stop`, { force: false }), 'Stopping after current games');
+  const kb = $('#killBtn'); if (kb) kb.onclick = () => { if (confirm('Disconnect immediately? Running games keep going on lichess and the clock keeps ticking until you restart.')) act(() => api('POST', `/api/bots/${b.id}/stop`, { force: true })); };
+  $$('.tabs button', el).forEach((n) => n.onclick = () => {
+    if (n.dataset.tab === S.tab) return;
+    if (isDirty() && !confirm('Discard unsaved changes?')) return;
+    // Reload the config on every tab switch unless there are unsaved edits,
+    // so forms never show values that were changed elsewhere.
+    if (!isDirty()) { S.draft = null; S.orig = null; }
+    S.tab = n.dataset.tab; localStorage.setItem('tab', S.tab);
+    renderHead(); renderBody();
+  });
+}
+
+function renderBody() {
+  const el = $('#mbody'); if (!el) return;
+  const b = cur();
+  if (!b) { el.innerHTML = ''; return; }
+  switch (S.tab) {
+    case 'overview': el.innerHTML = overviewHTML(b); bindOverview(b); break;
+    case 'games': renderHistory(el, b); break;
+    case 'activity': renderActivity(el, b); break;
+    case 'yaml': renderYAML(el, b); break;
+    default: renderConfigTab(el, b, S.tab);
+  }
+}
+
+// ---------- overview ----------
+function overviewHTML(b) {
+  const total = b.stats.wins + b.stats.losses + b.stats.draws;
+  const score = total ? Math.round(100 * (b.stats.wins + b.stats.draws / 2) / total) : 0;
+  const ratings = Object.entries(b.ratings || {}).sort((x, y) => y[1] - x[1]);
+  return `
+    <div class="card">
+      <div class="stats">
+        <div class="stat"><div class="v">${b.games.length}</div><div class="l">playing now</div></div>
+        <div class="stat"><div class="v" style="color:var(--green)">${b.stats.wins}</div><div class="l">wins</div></div>
+        <div class="stat"><div class="v" style="color:var(--red)">${b.stats.losses}</div><div class="l">losses</div></div>
+        <div class="stat"><div class="v" style="color:var(--yellow)">${b.stats.draws}</div><div class="l">draws</div></div>
+        <div class="stat"><div class="v">${score}%</div><div class="l">score</div></div>
+        <div class="stat"><div class="v">${b.queue.length}</div><div class="l">queued challenges</div></div>
+        ${b.started_at ? `<div class="stat"><div class="v" style="font-size:15px" data-since="${esc(b.started_at)}">${esc(since(b.started_at))}</div><div class="l">uptime</div></div>` : ''}
+      </div>
+      ${ratings.length ? `<div style="margin-top:12px" class="subtle">Ratings: ${ratings.map(([k, v]) => `${esc(k)} <b style="color:var(--text)">${v}</b>`).join(' · ')}</div>` : ''}
+      <div style="margin-top:8px" class="subtle">Matchmaking: ${esc(b.matchmaking || 'n/a')}</div>
+    </div>
+    <h3>Games in progress</h3>
+    ${b.games.length ? `<div class="games">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
+    <div class="grid cols2" style="margin-top:16px">
+      <div class="card"><h3>Challenge queue</h3>${challengeTable(b.queue, 'in')}</div>
+      <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>+ Challenge someone</button></h3>${challengeTable(b.outgoing, 'out')}</div>
+    </div>
+    <div class="card"><h3>Recent games</h3>${historyTable(b.recent.slice(0, 10), b, b.games)}</div>`;
+}
+
+function challengeTable(list, dir) {
+  if (!list.length) return `<div class="empty">None</div>`;
+  return `<table><tr><th>${dir === 'in' ? 'From' : 'To'}</th><th>Game</th><th></th></tr>${list.map((c) => `
+    <tr><td>${dir === 'in' ? `${esc(c.title ? c.title + ' ' : '')}${esc(c.challenger)} <span class="subtle">${c.rating || ''}</span>` : esc(c.opponent)}</td>
+    <td>${esc(c.rated ? 'rated' : 'casual')} ${esc(c.variant)} ${esc(c.time_control)}</td>
+    <td style="text-align:right">${dir === 'in'
+      ? `<button class="small" data-ch="${esc(c.id)}" data-act="accept">Accept</button> <button class="small danger" data-ch="${esc(c.id)}" data-act="decline">Decline</button>`
+      : `<button class="small danger" data-ch="${esc(c.id)}" data-act="cancel">Cancel</button>`}</td></tr>`).join('')}</table>`;
+}
+
+// Finished games, with games still in progress (live = snapshot games) on top.
+function historyTable(list, b, live = []) {
+  if (!list.length && !live.length) return `<div class="empty">No games yet</div>`;
+  const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
+  const link = (id, color, label) => `<a href="${esc(base)}/${esc(id)}/${esc(color)}" target="_blank" rel="noopener">${label}</a>`;
+  const kind = (r) => `${esc(r.rated ? 'rated' : 'casual')} ${esc(r.variant)} ${esc(r.speed)}`;
+  const liveRows = live.map((g) => `
+    <tr class="liverow"><td><span class="pill playing">playing</span></td>
+    <td>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
+    <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span></td>
+    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
+  const doneRows = list.map((r) => `
+    <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
+    <td>${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
+    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span></td>
+    <td>${Math.ceil(r.moves / 2)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
+  return `<table><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
+}
+
+function gameHTML(b, g) {
+  const flip = g.color === 'black';
+  const last = g.moves && g.moves.length ? g.moves[g.moves.length - 1] : '';
+  const board = g.fen ? boardHTML(g.fen, flip, last) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
+  const myClock = g.color === 'white' ? 'w' : 'b';
+  const oppClock = myClock === 'w' ? 'b' : 'w';
+  const whiteToMove = sideToMove(g) === 'w';
+  const clock = (side) => g.correspondence ? '' : `<span class="clock ${(side === 'w') === whiteToMove && g.status === 'started' && g.moves.length >= 2 ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(side === 'w' ? g.wtime : g.btime)}</span>`;
+  const chat = (g.chat || []).slice(-30);
+  return `<div class="game">
+    <div class="players"><span>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
+    ${board}
+    <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">(${esc(g.color)})</span></span>${clock(myClock)}</div>
+    <div class="info">
+      <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${esc(g.speed)}</a>
+      <span>${g.thinking ? '🤔 thinking…' : g.my_turn ? 'my move' : 'their move'}</span>
+      ${g.eval ? `<span>eval ${esc(g.eval)}${g.depth ? ` d${g.depth}` : ''}</span>` : ''}
+      ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
+      ${g.nps ? `<span>${Math.round(g.nps / 1000)} kn/s</span>` : ''}
+      <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
+    </div>
+    ${g.pv && g.pv.length ? `<div class="info"><span>pv: ${esc(g.pv.slice(0, 8).join(' '))}</span></div>` : ''}
+    <div class="chat" data-chat="${esc(g.id)}">${chat.length ? chat.map((c) => `<div><span class="room">[${esc(c.room === 'spectator' ? 'spec' : 'game')}]</span> <b>${esc(c.username)}</b>: ${esc(c.text)}</div>`).join('') : '<span class="subtle">No chat</span>'}</div>
+    <form class="chatform" data-game="${esc(g.id)}">
+      <select name="room"><option value="player">game</option><option value="spectator">spectators</option></select>
+      <input name="text" placeholder="Say something…" data-keep="chat-${esc(g.id)}" autocomplete="off"><button>Send</button>
+    </form>
+    <div class="actions">
+      ${(g.moves || []).length < 2 ? `<button class="small" data-game-act="abort" data-g="${esc(g.id)}">Abort</button>` : ''}
+      <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">Resign</button>
+    </div>
+  </div>`;
+}
+
+function sideToMove(g) {
+  if (g.fen) return g.fen.split(' ')[1] || 'w';
+  const n = (g.moves || []).length;
+  return n % 2 === 0 ? 'w' : 'b';
+}
+
+function bindOverview(b) {
+  $$('[data-ch]').forEach((n) => n.onclick = () => act(() => api('POST', `/api/bots/${b.id}/challenges/${n.dataset.ch}/${n.dataset.act}`, {})));
+  $$('[data-game-act]').forEach((n) => n.onclick = () => {
+    if (!confirm(`${n.dataset.gameAct} game ${n.dataset.g}?`)) return;
+    act(() => api('POST', `/api/bots/${b.id}/games/${n.dataset.g}/${n.dataset.gameAct}`, {}));
+  });
+  $$('form.chatform').forEach((f) => f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = f.text.value.trim(); if (!text) return;
+    await act(() => api('POST', `/api/bots/${b.id}/games/${f.dataset.game}/chat`, { text, room: f.room.value }));
+    f.text.value = '';
+  });
+  $$('.chat').forEach((c) => c.scrollTop = c.scrollHeight);
+  const cb = $('#chBtn'); if (cb) cb.onclick = () => challengeModal(b);
+}
+
+// ---------- board ----------
+const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+function boardHTML(fen, flip, lastMove) {
+  const rows = fen.split(' ')[0].split('/');
+  const grid = [];
+  for (const row of rows) {
+    const r = [];
+    for (const ch of row) {
+      if (/\d/.test(ch)) for (let i = 0; i < +ch; i++) r.push(null); else r.push(ch);
+    }
+    grid.push(r);
+  }
+  const hl = new Set();
+  if (lastMove && lastMove.length >= 4) { hl.add(lastMove.slice(0, 2)); hl.add(lastMove.slice(2, 4)); }
+  let html = '<div class="board">';
+  for (let i = 0; i < 8; i++) {
+    for (let j = 0; j < 8; j++) {
+      const rank = flip ? i : 7 - i; const file = flip ? 7 - j : j;
+      const p = grid[7 - rank] ? grid[7 - rank][file] : null;
+      const sq = 'abcdefgh'[file] + (rank + 1);
+      const light = (rank + file) % 2 === 1;
+      const coord = j === 0 ? `<span class="coord">${rank + 1}</span>` : '';
+      html += `<div class="sq ${light ? 'l' : 'd'} ${hl.has(sq) ? 'hl' : ''}">${coord}${p ? `<span class="${p === p.toUpperCase() ? 'pw' : 'pb'}">${GLYPH[p.toLowerCase()]}</span>` : ''}</div>`;
+    }
+  }
+  return html + '</div>';
+}
+
+function fmtClock(ms) {
+  if (ms == null) return '';
+  ms = Math.max(0, ms);
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h) return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  if (s < 10) return `${m}:${String(sec).padStart(2, '0')}.${Math.floor((ms % 1000) / 100)}`;
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+// Uptime and other "time since" values tick every second.
+setInterval(() => { $$('[data-since]').forEach((el) => { el.textContent = since(el.dataset.since); }); }, 1000);
+
+setInterval(() => {
+  const elapsed = Date.now() - S.fetchedAt;
+  $$('.clock.active').forEach((el) => {
+    const [id, side] = el.dataset.clock.split(':');
+    for (const b of S.bots) {
+      const g = b.games.find((x) => x.id === id);
+      if (g) el.textContent = fmtClock((side === 'w' ? g.wtime : g.btime) - elapsed);
+    }
+  });
+}, 200);
+
+function since(t) {
+  const s = Math.floor((Date.now() - new Date(t)) / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}
+
+// ---------- history ----------
+async function loadHistory() {
+  const b = cur(); if (!b) return;
+  try { S.history = await api('GET', `/api/bots/${b.id}/history`); } catch { S.history = []; }
+  if (S.tab === 'games') renderBody();
+}
+
+function renderHistory(el, b) {
+  if (!S.history) { el.innerHTML = '<div class="empty">Loading…</div>'; loadHistory(); return; }
+  const h = S.history;
+  const live = b.games || [];
+  const by = {};
+  const row = (k) => (by[k] = by[k] || { playing: 0, win: 0, loss: 0, draw: 0, aborted: 0 });
+  for (const g of live) row(g.speed).playing++;
+  for (const r of h) row(r.speed)[r.result] = (row(r.speed)[r.result] || 0) + 1;
+  el.innerHTML = `
+    <div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th></tr>
+      ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
+    <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
+}
+
+// ---------- activity ----------
+async function renderActivity(el, b) {
+  el.innerHTML = `
+    <div class="toolbar">
+      <label>Level <select id="lvl">${['debug', 'info', 'warn', 'error'].map((l) => `<option ${S.logFilter.level === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <input type="search" id="lq" placeholder="Filter…" value="${esc(S.logFilter.q)}">
+      <label><input type="checkbox" id="follow" ${S.logFilter.follow ? 'checked' : ''}> Follow</label>
+      <span class="subtle" id="logCount"></span>
+    </div>
+    <div class="log" id="log"></div>`;
+  $('#lvl').onchange = (e) => { S.logFilter.level = e.target.value; fillLog(); };
+  $('#lq').oninput = (e) => { S.logFilter.q = e.target.value; fillLog(); };
+  $('#follow').onchange = (e) => { S.logFilter.follow = e.target.checked; };
+  if (!S.logsLoaded) {
+    try {
+      const hist = await api('GET', `/api/bots/${b.id}/logs`);
+      if (S.sel !== b.id) return;
+      // Merge with live entries that arrived while the history was loading.
+      const key = (e) => `${e.time}|${e.game_id || ''}|${e.message}`;
+      const merged = Array.isArray(hist) ? hist : [];
+      const seen = new Set(merged.map(key));
+      S.logs = merged.concat(S.logs.filter((e) => !seen.has(key(e))));
+      S.logsLoaded = true;
+    } catch (e) {
+      const box = $('#log');
+      if (box) box.innerHTML = `<div class="banner err">Could not load the activity log: ${esc(e.message)}</div>`;
+      return;
+    }
+  }
+  fillLog();
+}
+
+const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
+function logVisible(e) {
+  if ((LEVELS[e.level] ?? 1) < LEVELS[S.logFilter.level]) return false;
+  const q = S.logFilter.q.toLowerCase();
+  return !q || e.message.toLowerCase().includes(q) || (e.game_id || '').toLowerCase().includes(q);
+}
+function logRowHTML(e) {
+  const t = new Date(e.time);
+  return `<div class="row ${esc(e.level)}"><span class="t">${t.toLocaleTimeString()}</span>${e.game_id ? `<span class="g">${esc(e.game_id)}</span>` : ''}${linkify(e.message)}</div>`;
+}
+function fillLog() {
+  const el = $('#log'); if (!el) return;
+  const rows = S.logs.filter(logVisible);
+  el.innerHTML = rows.map(logRowHTML).join('') || '<div class="subtle">No activity yet.</div>';
+  $('#logCount').textContent = `${rows.length} entries`;
+  if (S.logFilter.follow) el.scrollTop = el.scrollHeight;
+}
+function appendLogRow(e) {
+  const el = $('#log'); if (!el || !logVisible(e)) return;
+  if (el.firstElementChild && el.firstElementChild.classList.contains('subtle')) el.innerHTML = '';
+  el.insertAdjacentHTML('beforeend', logRowHTML(e));
+  const n = $('#logCount'); if (n) n.textContent = `${el.querySelectorAll('.row').length} entries`;
+  if (S.logFilter.follow) el.scrollTop = el.scrollHeight;
+}
+
+// ---------- config forms ----------
+// Field: [path, label, type, options, help]
+const VARIANTS = () => S.meta?.variants || [];
+const SPEEDS = () => S.meta?.speeds || [];
+const SCHEMA = {
+  engine: [
+    { title: 'Engine', open: true, fields: [
+      ['engine.protocol', 'Protocol', 'select', ['uci', 'xboard', 'homemade']],
+      ['engine.dir', 'Directory', 'text', null, 'Folder holding the engine binary (relative to the working directory of shinkansen, or absolute).'],
+      ['engine.name', 'Engine binary / homemade name', 'text', null, () => `Homemade engines: ${(S.meta?.homemade || []).join(', ')}`],
+      ['engine.working_dir', 'Engine working directory', 'text', null, 'Defaults to the engine directory.'],
+      ['engine.silence_stderr', 'Hide engine stderr in the activity log', 'bool'],
+      ['engine.engine_options', 'Command-line options', 'kv', null, 'One per line: key = value → passed as --key=value'],
+      ['engine.homemade_options', 'Homemade engine options', 'kv', null, 'e.g. depth = 3 for MaterialSearch'],
+    ] },
+    { title: 'Raw option values (advanced)', fields: [
+      ['engine.uci_options', 'UCI options', 'kv', null, 'One per line: Name = value. Normally edited with the Engine options panel above; only values that differ from the engine default are kept.'],
+      ['engine.xboard_options', 'XBoard options', 'kv', null, 'memory, cores, egtpath or engine-specific option=value'],
+    ] },
+    { title: 'Search limits (override clock-based thinking)', fields: [
+      ['engine.uci_go_commands.movetime', 'UCI movetime (ms)', 'int'],
+      ['engine.uci_go_commands.depth', 'UCI depth', 'int'],
+      ['engine.uci_go_commands.nodes', 'UCI nodes', 'int'],
+      ['engine.xboard_go_commands.movetime', 'XBoard movetime (ms)', 'int'],
+      ['engine.xboard_go_commands.depth', 'XBoard depth', 'int'],
+      ['engine.xboard_go_commands.nodes', 'XBoard nps', 'int'],
+    ] },
+    { title: 'Opening book (Polyglot)', fields: [
+      ['engine.polyglot.enabled', 'Use opening books', 'bool'],
+      ['engine.polyglot.book', 'Books', 'bookmap', null, 'One per line: variant = /path/to/book.bin (several lines per variant are tried in order)'],
+      ['engine.polyglot.selection', 'Move selection', 'select', ['weighted_random', 'uniform_random', 'best_move']],
+      ['engine.polyglot.min_weight', 'Minimum weight', 'int'],
+      ['engine.polyglot.max_depth', 'Max book depth (moves)', 'int'],
+    ] },
+    { title: 'Draw offers & resignation', fields: [
+      ['engine.draw_or_resign.resign_enabled', 'Resign lost positions', 'bool'],
+      ['engine.draw_or_resign.resign_score', 'Resign score (cp)', 'int', null, 'Resign when the eval stays at or below this'],
+      ['engine.draw_or_resign.resign_moves', 'Resign after N moves', 'int'],
+      ['engine.draw_or_resign.resign_for_egtb_minus_two', 'Resign when tablebase says loss', 'bool'],
+      ['engine.draw_or_resign.offer_draw_enabled', 'Offer / accept draws', 'bool'],
+      ['engine.draw_or_resign.offer_draw_score', 'Draw score window (± cp)', 'int'],
+      ['engine.draw_or_resign.offer_draw_moves', 'Offer draw after N moves', 'int'],
+      ['engine.draw_or_resign.offer_draw_pieces', 'Max pieces on board', 'int'],
+      ['engine.draw_or_resign.offer_draw_for_egtb_zero', 'Offer draw when tablebase says draw', 'bool'],
+    ] },
+    { title: 'Online move sources', fields: [
+      ['engine.online_moves.max_out_of_book_moves', 'Stop after N misses in a row', 'int'],
+      ['engine.online_moves.max_retries', 'Retries per request', 'int'],
+      ['engine.online_moves.max_depth', 'Max move number for opening sources', 'int'],
+      ['engine.online_moves.chessdb_book.enabled', 'ChessDB', 'bool'],
+      ['engine.online_moves.chessdb_book.move_quality', 'ChessDB quality', 'select', ['best', 'good', 'all']],
+      ['engine.online_moves.chessdb_book.min_depth', 'ChessDB min depth', 'int'],
+      ['engine.online_moves.chessdb_book.min_time', 'ChessDB min clock (s)', 'int'],
+      ['engine.online_moves.lichess_cloud_analysis.enabled', 'Lichess cloud eval', 'bool'],
+      ['engine.online_moves.lichess_cloud_analysis.move_quality', 'Cloud quality', 'select', ['best', 'good']],
+      ['engine.online_moves.lichess_cloud_analysis.max_score_difference', 'Cloud max cp diff (good)', 'int'],
+      ['engine.online_moves.lichess_cloud_analysis.min_depth', 'Cloud min depth', 'int'],
+      ['engine.online_moves.lichess_cloud_analysis.min_knodes', 'Cloud min knodes', 'int'],
+      ['engine.online_moves.lichess_cloud_analysis.min_time', 'Cloud min clock (s)', 'int'],
+      ['engine.online_moves.lichess_opening_explorer.enabled', 'Lichess opening explorer', 'bool'],
+      ['engine.online_moves.lichess_opening_explorer.source', 'Explorer source', 'select', ['masters', 'lichess', 'player']],
+      ['engine.online_moves.lichess_opening_explorer.player_name', 'Explorer player', 'text'],
+      ['engine.online_moves.lichess_opening_explorer.sort', 'Explorer sort', 'select', ['winrate', 'games_played']],
+      ['engine.online_moves.lichess_opening_explorer.min_games', 'Explorer min games', 'int'],
+      ['engine.online_moves.lichess_opening_explorer.min_time', 'Explorer min clock (s)', 'int'],
+      ['engine.online_moves.online_egtb.enabled', 'Online endgame tablebase', 'bool'],
+      ['engine.online_moves.online_egtb.source', 'Tablebase source', 'select', ['lichess', 'chessdb']],
+      ['engine.online_moves.online_egtb.move_quality', 'Tablebase quality', 'select', ['best', 'suggest'], 'suggest: engine picks among equally winning moves'],
+      ['engine.online_moves.online_egtb.max_pieces', 'Tablebase max pieces', 'int'],
+      ['engine.online_moves.online_egtb.min_time', 'Tablebase min clock (s)', 'int'],
+    ] },
+  ],
+  challenges: [
+    { title: 'Accepting challenges', open: true, fields: [
+      ['challenge.concurrency', 'Max simultaneous games', 'int'],
+      ['challenge.sort_by', 'Queue order', 'select', ['best', 'first'], 'best = highest-rated challenger first'],
+      ['challenge.preference', 'Prefer', 'select', ['none', 'human', 'bot']],
+      ['challenge.accept_bot', 'Accept challenges from bots', 'bool'],
+      ['challenge.only_bot', 'Only accept bots', 'bool'],
+      ['challenge.variants', 'Variants', 'checks', VARIANTS],
+      ['challenge.time_controls', 'Time controls', 'checks', SPEEDS],
+      ['challenge.modes', 'Modes', 'checks', ['casual', 'rated']],
+      ['challenge.min_base', 'Min base time (s)', 'int'],
+      ['challenge.max_base', 'Max base time (s)', 'int'],
+      ['challenge.min_increment', 'Min increment (s)', 'int'],
+      ['challenge.max_increment', 'Max increment (s)', 'int'],
+      ['challenge.min_days', 'Min days (correspondence)', 'int'],
+      ['challenge.max_days', 'Max days (correspondence)', 'int'],
+      ['challenge.bullet_requires_increment', 'Bullet requires increment', 'bool'],
+      ['challenge.max_simultaneous_games_per_user', 'Max games per opponent', 'int'],
+      ['challenge.recent_bot_challenge_age', 'Recent bot challenge window (s)', 'int'],
+      ['challenge.max_recent_bot_challenges', 'Max bot challenges in window', 'int'],
+      ['challenge.block_list', 'Block list', 'lines', null, 'Usernames, one per line'],
+      ['challenge.allow_list', 'Allow list', 'lines', null, 'If set, only these users may challenge'],
+    ] },
+  ],
+  matchmaking: [
+    { title: 'Matchmaking', open: true, fields: [
+      ['matchmaking.allow_matchmaking', 'Challenge other bots when idle', 'bool'],
+      ['matchmaking.allow_during_games', 'Also while games are running', 'bool'],
+      ['matchmaking.challenge_timeout', 'Idle minutes before challenging', 'int'],
+      ['matchmaking.challenge_variant', 'Variant', 'select', () => ['random', ...VARIANTS().filter((v) => v !== 'fromPosition')]],
+      ['matchmaking.challenge_initial_time', 'Initial times (s)', 'intcsv', null, 'Comma separated, picked at random'],
+      ['matchmaking.challenge_increment', 'Increments (s)', 'intcsv'],
+      ['matchmaking.challenge_days', 'Correspondence days', 'intcsv'],
+      ['matchmaking.challenge_mode', 'Mode', 'select', ['random', 'casual', 'rated']],
+      ['matchmaking.opponent_min_rating', 'Opponent min rating', 'int'],
+      ['matchmaking.opponent_max_rating', 'Opponent max rating', 'int'],
+      ['matchmaking.opponent_rating_difference', 'Max rating difference (0 = off)', 'int'],
+      ['matchmaking.rating_preference', 'Rating preference', 'select', ['none', 'high', 'low']],
+      ['matchmaking.opponent_allow_tos_violation', 'Allow opponents with TOS violations', 'bool'],
+      ['matchmaking.challenge_filter', 'After a decline', 'select', ['none', 'coarse', 'fine'], 'coarse: skip that bot; fine: skip that bot for that game type'],
+      ['matchmaking.block_list', 'Block list', 'lines'],
+      ['matchmaking.include_challenge_block_list', 'Also use the challenge block list', 'bool'],
+    ] },
+  ],
+  settings: [
+    { title: 'General', open: true, fields: [
+      ['name', 'Display name', 'text'],
+      ['auto_start', 'Start automatically when shinkansen launches', 'bool'],
+      ['url', 'Lichess URL', 'text'],
+      ['abort_time', 'Abort if opponent doesn\'t move (s)', 'int'],
+      ['move_overhead', 'Move overhead (ms)', 'int'],
+      ['rate_limiting_delay', 'Delay after each move (ms)', 'int'],
+      ['fake_think_time', 'Fake think time for instant moves', 'bool'],
+      ['max_takebacks_accepted', 'Takebacks to accept per game', 'int'],
+      ['quit_after_all_games_finish', 'Stop waits for games to finish', 'bool'],
+      ['pgn_directory', 'Save PGNs to directory', 'text', null, 'Leave empty to not save'],
+      ['pgn_file_grouping', 'PGN files', 'select', ['game', 'opponent', 'all']],
+    ] },
+    { title: 'Greetings', fields: [
+      ['greeting.hello', 'Hello (to opponent)', 'text', null, 'Placeholders: {me}, {opponent}'],
+      ['greeting.goodbye', 'Goodbye (to opponent)', 'text'],
+      ['greeting.hello_spectators', 'Hello (spectators)', 'text'],
+      ['greeting.goodbye_spectators', 'Goodbye (spectators)', 'text'],
+    ] },
+    { title: 'Correspondence', fields: [
+      ['correspondence.move_time', 'Think time per move (s)', 'int'],
+      ['correspondence.checkin_period', 'Check games every (s)', 'int'],
+      ['correspondence.disconnect_time', 'Disconnect when waiting (s)', 'int'],
+      ['correspondence.ponder', 'Ponder in correspondence', 'bool'],
+    ] },
+  ],
+};
+
+const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+function setPath(o, p, v) {
+  const ks = p.split('.'); let a = o;
+  for (const k of ks.slice(0, -1)) { if (a[k] == null || typeof a[k] !== 'object') a[k] = {}; a = a[k]; }
+  a[ks[ks.length - 1]] = v;
+}
+const isDirty = () => S.draft && S.orig && JSON.stringify(S.draft) !== S.orig;
+window.addEventListener('beforeunload', (e) => { if (isDirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+function parseScalar(v) {
+  const t = v.trim();
+  if (t === 'true') return true; if (t === 'false') return false;
+  if (t !== '' && !isNaN(Number(t))) return Number(t);
+  return t;
+}
+
+function fieldHTML(f) {
+  const [path, label, type, optsRaw, helpRaw] = f;
+  const v = getPath(S.draft, path);
+  const opts = typeof optsRaw === 'function' ? optsRaw() : optsRaw;
+  const help = typeof helpRaw === 'function' ? helpRaw() : helpRaw;
+  const id = 'f_' + path.replace(/\./g, '_');
+  const helpH = help ? `<div class="help">${esc(help)}</div>` : '';
+  switch (type) {
+    case 'bool':
+      return `<div class="field check"><input type="checkbox" id="${id}" data-path="${path}" data-type="bool" ${v ? 'checked' : ''}><div><label class="lbl" for="${id}">${esc(label)}</label>${helpH}</div></div>`;
+    case 'select':
+      return `<div class="field"><label class="lbl" for="${id}">${esc(label)}</label><select id="${id}" data-path="${path}" data-type="text">${(opts || []).map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>${helpH}</div>`;
+    case 'int':
+      return `<div class="field"><label class="lbl" for="${id}">${esc(label)}</label><input id="${id}" type="number" data-path="${path}" data-type="int" value="${esc(v ?? 0)}">${helpH}</div>`;
+    case 'checks':
+      return `<div class="field wide"><label class="lbl">${esc(label)}</label><div class="checks">${(opts || []).map((o) => `<label><input type="checkbox" data-path="${path}" data-type="checks" value="${esc(o)}" ${(v || []).includes(o) ? 'checked' : ''}>${esc(o)}</label>`).join('')}</div>${helpH}</div>`;
+    case 'lines':
+      return `<div class="field"><label class="lbl" for="${id}">${esc(label)}</label><textarea id="${id}" rows="3" data-path="${path}" data-type="lines">${esc((v || []).join('\n'))}</textarea>${helpH}</div>`;
+    case 'intcsv':
+      return `<div class="field"><label class="lbl" for="${id}">${esc(label)}</label><input id="${id}" data-path="${path}" data-type="intcsv" value="${esc((v || []).join(', '))}">${helpH}</div>`;
+    case 'kv':
+      return `<div class="field wide"><label class="lbl" for="${id}">${esc(label)}</label><textarea class="mono" id="${id}" rows="${Math.max(2, Object.keys(v || {}).length + 1)}" data-path="${path}" data-type="kv">${esc(Object.entries(v || {}).map(([k, x]) => `${k} = ${x === null ? '' : x}`).join('\n'))}</textarea>${helpH}</div>`;
+    case 'bookmap': {
+      const lines = []; for (const [k, arr] of Object.entries(v || {})) for (const p of arr || []) lines.push(`${k} = ${p}`);
+      return `<div class="field wide"><label class="lbl" for="${id}">${esc(label)}</label><textarea class="mono" id="${id}" rows="3" data-path="${path}" data-type="bookmap">${esc(lines.join('\n'))}</textarea>${helpH}</div>`;
+    }
+    default:
+      return `<div class="field"><label class="lbl" for="${id}">${esc(label)}</label><input id="${id}" data-path="${path}" data-type="text" value="${esc(v ?? '')}">${helpH}</div>`;
+  }
+}
+
+function readField(el) {
+  const p = el.dataset.path;
+  switch (el.dataset.type) {
+    case 'bool': setPath(S.draft, p, el.checked); break;
+    case 'int': setPath(S.draft, p, parseInt(el.value || '0', 10) || 0); break;
+    case 'checks': setPath(S.draft, p, $$(`input[data-path="${p}"]:checked`).map((x) => x.value)); break;
+    case 'lines': setPath(S.draft, p, el.value.split('\n').map((s) => s.trim()).filter(Boolean)); break;
+    case 'intcsv': setPath(S.draft, p, el.value.split(/[,\s]+/).filter(Boolean).map(Number).filter((n) => !isNaN(n))); break;
+    case 'kv': {
+      const m = {};
+      for (const line of el.value.split('\n')) {
+        const i = line.indexOf('='); const k = (i < 0 ? line : line.slice(0, i)).trim(); if (!k) continue;
+        m[k] = i < 0 ? null : parseScalar(line.slice(i + 1));
+      }
+      setPath(S.draft, p, m);
+      if (p === 'engine.uci_options' || p === 'engine.xboard_options') drawEngineOptions();
+      break;
+    }
+    case 'bookmap': {
+      const m = {};
+      for (const line of el.value.split('\n')) {
+        const i = line.indexOf('='); if (i < 0) continue;
+        const k = line.slice(0, i).trim(), path = line.slice(i + 1).trim(); if (!k || !path) continue;
+        (m[k] = m[k] || []).push(path);
+      }
+      setPath(S.draft, p, m); break;
+    }
+    default: setPath(S.draft, p, el.value);
+  }
+  updateSavebar();
+}
+
+async function loadConfig(b) {
+  const r = await api('GET', `/api/bots/${b.id}/config`);
+  S.draft = r.config; S.orig = JSON.stringify(r.config); S.tokenHint = r.token_hint; S.yaml = r.yaml;
+}
+
+async function renderConfigTab(el, b, tab) {
+  if (!S.draft) {
+    el.innerHTML = '<div class="empty">Loading…</div>';
+    try { await loadConfig(b); } catch (e) { el.innerHTML = `<div class="banner err">${esc(e.message)}</div>`; return; }
+    if (S.tab !== tab || cur()?.id !== b.id) return;
+  }
+  const sections = SCHEMA[tab] || [];
+  let extra = '';
+  if (tab === 'engine') extra = probeHTML();
+  if (tab === 'challenges') extra = `<div class="card"><h3>Send a challenge</h3><p class="subtle">Challenge a specific player or bot right now.</p><button id="chBtn2" ${b.status !== 'running' ? 'disabled' : ''}>+ Challenge someone</button>${b.status !== 'running' ? ' <span class="subtle">(start the bot first)</span>' : ''}</div>`;
+  if (tab === 'settings') extra = settingsExtraHTML(b);
+  el.innerHTML = `${tab === 'settings' ? extra : ''}${tab === 'engine' ? engineBinaryHTML() + engineOptionsHTML() : ''}
+    ${sections.map((s) => `<details class="section" ${s.open ? 'open' : ''}><summary>${esc(s.title)}</summary><div class="body"><div class="form">${s.fields.map(fieldHTML).join('')}</div></div></details>`).join('')}
+    ${tab !== 'settings' ? extra : dangerHTML()}
+    <div class="savebar"><button class="primary" id="saveBtn">Save changes</button><button id="revertBtn">Revert</button><span id="dirty"></span>
+      <span class="subtle" style="margin-left:auto">${b.status === 'running' ? 'Changes apply immediately; engine changes take effect from the next game.' : ''}</span></div>`;
+  $$('[data-path]', el).forEach((n) => { n.oninput = () => readField(n); n.onchange = () => readField(n); });
+  $('#saveBtn').onclick = () => saveConfig(b);
+  $('#revertBtn').onclick = () => { S.draft = JSON.parse(S.orig); renderBody(); };
+  updateSavebar();
+  if (tab === 'engine') {
+    bindProbe(b); bindEngineBinary(b); ensureEngineOptions();
+    // Changing which engine runs re-renders the page, so the binary card
+    // and options panel follow along.
+    ['engine.protocol', 'engine.dir', 'engine.name', 'engine.engine_options'].forEach((p) => {
+      const n = $(`[data-path="${p}"]`, el);
+      if (n) n.addEventListener('change', () => { readField(n); renderBody(); });
+    });
+  }
+  if (tab === 'settings') bindSettingsExtra(b);
+  const c2 = $('#chBtn2'); if (c2) c2.onclick = () => challengeModal(b);
+}
+
+function updateSavebar() {
+  const d = $('#dirty'); if (!d) return;
+  d.innerHTML = isDirty() ? '<span class="dirty">● unsaved changes</span>' : '<span class="subtle">saved</span>';
+}
+
+async function saveConfig(b) {
+  await act(async () => {
+    await api('PUT', `/api/bots/${b.id}/config`, S.draft);
+    await loadConfig(b);
+    await refreshBots();
+  }, 'Saved');
+  renderSidebar(); renderHead(); renderBody();
+}
+
+// engine test search
+function probeHTML() {
+  const p = S.probe;
+  let body = '<p class="subtle">Start the engine with the settings on this page (unsaved changes included) and search the start position for half a second.</p>';
+  if (p && p.error) body = `<div class="banner err">${esc(p.error)}</div>`;
+  else if (p) {
+    body = `<p><b>${esc(p.name)}</b> <span class="subtle">(${esc(p.protocol)}, ${esc(p.path)})</span><br>
+      ${p.test_error ? `<span style="color:var(--red)">Test search failed: ${esc(p.test_error)}</span>` : `Best move from the start position: <b>${esc(p.test_move)}</b>${p.test_info?.score ? `, eval ${esc(fmtScore(p.test_info.score))}` : ''}${p.test_info?.depth ? `, depth ${p.test_info.depth}` : ''}`}</p>
+      ${(p.log || []).length ? `<details><summary class="subtle">Engine log (${p.log.length})</summary><pre>${esc(p.log.join('\n'))}</pre></details>` : ''}`;
+  }
+  return `<div class="card"><h3>Test engine <button class="small" id="probeBtn" style="float:right">Run test search</button></h3>${body}</div>`;
+}
+
+// Escape text and turn http(s) URLs into links that open in a new tab.
+function linkify(text) {
+  return esc(text).replace(/https?:\/\/[^\s<>"']+/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+}
+
+function fmtScore(s) { return s.is_mate ? `#${s.mate}` : (s.cp / 100).toFixed(2); }
+
+function bindProbe(b) {
+  $('#probeBtn').onclick = async () => {
+    $('#probeBtn').disabled = true; $('#probeBtn').textContent = 'Starting engine…';
+    try { S.probe = await api('POST', `/api/bots/${b.id}/engine/probe`, { engine: S.draft.engine }); }
+    catch (e) { S.probe = { error: e.message }; }
+    renderBody();
+  };
+}
+
+// ---------- engine options editor ----------
+// Options are read from the engine itself and shown as typed controls.
+// Only values that differ from the engine's default are stored.
+const optKey = () => (S.draft.engine.protocol === 'xboard' ? 'xboard_options' : 'uci_options');
+const eoptsSig = () => {
+  const e = S.draft.engine;
+  return [e.protocol, enginePath(), JSON.stringify(e.engine_options || {})].join('|');
+};
+function findOptKey(m, name) { return Object.keys(m || {}).find((k) => k.toLowerCase() === name.toLowerCase()); }
+const isManaged = (name) => (S.eopts?.data?.managed || []).some((n) => n.toLowerCase() === name.toLowerCase());
+
+async function loadEngineOptions() {
+  const sig = eoptsSig();
+  S.eopts = { sig, loading: true };
+  drawEngineOptions();
+  try {
+    const data = await api('POST', '/api/engine/options', { engine: S.draft.engine });
+    if (S.eopts?.sig === sig) S.eopts = { sig, data };
+  } catch (e) {
+    if (S.eopts?.sig === sig) S.eopts = { sig, error: e.message };
+  }
+  drawEngineOptions();
+}
+
+function engineOptionsHTML() {
+  if (S.draft.engine.protocol === 'homemade') return '';
+  return '<div class="card" id="eoptsCard"></div>';
+}
+
+function optValueStr(v) { return v === true ? 'true' : v === false ? 'false' : String(v ?? ''); }
+
+function optControl(o, cur, id) {
+  const v = optValueStr(cur);
+  switch (o.type) {
+    case 'check':
+      return `<label class="switch"><input type="checkbox" id="${id}" data-eopt="${esc(o.name)}" ${v === 'true' ? 'checked' : ''}><span></span></label>`;
+    case 'spin': {
+      const min = Number(o.min), max = Number(o.max);
+      const slider = isFinite(min) && isFinite(max) && max > min && max - min <= 1024;
+      return `<div class="spin">${slider ? `<input type="range" min="${esc(o.min)}" max="${esc(o.max)}" value="${esc(v)}" data-eopt-range="${esc(o.name)}">` : ''}
+        <input type="number" id="${id}" data-eopt="${esc(o.name)}" value="${esc(v)}" ${o.min !== '' ? `min="${esc(o.min)}"` : ''} ${o.max !== '' ? `max="${esc(o.max)}"` : ''}></div>`;
+    }
+    case 'combo':
+      return `<select id="${id}" data-eopt="${esc(o.name)}">${(o.vars || []).map((x) => `<option ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+    default:
+      return `<input id="${id}" data-eopt="${esc(o.name)}" value="${esc(v)}" placeholder="${esc(o.default || '(empty)')}" spellcheck="false">`;
+  }
+}
+
+function drawEngineOptions() {
+  const card = $('#eoptsCard'); if (!card) return;
+  const st = S.eopts || {};
+  const e = S.draft.engine;
+  const head = (extra = '') => `<h3>Engine options ${extra}</h3>`;
+  if (st.loading) { card.innerHTML = `${head()}<div class="empty">Reading options from the engine…</div>`; return; }
+  if (st.error) {
+    card.innerHTML = `${head(`<button class="small" id="eoptsRetry" style="float:right">Retry</button>`)}<div class="banner err">${esc(st.error)}</div>
+      <p class="subtle">Choose a working engine binary above to see and edit its options.</p>`;
+    $('#eoptsRetry').onclick = loadEngineOptions;
+    return;
+  }
+  if (!st.data) { card.innerHTML = head(); return; }
+  const d = st.data;
+  const set = e[optKey()] || {};
+  const filter = (S.eoptsFilter || '').toLowerCase();
+  const onlyChanged = !!S.eoptsChanged;
+  const opts = d.options.filter((o) => o.type !== 'button' && o.name.toLowerCase() !== 'ponder' && !isManaged(o.name));
+  const engineHasPonder = d.options.some((o) => o.name.toLowerCase() === 'ponder');
+  const rows = [];
+  // Ponder is driven by engine.ponder, which also controls "go ponder".
+  const ponderOK = d.protocol === 'uci';
+  if (!filter || 'ponder'.includes(filter)) {
+    if (!onlyChanged || !e.ponder) rows.push(`<div class="eopt ${e.ponder ? '' : 'changed'}">
+      <label class="nm" for="eoptPonder">Ponder<div class="help">${ponderOK ? `Think on the opponent's time${engineHasPonder ? '' : ' (engine doesn\'t list a Ponder option but will still be asked to ponder)'}` : 'Pondering is only supported for UCI engines'}</div></label>
+      <div class="ctl"><label class="switch"><input type="checkbox" id="eoptPonder" ${e.ponder && ponderOK ? 'checked' : ''} ${ponderOK ? '' : 'disabled'}><span></span></label></div>
+      <div class="dflt subtle">default: on</div><div></div></div>`);
+  }
+  opts.forEach((o, i) => {
+    if (filter && !o.name.toLowerCase().includes(filter)) return;
+    const k = findOptKey(set, o.name);
+    const changed = k !== undefined && optValueStr(set[k]) !== o.default;
+    if (onlyChanged && !changed) return;
+    const cur = k !== undefined ? set[k] : o.default;
+    const range = o.type === 'spin' ? `${o.min}–${o.max}` : '';
+    rows.push(`<div class="eopt ${changed ? 'changed' : ''}">
+      <label class="nm" for="eo${i}">${esc(o.name)}${range ? `<div class="help">${esc(range)}</div>` : ''}</label>
+      <div class="ctl">${optControl(o, cur, `eo${i}`)}</div>
+      <div class="dflt subtle" title="Engine default">default: ${esc(o.type === 'check' ? (o.default === 'true' ? 'on' : 'off') : (o.default || '(empty)'))}</div>
+      <div>${changed ? `<button class="small link" data-eopt-reset="${esc(o.name)}" title="Reset to the engine default">↺ reset</button>` : ''}</div>
+    </div>`);
+  });
+  const known = new Set(d.options.map((o) => o.name.toLowerCase()));
+  const unknown = Object.keys(set).filter((k) => !known.has(k.toLowerCase()) && !(d.protocol === 'xboard' && ['memory', 'cores', 'egtpath'].includes(k)));
+  const managed = d.options.filter((o) => isManaged(o.name)).map((o) => o.name);
+  const nChanged = opts.filter((o) => { const k = findOptKey(set, o.name); return k !== undefined && optValueStr(set[k]) !== o.default; }).length;
+  card.innerHTML = `${head(`<span class="subtle" style="text-transform:none;letter-spacing:0;font-weight:400">· ${esc(d.name)} · ${opts.length + 1} options · ${nChanged} changed</span>`)}
+    <div class="toolbar"><input type="search" id="eoptsFilter" placeholder="Filter options…" value="${esc(S.eoptsFilter || '')}" data-keep="eopts-filter">
+      <label><input type="checkbox" id="eoptsChanged" ${onlyChanged ? 'checked' : ''}> Only changed</label>
+      <button class="small" id="eoptsReload" style="margin-left:auto" title="Read the options from the engine again">Reload from engine</button></div>
+    ${unknown.length ? `<div class="banner warn">Not supported by ${esc(d.name)} and ignored: ${unknown.map((k) => `<b>${esc(k)}</b> <button class="small link" data-eopt-drop="${esc(k)}">remove</button>`).join(', ')}</div>` : ''}
+    <div class="eopts">${rows.join('') || '<div class="empty">No options match.</div>'}</div>
+    ${managed.length ? `<p class="subtle" style="margin-top:10px">Set automatically for each game: ${managed.map(esc).join(', ')}.</p>` : ''}`;
+  bindEngineOptions();
+}
+
+function setEngineOpt(name, raw) {
+  const d = S.eopts.data; const o = d.options.find((x) => x.name === name); if (!o) return;
+  const key = optKey();
+  const m = S.draft.engine[key] = S.draft.engine[key] || {};
+  const k = findOptKey(m, name); if (k !== undefined) delete m[k];
+  if (optValueStr(raw) !== o.default) {
+    m[name] = o.type === 'check' ? raw === true || raw === 'true' : o.type === 'spin' ? Number(raw) : String(raw);
+  }
+  syncRawOptions();
+  updateSavebar();
+}
+
+function syncRawOptions() {
+  const key = optKey();
+  const ta = $(`textarea[data-path="engine.${key}"]`);
+  if (ta) ta.value = Object.entries(S.draft.engine[key] || {}).map(([k, x]) => `${k} = ${x}`).join('\n');
+}
+
+function bindEngineOptions() {
+  const card = $('#eoptsCard');
+  const f = $('#eoptsFilter', card);
+  f.oninput = () => { S.eoptsFilter = f.value; preserveFocus(drawEngineOptions); };
+  $('#eoptsChanged', card).onchange = (ev) => { S.eoptsChanged = ev.target.checked; drawEngineOptions(); };
+  $('#eoptsReload', card).onclick = loadEngineOptions;
+  const pon = $('#eoptPonder', card);
+  if (pon) pon.onchange = () => { S.draft.engine.ponder = pon.checked; updateSavebar(); drawEngineOptions(); };
+  $$('[data-eopt]', card).forEach((n) => {
+    const commit = () => { setEngineOpt(n.dataset.eopt, n.type === 'checkbox' ? n.checked : n.value); drawEngineOptions(); };
+    n.onchange = commit;
+    if (n.type === 'number') n.oninput = () => { const r = $(`[data-eopt-range="${CSS.escape(n.dataset.eopt)}"]`, card); if (r) r.value = n.value; };
+  });
+  $$('[data-eopt-range]', card).forEach((r) => {
+    const num = $(`input[type=number][data-eopt="${CSS.escape(r.dataset.eoptRange)}"]`, card);
+    r.oninput = () => { num.value = r.value; };
+    r.onchange = () => { setEngineOpt(r.dataset.eoptRange, r.value); drawEngineOptions(); };
+  });
+  $$('[data-eopt-reset]', card).forEach((n) => n.onclick = () => {
+    const o = S.eopts.data.options.find((x) => x.name === n.dataset.eoptReset);
+    setEngineOpt(o.name, o.default); drawEngineOptions();
+  });
+  $$('[data-eopt-drop]', card).forEach((n) => n.onclick = () => {
+    delete S.draft.engine[optKey()][n.dataset.eoptDrop];
+    syncRawOptions(); updateSavebar(); drawEngineOptions();
+  });
+}
+
+function ensureEngineOptions() {
+  if (S.draft.engine.protocol === 'homemade') return;
+  if (!S.eopts || S.eopts.sig !== eoptsSig()) loadEngineOptions(); else drawEngineOptions();
+}
+
+// engine binary picker
+function enginePath() {
+  const e = S.draft.engine;
+  if (!e.name) return '';
+  if (e.name.startsWith('/') || !e.dir) return e.name;
+  return e.dir.replace(/\/+$/, '') + '/' + e.name;
+}
+
+function engineBinaryHTML() {
+  const e = S.draft.engine;
+  const homemade = e.protocol === 'homemade';
+  return `<div class="card enginepick">
+    <div>
+      <h3>Engine binary</h3>
+      ${homemade ? `<div>Built-in engine <b>${esc(e.name)}</b> <span class="subtle">(homemade)</span></div>`
+        : `<div class="mono">${esc(enginePath()) || '<span class="subtle">none selected</span>'}</div>
+           <div class="subtle" style="margin-top:4px">${esc(e.protocol)}${e.working_dir ? ` · runs in ${esc(e.working_dir)}` : ''}</div>`}
+    </div>
+    <button class="primary" id="pickEngine">Choose engine binary…</button>
+  </div>`;
+}
+
+function bindEngineBinary(b) {
+  $('#pickEngine').onclick = () => filePicker(enginePath() || '', async (path, close) => {
+    let d;
+    try { d = await api('POST', '/api/engine/detect', { path }); } catch (e) { toast(e.message, 'err'); return; }
+    close();
+    const e = S.draft.engine;
+    e.dir = d.dir; e.name = d.name; e.protocol = d.protocol; e.working_dir = '';
+    toast(`Detected ${d.id || d.name} (${d.protocol}). Save to keep it.`, 'ok');
+    S.probe = null;
+    renderBody(); // the options panel notices the new binary and reloads
+  });
+}
+
+function fmtSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+// filePicker browses the server's filesystem (not the browser's machine).
+function filePicker(start, onPick) {
+  const state = { path: start, hidden: false, selected: null, data: null };
+  modal(`<h2>Choose engine binary</h2>
+    <p class="subtle" style="margin-top:-8px">Browsing the machine running shinkansen. Executables are highlighted in green.</p>
+    <div class="fp-places" id="fpPlaces"></div>
+    <div class="fp-bar"><button class="small" id="fpUp" title="Parent folder">↑</button><input id="fpPath" class="mono" spellcheck="false" placeholder="/path/to/folder — press Enter"></div>
+    <div class="fp-list" id="fpList"><div class="empty" style="padding:10px">Loading…</div></div>
+    <label class="subtle" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="fpHidden"> Show hidden files</label>
+    <div class="buttons"><span class="subtle mono" id="fpSel" style="margin-right:auto;align-self:center"></span>
+      <button data-close>Cancel</button><button class="primary" id="fpGo" disabled>Use this engine</button></div>`, (m, close) => {
+    m.querySelector('.modal').classList.add('wide');
+    const join = (dir, name) => `${dir === '/' ? '' : dir}/${name}`;
+    const load = async (path) => {
+      try {
+        const d = await api('GET', `/api/fs?path=${encodeURIComponent(path)}${state.hidden ? '&hidden=1' : ''}`);
+        // A file path opens its folder with the file preselected.
+        const req = d.requested || '';
+        const cut = req.lastIndexOf('/');
+        const reqDir = cut <= 0 ? '/' : req.slice(0, cut), base = req.slice(cut + 1);
+        state.selected = reqDir === d.path && d.entries.some((e) => !e.dir && e.name === base) ? join(d.path, base) : null;
+        state.data = d; state.path = d.path;
+        draw();
+      } catch (e) {
+        // Never leave the picker stuck on "Loading…": show the error, and
+        // fall back to the server's working directory if nothing is shown yet.
+        if (!state.data && path !== '') { await load(''); toast(e.message, 'err'); return; }
+        $('#fpList', m).innerHTML = `<div class="banner err" style="margin:10px">${esc(e.message)}</div>`;
+      }
+    };
+    const draw = () => {
+      const d = state.data;
+      $('#fpPath', m).value = d.path;
+      $('#fpUp', m).disabled = !d.parent;
+      $('#fpPlaces', m).innerHTML = (d.places || []).map((p) => `<button class="small" data-place="${esc(p.path)}">${esc(p.label)}</button>`).join('');
+      $$('[data-place]', m).forEach((n) => n.onclick = () => load(n.dataset.place));
+      $('#fpList', m).innerHTML = d.entries.length ? d.entries.map((e, i) => `
+        <div class="fp-row ${e.dir ? 'dir' : e.exec ? 'exec' : 'file'} ${state.selected === join(d.path, e.name) ? 'sel' : ''}" data-i="${i}">
+          <span class="ic">${e.dir ? '📁' : e.exec ? '⚙️' : '📄'}</span><span class="nm">${esc(e.name)}</span><span class="subtle">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
+        : '<div class="empty" style="padding:10px">Empty folder</div>';
+      $$('.fp-row', m).forEach((row) => {
+        const e = d.entries[+row.dataset.i];
+        const full = join(d.path, e.name);
+        row.onclick = () => { if (e.dir) load(full); else { state.selected = full; draw(); } };
+        row.ondblclick = () => { if (!e.dir) { state.selected = full; go(); } };
+      });
+      const sel = $('.fp-row.sel', m); if (sel) sel.scrollIntoView({ block: 'nearest' });
+      $('#fpSel', m).textContent = state.selected ? state.selected.split('/').pop() : '';
+      $('#fpGo', m).disabled = !state.selected;
+    };
+    const go = async () => {
+      if (!state.selected) return;
+      const btn = $('#fpGo', m); btn.disabled = true; btn.textContent = 'Checking engine…';
+      await onPick(state.selected, close);
+      btn.disabled = false; btn.textContent = 'Use this engine';
+    };
+    $('#fpUp', m).onclick = () => state.data && state.data.parent && load(state.data.parent);
+    $('#fpPath', m).onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); load($('#fpPath', m).value.trim()); } };
+    $('#fpHidden', m).onchange = (ev) => { state.hidden = ev.target.checked; load(state.path); };
+    $('#fpGo', m).onclick = go;
+    load(start);
+  });
+}
+
+// settings extras: token + account
+function settingsExtraHTML(b) {
+  const acct = S.account;
+  return `<div class="card"><h3>Lichess account</h3>
+    <div class="form">
+      <div class="field wide"><label class="lbl">API token ${S.tokenHint ? `<span class="subtle">(current: ${esc(S.tokenHint)})</span>` : '<span style="color:var(--yellow)">(none set)</span>'}</label>
+        <div style="display:flex;gap:8px"><input id="tokenIn" type="password" placeholder="lip_…" autocomplete="off"><button id="tokenBtn">Save & verify</button></div>
+        <div class="help">Create one at <a href="${esc((b.url || 'https://lichess.org/').replace(/\/$/, ''))}/account/oauth/token/create?scopes[]=bot:play&description=shinkansen" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> with the <code>bot:play</code> scope. Stored in the data directory with owner-only permissions.</div></div>
+    </div>
+    <div style="margin-top:12px"><button id="acctBtn" class="small">Check account</button> <span id="acctOut">${acct ? accountSummary(acct) : ''}</span></div>
+  </div>`;
+}
+
+function accountSummary(a) {
+  if (a.error) return `<span style="color:var(--red)">${esc(a.error)}</span>`;
+  return `<b>${esc(a.title ? a.title + ' ' : '')}${esc(a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">Upgrade to BOT…</button>`}`;
+}
+
+function dangerHTML() {
+  return `<details class="section"><summary style="color:var(--red)">Danger zone</summary><div class="body">
+    <p class="subtle">Deleting removes this bot's configuration and game history from shinkansen. It does not affect the lichess account.</p>
+    <button class="danger solid" id="delBtn">Delete bot</button></div></details>`;
+}
+
+function bindSettingsExtra(b) {
+  $('#tokenBtn').onclick = async () => {
+    const token = $('#tokenIn').value.trim(); if (!token) return;
+    const r = await act(() => api('PUT', `/api/bots/${b.id}/token`, { token }));
+    S.account = r.verified ? { username: r.username, title: r.title } : { error: r.error || 'token rejected' };
+    toast(r.verified ? `Token belongs to ${r.username}` : `Saved, but verification failed: ${r.error}`, r.verified ? 'ok' : 'err');
+    const dirty = isDirty(), keep = S.draft;
+    await loadConfig(b);
+    if (dirty) S.draft = keep; // a stale token mask in the draft is ignored by the server
+    renderBody();
+  };
+  $('#acctBtn').onclick = async () => {
+    try { S.account = await api('GET', `/api/bots/${b.id}/account`); } catch (e) { S.account = { error: e.message }; }
+    $('#acctOut').innerHTML = accountSummary(S.account); bindUpgrade(b);
+  };
+  bindUpgrade(b);
+  $('#delBtn').onclick = async () => {
+    if (!confirm(`Delete bot "${b.name}" and its history? This cannot be undone.`)) return;
+    await act(() => api('DELETE', `/api/bots/${b.id}`), 'Deleted');
+    S.draft = null; S.orig = null; S.sel = null; await refreshBots(); render();
+  };
+}
+
+function bindUpgrade(b) {
+  const u = $('#upgradeBtn'); if (!u) return;
+  u.onclick = () => modal(`<h2>Upgrade to BOT account</h2>
+    <p>This is <b>permanent</b>: <b>${esc(S.account.username)}</b> will become a BOT account and can no longer play as a human. Lichess only allows this for accounts that have not played any games.</p>
+    <div class="row"><label>Type the account name to confirm</label><input id="upConfirm" autocomplete="off"></div>
+    <div class="buttons"><button data-close>Cancel</button><button class="danger solid" id="upGo">Upgrade permanently</button></div>`, (m, close) => {
+    $('#upGo', m).onclick = async () => {
+      await act(() => api('POST', `/api/bots/${b.id}/upgrade`, { confirm: $('#upConfirm', m).value }), 'Account upgraded to BOT');
+      close(); S.account = await api('GET', `/api/bots/${b.id}/account`); renderBody();
+    };
+  });
+}
+
+// ---------- YAML ----------
+async function renderYAML(el, b) {
+  el.innerHTML = '<div class="empty">Loading…</div>';
+  let r; try { r = await api('GET', `/api/bots/${b.id}/config`); } catch (e) { el.innerHTML = `<div class="banner err">${esc(e.message)}</div>`; return; }
+  el.innerHTML = `<div class="card"><h3>Raw configuration</h3>
+    <p class="subtle">Same layout as lichess-bot's <code>config.yml</code> — you can paste an existing lichess-bot config here. The token is masked; leave it as-is to keep the stored one.</p>
+    <textarea class="mono" id="yamlTa" rows="32" spellcheck="false">${esc(r.yaml)}</textarea>
+    <div class="savebar"><button class="primary" id="yamlSave">Save YAML</button><button id="yamlReload">Reload</button></div></div>`;
+  $('#yamlSave').onclick = async () => { await act(() => api('PUT', `/api/bots/${b.id}/yaml`, { yaml: $('#yamlTa').value }), 'Saved'); S.draft = null; await refreshBots(); renderSidebar(); renderHead(); };
+  $('#yamlReload').onclick = () => renderYAML(el, b);
+}
+
+// ---------- modals ----------
+function modal(html, bind) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal">${html}</div>`;
+  document.body.appendChild(bg);
+  const close = () => bg.remove();
+  bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
+  $$('[data-close]', bg).forEach((n) => n.onclick = close);
+  const first = $('input, textarea, select', bg); if (first) first.focus();
+  bind && bind(bg, close);
+}
+
+function newBotModal() {
+  modal(`<h2>New bot</h2>
+    <div class="row"><label>Name</label><input id="nbName" placeholder="e.g. Stockfish 1 thread"></div>
+    <div class="row"><label>Lichess API token (bot:play scope) — optional, can be added later</label><input id="nbToken" type="password" autocomplete="off" placeholder="lip_…"></div>
+    <details><summary class="subtle">Import a lichess-bot config.yml instead</summary><div class="row" style="margin-top:8px"><textarea class="mono" id="nbYaml" rows="10" placeholder="token: ...&#10;engine:&#10;  dir: ./engines/&#10;  name: stockfish"></textarea></div></details>
+    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="nbGo">Create</button></div>`, (m, close) => {
+    $('#nbGo', m).onclick = async () => {
+      const r = await act(() => api('POST', '/api/bots', { name: $('#nbName', m).value.trim(), token: $('#nbToken', m).value.trim(), yaml: $('#nbYaml', m).value }), 'Bot created');
+      close(); await refreshBots(); S.sel = r.id; S.tab = 'engine'; S.draft = null; localStorage.setItem('sel', r.id); render();
+    };
+  });
+}
+
+function challengeModal(b) {
+  const variants = VARIANTS().filter((v) => v !== 'fromPosition');
+  modal(`<h2>Challenge a player</h2>
+    <div class="row"><label>Username</label><input id="cU" placeholder="maia1"></div>
+    <div class="row"><label>Variant</label><select id="cV">${variants.map((v) => `<option>${esc(v)}</option>`).join('')}</select></div>
+    <div class="row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+      <div><label>Minutes</label><input id="cB" type="number" value="3" min="0" step="0.25"></div>
+      <div><label>Increment (s)</label><input id="cI" type="number" value="2" min="0"></div>
+      <div><label>or days/move</label><input id="cD" type="number" value="0" min="0"></div>
+    </div>
+    <div class="row" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div><label>Color</label><select id="cC"><option>random</option><option>white</option><option>black</option></select></div>
+      <div><label>Mode</label><select id="cR"><option value="false">casual</option><option value="true">rated</option></select></div>
+    </div>
+    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="cGo">Send challenge</button></div>`, (m, close) => {
+    $('#cGo', m).onclick = async () => {
+      await act(() => api('POST', `/api/bots/${b.id}/challenges`, {
+        username: $('#cU', m).value.trim(), variant: $('#cV', m).value, color: $('#cC', m).value,
+        rated: $('#cR', m).value === 'true', base: Math.round(parseFloat($('#cB', m).value || '0') * 60),
+        increment: parseInt($('#cI', m).value || '0', 10), days: parseInt($('#cD', m).value || '0', 10),
+      }), 'Challenge sent');
+      close();
+    };
+  });
+}
+
+function passwordModal() {
+  modal(`<h2>Change password</h2>
+    <div class="row"><label>Current password</label><input id="pwC" type="password" autocomplete="current-password"></div>
+    <div class="row"><label>New password (min. 8 characters)</label><input id="pwN" type="password" autocomplete="new-password"></div>
+    <div class="row"><label>Repeat new password</label><input id="pwR" type="password" autocomplete="new-password"></div>
+    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="pwGo">Change</button></div>`, (m, close) => {
+    $('#pwGo', m).onclick = async () => {
+      if ($('#pwN', m).value !== $('#pwR', m).value) { toast('Passwords do not match', 'err'); return; }
+      await act(() => api('POST', '/api/password', { current: $('#pwC', m).value, new: $('#pwN', m).value }), 'Password changed');
+      close();
+    };
+  });
+}
+
+boot();

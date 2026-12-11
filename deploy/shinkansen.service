@@ -1,0 +1,47 @@
+# systemd unit for running shinkansen on a Linux server.
+#
+# Install:
+#   sudo useradd --system --create-home --home-dir /var/lib/shinkansen --shell /usr/sbin/nologin shinkansen
+#   sudo install -m 755 shinkansen /usr/local/bin/shinkansen
+#   sudo cp deploy/shinkansen.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now shinkansen
+#   sudo journalctl -u shinkansen | grep -A2 "login created"   # first-run admin password
+
+[Unit]
+Description=Shinkansen lichess bot harness
+Wants=network-online.target
+After=network-online.target
+# Never give up restarting, even after repeated fast failures.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=shinkansen
+Group=shinkansen
+WorkingDirectory=/var/lib/shinkansen
+ExecStart=/usr/local/bin/shinkansen -data /var/lib/shinkansen/data -listen 127.0.0.1:8080 -behind-proxy
+
+# Restart on crashes, and also if it ever exits for any other reason.
+Restart=always
+RestartSec=5
+
+# On stop/restart, shinkansen finishes running games first (SIGTERM is a
+# graceful stop). After this timeout systemd kills it; unfinished games are
+# picked up again on the next start.
+KillSignal=SIGTERM
+TimeoutStopSec=300
+
+# Engines can use lots of threads/memory; raise if needed.
+LimitNOFILE=65536
+
+# Hardening. Engines and the data dir stay usable.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,198 @@
+// Package engine talks to chess engines over UCI or XBoard, or runs
+// built-in ("homemade") Go engines, behind one interface.
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"shinkansen/internal/config"
+)
+
+// Score is from the point of view of the side to move when the search started.
+type Score struct {
+	CP     int    `json:"cp"`
+	Mate   int    `json:"mate"` // >0 we mate in N, <0 we get mated
+	IsMate bool   `json:"is_mate"`
+	Bound  string `json:"bound,omitempty"` // lowerbound|upperbound
+}
+
+// Value converts the score to centipawns, mapping mates to large values.
+func (s Score) Value() int {
+	if !s.IsMate {
+		return s.CP
+	}
+	if s.Mate > 0 {
+		return 100000 - s.Mate
+	}
+	return -100000 - s.Mate
+}
+
+func (s Score) String() string {
+	if s.IsMate {
+		return fmt.Sprintf("#%d", s.Mate)
+	}
+	return fmt.Sprintf("%+.2f", float64(s.CP)/100)
+}
+
+type Info struct {
+	Depth    int      `json:"depth,omitempty"`
+	SelDepth int      `json:"seldepth,omitempty"`
+	Nodes    int64    `json:"nodes,omitempty"`
+	NPS      int64    `json:"nps,omitempty"`
+	TimeMs   int64    `json:"time,omitempty"`
+	TBHits   int64    `json:"tbhits,omitempty"`
+	HashFull int      `json:"hashfull,omitempty"`
+	Score    *Score   `json:"score,omitempty"`
+	PV       []string `json:"pv,omitempty"`
+	Source   string   `json:"source,omitempty"` // engine|book|chessdb|cloud|explorer|egtb
+}
+
+type Limits struct {
+	WTime, BTime, WInc, BInc int64 // ms
+	MoveTime                 int64 // ms
+	Depth                    int
+	Nodes                    int64
+	// Initial clock and increment for XBoard's level command.
+	InitialMs, IncrementMs int64
+}
+
+type SearchRequest struct {
+	InitialFEN  string // "" or "startpos" = standard start
+	Moves       []string
+	Variant     string // lichess variant key
+	WhiteToMove bool
+	Limits      Limits
+	Ponder      bool     // keep pondering after returning a move
+	SearchMoves []string // restrict search (online EGTB "suggest")
+}
+
+type Result struct {
+	Move       string `json:"move"`
+	PonderMove string `json:"ponder,omitempty"`
+	Info       Info   `json:"info"`
+	Resign     bool   `json:"resign,omitempty"`
+	DrawOffer  bool   `json:"draw_offer,omitempty"`
+}
+
+type Option struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type"` // check|spin|combo|button|string
+	Default string   `json:"default"`
+	Min     string   `json:"min,omitempty"`
+	Max     string   `json:"max,omitempty"`
+	Vars    []string `json:"vars,omitempty"`
+}
+
+type Engine interface {
+	Name() string
+	Protocol() string
+	Options() []Option
+	// NewGame prepares for a fresh game of the given lichess variant.
+	NewGame(variant string) error
+	Search(ctx context.Context, req SearchRequest) (*Result, error)
+	// StopPondering cancels any background ponder search.
+	StopPondering()
+	LastInfo() Info
+	Quit()
+}
+
+// Logger receives engine diagnostics (stderr, info strings, protocol errors).
+type Logger func(format string, args ...any)
+
+// New starts the engine described by cfg.
+func New(cfg config.EngineConfig, log Logger) (Engine, error) {
+	if log == nil {
+		log = func(string, ...any) {}
+	}
+	switch cfg.Protocol {
+	case "homemade":
+		return newHomemade(cfg)
+	case "uci", "xboard":
+	default:
+		return nil, fmt.Errorf("unknown engine protocol %q", cfg.Protocol)
+	}
+	path := ResolvePath(cfg)
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("engine binary: %w", err)
+	}
+	args := commandLineArgs(cfg.EngineOptions)
+	wd := cfg.WorkingDir
+	if wd == "" {
+		wd = filepath.Dir(path)
+	}
+	p, err := startProcess(path, args, wd, cfg.SilenceStderr, log)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Protocol == "uci" {
+		return newUCI(p, cfg, log)
+	}
+	return newXBoard(p, cfg, log)
+}
+
+func ResolvePath(cfg config.EngineConfig) string {
+	if filepath.IsAbs(cfg.Name) || cfg.Dir == "" {
+		return cfg.Name
+	}
+	return filepath.Join(cfg.Dir, cfg.Name)
+}
+
+// commandLineArgs mirrors lichess-bot's engine_options: key: value -> --key=value.
+func commandLineArgs(opts map[string]any) []string {
+	keys := make([]string, 0, len(opts))
+	for k := range opts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var args []string
+	for _, k := range keys {
+		v := opts[k]
+		if v == nil {
+			args = append(args, "--"+k)
+			continue
+		}
+		args = append(args, fmt.Sprintf("--%s=%v", k, v))
+	}
+	return args
+}
+
+func optionValue(v any) string {
+	switch t := v.(type) {
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(t)
+	}
+}
+
+// uciVariantName maps lichess variant keys to the UCI_Variant names used by
+// Fairy-Stockfish and similar engines.
+func uciVariantName(key string) string {
+	switch key {
+	case "", "standard", "fromPosition", "chess960":
+		return "chess"
+	case "kingOfTheHill":
+		return "kingofthehill"
+	case "racingKings":
+		return "racingkings"
+	case "threeCheck":
+		return "3check"
+	}
+	return strings.ToLower(key)
+}
+
+func isStartpos(fen string) bool {
+	return fen == "" || fen == "startpos" || fen == StartFEN
+}
+
+const StartFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"

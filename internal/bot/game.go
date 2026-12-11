@@ -1,0 +1,887 @@
+package bot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/rand"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/notnil/chess"
+
+	"shinkansen/internal/config"
+	"shinkansen/internal/engine"
+	"shinkansen/internal/lichess"
+)
+
+type gameRunner struct {
+	b    *Bot
+	id   string
+	done chan struct{}
+
+	mu    sync.Mutex
+	full  *lichess.GameFull
+	view_ GameView
+	chat  []ChatMessage
+
+	// owned by the run goroutine
+	me             string // "white"|"black"
+	state          lichess.GameState
+	eng            engine.Engine
+	board          *chess.Game // nil for unsupported variants
+	scores         []int       // our-POV engine scores, most recent last
+	takebacks      int
+	outOfBook      int
+	lastChange     time.Time
+	abortDeadline  time.Time
+	opponentGoneAt time.Time
+	claimWinAt     time.Time
+	greeted        bool
+	lastEGTBWDL    *int
+}
+
+func newGameRunner(b *Bot, id string) *gameRunner {
+	return &gameRunner{b: b, id: id, done: make(chan struct{}), view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
+}
+
+func (g *gameRunner) logf(level, format string, args ...any) {
+	g.b.log(level, g.id, fmt.Sprintf(format, args...))
+}
+
+func (g *gameRunner) view() GameView {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	v := g.view_
+	v.Moves = append([]string{}, v.Moves...)
+	v.Chat = append([]ChatMessage{}, g.chat...)
+	return v
+}
+
+func (g *gameRunner) updateView(fn func(v *GameView)) {
+	g.mu.Lock()
+	fn(&g.view_)
+	g.mu.Unlock()
+	g.b.publishGame(g.id)
+}
+
+func (g *gameRunner) opponentID() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.full == nil {
+		return ""
+	}
+	if g.me == "white" {
+		return g.full.Black.ID
+	}
+	return g.full.White.ID
+}
+
+func (g *gameRunner) opponent() lichess.Player {
+	if g.me == "white" {
+		return g.full.Black
+	}
+	return g.full.White
+}
+
+func (g *gameRunner) addChat(room, user, text string) {
+	g.mu.Lock()
+	// Our own messages are echoed back by the stream; skip the duplicate.
+	for i := len(g.chat) - 1; i >= 0 && i >= len(g.chat)-5; i-- {
+		c := g.chat[i]
+		if c.Room == room && strings.EqualFold(c.Username, user) && c.Text == text && time.Since(c.Time) < 10*time.Second {
+			g.mu.Unlock()
+			return
+		}
+	}
+	g.chat = append(g.chat, ChatMessage{Time: time.Now(), Room: room, Username: user, Text: text})
+	if len(g.chat) > 100 {
+		g.chat = g.chat[len(g.chat)-100:]
+	}
+	g.mu.Unlock()
+	g.b.publishGame(g.id)
+}
+
+type streamMsg struct {
+	kind string
+	data any
+	err  error
+}
+
+func (g *gameRunner) run(ctx context.Context) {
+	defer close(g.done)
+	defer func() {
+		if g.eng != nil {
+			g.eng.Quit()
+		}
+	}()
+	defer func() {
+		if r := recover(); r != nil {
+			g.logf("error", "game crashed: %v", r)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cfg := g.b.cfgSnapshot()
+
+	for attempt := 0; ; attempt++ {
+		over, err := g.playStream(ctx, cfg)
+		if over || ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errDisconnectCorrespondence) {
+			g.logf("info", "Waiting for opponent; disconnecting from correspondence game")
+			return
+		}
+		if attempt >= 10 {
+			g.logf("error", "giving up on game after repeated stream failures: %v", err)
+			return
+		}
+		g.logf("warn", "game stream ended (%v); reconnecting", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(attempt+1) * time.Second):
+		}
+	}
+}
+
+var errDisconnectCorrespondence = errors.New("correspondence disconnect")
+
+// playStream follows the game stream once. It reports whether the game is over.
+func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, error) {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	msgs := make(chan streamMsg, 64)
+	go func() {
+		err := g.b.client.Stream(sctx, "api/bot/game/stream/"+g.id, 60*time.Second, func(line []byte) error {
+			if line == nil {
+				return nil
+			}
+			kind, data, err := lichess.ParseGameStreamLine(line)
+			if err != nil {
+				return nil
+			}
+			select {
+			case msgs <- streamMsg{kind: kind, data: data}:
+			case <-sctx.Done():
+				return sctx.Err()
+			}
+			return nil
+		})
+		if err == nil {
+			err = io.EOF
+		}
+		select {
+		case msgs <- streamMsg{err: err}:
+		case <-sctx.Done():
+		}
+	}()
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case m := <-msgs:
+			if m.err != nil {
+				return false, m.err
+			}
+			var over bool
+			switch m.kind {
+			case "gameFull":
+				gf := m.data.(*lichess.GameFull)
+				if err := g.onGameFull(ctx, cfg, gf); err != nil {
+					g.logf("error", "%v", err)
+					_ = g.b.client.Abort(ctx, g.id)
+					return true, err
+				}
+				over = g.onState(ctx, &gf.State)
+			case "gameState":
+				if g.full == nil {
+					continue
+				}
+				over = g.onState(ctx, m.data.(*lichess.GameState))
+			case "chatLine":
+				g.onChat(ctx, m.data.(*lichess.ChatLine))
+			case "opponentGone":
+				o := m.data.(*struct {
+					Gone              bool `json:"gone"`
+					ClaimWinInSeconds int  `json:"claimWinInSeconds"`
+				})
+				if o.Gone {
+					g.claimWinAt = time.Now().Add(time.Duration(o.ClaimWinInSeconds) * time.Second)
+					g.logf("info", "Opponent left; can claim victory in %ds", o.ClaimWinInSeconds)
+				} else {
+					g.claimWinAt = time.Time{}
+				}
+			}
+			if over {
+				return true, nil
+			}
+		case <-tick.C:
+			if g.full == nil {
+				continue
+			}
+			if over, err := g.onTick(ctx, cfg); over || err != nil {
+				return over, err
+			}
+		}
+	}
+}
+
+func (g *gameRunner) isCorrespondence() bool {
+	return g.full != nil && g.full.Speed == "correspondence"
+}
+
+func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lichess.GameFull) error {
+	me := strings.ToLower(g.b.username())
+	g.mu.Lock()
+	g.full = gf
+	if strings.ToLower(gf.White.ID) == me {
+		g.me = "white"
+	} else {
+		g.me = "black"
+	}
+	g.mu.Unlock()
+	opp := g.opponent()
+	tc := "correspondence"
+	if gf.Clock != nil {
+		tc = formatClock(int(gf.Clock.Initial/1000), int(gf.Clock.Increment/1000))
+	}
+	g.updateView(func(v *GameView) {
+		v.URL = strings.TrimSuffix(g.b.client.BaseURL(), "/") + "/" + g.id
+		v.Color = g.me
+		v.Opponent = opp.DisplayName()
+		v.OpponentTitle = opp.Title
+		v.OpponentRating = opp.Rating
+		v.Variant = gf.Variant.Key
+		v.Speed = gf.Speed
+		v.Rated = gf.Rated
+		v.Correspondence = gf.Speed == "correspondence"
+		if gf.CreatedAt > 0 {
+			v.StartedAt = time.UnixMilli(gf.CreatedAt)
+		}
+	})
+	if g.eng == nil {
+		g.logf("info", "+++ %s vs %s (%d) — %s %s %s, playing %s", g.gameURL(), opp.DisplayName(), opp.Rating,
+			map[bool]string{true: "rated", false: "casual"}[gf.Rated], gf.Variant.Key, tc, g.me)
+		eng, err := engine.New(cfg.Engine, func(f string, a ...any) { g.logf("debug", f, a...) })
+		if err != nil {
+			return fmt.Errorf("starting engine: %w", err)
+		}
+		if err := eng.NewGame(gf.Variant.Key); err != nil {
+			eng.Quit()
+			return err
+		}
+		g.eng = eng
+		g.b.mu.Lock()
+		g.b.engineName = eng.Name()
+		g.b.mu.Unlock()
+		g.updateView(func(v *GameView) { v.Engine = eng.Name() })
+	}
+	g.lastChange = time.Now()
+	if !g.greeted {
+		g.greeted = true
+		if len(gf.State.MoveList()) < 2 {
+			g.sendGreeting(ctx, cfg.Greeting.Hello, cfg.Greeting.HelloSpectators)
+		}
+	}
+	return nil
+}
+
+func (g *gameRunner) fmtGreeting(s string) string {
+	r := strings.NewReplacer("{me}", g.b.username(), "{opponent}", g.opponent().Name)
+	return r.Replace(s)
+}
+
+func (g *gameRunner) sendGreeting(ctx context.Context, player, spectators string) {
+	if player != "" {
+		_ = g.b.client.Chat(ctx, g.id, "player", g.fmtGreeting(player))
+		g.addChat("player", g.b.username(), g.fmtGreeting(player))
+	}
+	if spectators != "" {
+		_ = g.b.client.Chat(ctx, g.id, "spectator", g.fmtGreeting(spectators))
+		g.addChat("spectator", g.b.username(), g.fmtGreeting(spectators))
+	}
+}
+
+func (g *gameRunner) isMyTurn() bool {
+	n := len(g.state.MoveList())
+	whiteStarts := true
+	if fen := g.full.InitialFEN; fen != "" && fen != "startpos" {
+		f := strings.Fields(fen)
+		whiteStarts = len(f) < 2 || f[1] == "w"
+	}
+	whiteToMove := (n%2 == 0) == whiteStarts
+	return whiteToMove == (g.me == "white")
+}
+
+func (g *gameRunner) whiteToMove() bool {
+	return g.isMyTurn() == (g.me == "white")
+}
+
+// rebuildBoard replays the moves for features that need a real position
+// (books, online sources, piece counts, the live board). Returns nil when
+// the variant is unsupported by the move generator.
+func (g *gameRunner) rebuildBoard() {
+	g.board = nil
+	v := g.full.Variant.Key
+	if v != "standard" && v != "fromPosition" && v != "" {
+		return
+	}
+	opts := []func(*chess.Game){chess.UseNotation(chess.UCINotation{})}
+	if fen := g.full.InitialFEN; fen != "" && fen != "startpos" {
+		f, err := chess.FEN(fen)
+		if err != nil {
+			return
+		}
+		opts = append(opts, f)
+	}
+	b := chess.NewGame(opts...)
+	for _, m := range g.state.MoveList() {
+		if err := b.MoveStr(m); err != nil {
+			if err2 := b.MoveStr(fixCastling(m)); err2 != nil {
+				return
+			}
+		}
+	}
+	g.board = b
+}
+
+// fixCastling converts king-takes-rook castling to e1g1 style.
+func fixCastling(m string) string {
+	switch m {
+	case "e1h1":
+		return "e1g1"
+	case "e1a1":
+		return "e1c1"
+	case "e8h8":
+		return "e8g8"
+	case "e8a8":
+		return "e8c8"
+	}
+	return m
+}
+
+func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
+	prevMoves := len(g.state.MoveList())
+	g.state = *s
+	moves := s.MoveList()
+	if len(moves) != prevMoves {
+		g.lastChange = time.Now()
+	}
+	g.rebuildBoard()
+	// Log the opponent's move (our own moves are logged with engine stats).
+	if n := len(moves); prevMoves > 0 && n == prevMoves+1 && g.plyIsWhite(n-1) != (g.me == "white") {
+		g.logf("info", "%s %s played by %s", g.moveLabel(n-1), g.sanAt(n-1, moves[n-1]), g.opponent().DisplayName())
+	}
+	g.updateView(func(v *GameView) {
+		v.Moves = moves
+		v.WTime, v.BTime = s.WTime, s.BTime
+		v.Status = s.Status
+		v.MyTurn = !s.IsOver() && g.isMyTurn()
+		if g.board != nil {
+			v.FEN = g.board.Position().String()
+		}
+	})
+
+	if s.IsOver() {
+		g.finish(ctx, s)
+		return true
+	}
+	cfg := g.b.cfgSnapshot()
+
+	// Opponent takeback requests.
+	oppTakeback := (g.me == "white" && s.BTakeback) || (g.me == "black" && s.WTakeback)
+	if oppTakeback {
+		accept := g.takebacks < cfg.MaxTakebacksAccepted
+		if accept {
+			g.takebacks++
+			g.logf("info", "Accepting takeback (%d/%d)", g.takebacks, cfg.MaxTakebacksAccepted)
+			if g.eng != nil {
+				g.eng.StopPondering()
+			}
+		} else {
+			g.logf("info", "Declining takeback")
+		}
+		if err := g.b.client.HandleTakeback(ctx, g.id, accept); err != nil {
+			g.logf("warn", "takeback: %v", err)
+		}
+		return false
+	}
+
+	// Opponent draw offers: accept only if our own draw criteria hold.
+	oppDraw := (g.me == "white" && s.BDraw) || (g.me == "black" && s.WDraw)
+	if oppDraw && !g.isMyTurn() && g.shouldOfferDraw(cfg) {
+		g.logf("info", "Accepting draw offer")
+		_ = g.b.client.HandleDraw(ctx, g.id, true)
+	}
+
+	if g.isMyTurn() {
+		g.playMove(ctx, cfg)
+	} else if len(moves) < 2 {
+		g.abortDeadline = time.Now().Add(time.Duration(cfg.AbortTime) * time.Second)
+	}
+	return false
+}
+
+func (g *gameRunner) onTick(ctx context.Context, cfg *config.Config) (bool, error) {
+	moves := g.state.MoveList()
+	if !g.isMyTurn() && len(moves) < 2 && !g.abortDeadline.IsZero() && time.Now().After(g.abortDeadline) {
+		g.logf("info", "Opponent did not move within %ds; aborting", cfg.AbortTime)
+		if err := g.b.client.Abort(ctx, g.id); err != nil {
+			g.logf("warn", "abort: %v", err)
+		}
+		g.abortDeadline = time.Time{}
+	}
+	if !g.claimWinAt.IsZero() && time.Now().After(g.claimWinAt) && !g.isMyTurn() {
+		g.logf("info", "Claiming victory (opponent left)")
+		if err := g.b.client.ClaimVictory(ctx, g.id); err != nil {
+			g.logf("warn", "claim victory: %v", err)
+		}
+		g.claimWinAt = time.Time{}
+	}
+	if g.isCorrespondence() && !g.isMyTurn() &&
+		time.Since(g.lastChange) > time.Duration(cfg.Correspondence.DisconnectTime)*time.Second {
+		return false, errDisconnectCorrespondence
+	}
+	return false, nil
+}
+
+func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
+	g.abortDeadline = time.Time{}
+	cfg := g.b.cfgSnapshot()
+	result := "draw"
+	switch {
+	case s.Status == "aborted" || s.Status == "noStart":
+		result = "aborted"
+	case s.Winner == g.me:
+		result = "win"
+	case s.Winner != "":
+		result = "loss"
+	}
+	opp := g.opponent()
+	g.logf("info", "--- Game over: %s (%s) %s", result, s.Status, g.gameURL())
+	if result != "aborted" {
+		g.sendGreeting(ctx, cfg.Greeting.Goodbye, cfg.Greeting.GoodbyeSpectators)
+	}
+	g.b.recordFinished(GameRecord{
+		ID: g.id, Opponent: opp.DisplayName(), OpponentRating: opp.Rating, Color: g.me,
+		Result: result, Status: s.Status, Variant: g.full.Variant.Key, Speed: g.full.Speed,
+		Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(),
+	})
+	if cfg.PGNDirectory != "" && result != "aborted" {
+		go g.savePGN(cfg)
+	}
+}
+
+// ---- move selection ----
+
+func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
+	g.abortDeadline = time.Time{}
+	g.updateView(func(v *GameView) { v.Thinking = true })
+	defer g.updateView(func(v *GameView) { v.Thinking = false })
+
+	start := time.Now()
+	res, err := g.chooseMove(ctx, cfg)
+	if err != nil {
+		if ctx.Err() == nil {
+			g.logf("error", "choosing move: %v", err)
+		}
+		return
+	}
+	if res.Resign {
+		g.logf("info", "Resigning")
+		_ = g.b.client.Resign(ctx, g.id)
+		return
+	}
+	offerDraw := res.DrawOffer
+	if src := res.Info.Source; src != "engine" && cfg.FakeThinkTime && len(g.state.MoveList()) > 1 {
+		g.fakeThink(ctx, cfg, time.Since(start))
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		err = g.b.client.MakeMove(ctx, g.id, res.Move, offerDraw)
+		if err == nil {
+			break
+		}
+		g.logf("warn", "move %s rejected: %v", res.Move, err)
+		var he *lichess.HTTPError
+		if !errors.As(err, &he) || he.Status != 400 || g.board == nil {
+			break
+		}
+		// Engine move illegal or stale: fall back to any legal move.
+		vm := g.board.ValidMoves()
+		if len(vm) == 0 {
+			return
+		}
+		res.Move = chess.UCINotation{}.Encode(g.board.Position(), vm[rand.Intn(len(vm))])
+	}
+	if err != nil {
+		return
+	}
+	g.recordMoveInfo(res)
+	if offerDraw {
+		g.logf("info", "Offering draw")
+	}
+	if d := cfg.RateLimitingDelay; d > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(d) * time.Millisecond):
+		}
+	}
+}
+
+func (g *gameRunner) recordMoveInfo(res *engine.Result) {
+	in := res.Info
+	g.updateView(func(v *GameView) {
+		v.MoveSource = in.Source
+		if in.Score != nil {
+			v.Eval = in.Score.String()
+		}
+		v.Depth, v.NPS = in.Depth, in.NPS
+		v.PV = in.PV
+	})
+	g.logf("info", "%s", g.describeMove(res))
+}
+
+// describeMove formats our move and its search stats for the activity log,
+// like lichess-bot prints them: number, SAN, source, eval, depth, nodes,
+// speed, time, hash and principal variation.
+func (g *gameRunner) describeMove(res *engine.Result) string {
+	in := res.Info
+	ply := len(g.state.MoveList())
+	parts := []string{fmt.Sprintf("%s %s", g.moveLabel(ply), g.sanFor(res.Move))}
+	src := in.Source
+	if src == "" {
+		src = "engine"
+	}
+	parts = append(parts, "source: "+src)
+	if in.Score != nil {
+		parts = append(parts, "eval: "+in.Score.String())
+	}
+	if in.Depth > 0 {
+		d := fmt.Sprint(in.Depth)
+		if in.SelDepth > 0 {
+			d += fmt.Sprintf("/%d", in.SelDepth)
+		}
+		parts = append(parts, "depth: "+d)
+	}
+	if in.Nodes > 0 {
+		parts = append(parts, "nodes: "+humanCount(in.Nodes))
+	}
+	if in.NPS > 0 {
+		parts = append(parts, "speed: "+humanCount(in.NPS)+"nps")
+	}
+	if in.TimeMs > 0 {
+		parts = append(parts, fmt.Sprintf("time: %.1fs", float64(in.TimeMs)/1000))
+	}
+	if in.HashFull > 0 {
+		parts = append(parts, fmt.Sprintf("hash: %.1f%%", float64(in.HashFull)/10))
+	}
+	if in.TBHits > 0 {
+		parts = append(parts, "tbhits: "+humanCount(in.TBHits))
+	}
+	if pv := g.pvSAN(in.PV, 12); pv != "" {
+		parts = append(parts, "pv: "+pv)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// gameURL links to the game on lichess from our side of the board.
+func (g *gameRunner) gameURL() string {
+	base := "https://lichess.org"
+	if g.b.client != nil {
+		if u := strings.TrimRight(g.b.client.BaseURL(), "/"); u != "" {
+			base = u
+		}
+	}
+	return fmt.Sprintf("%s/%s/%s", base, g.id, g.me)
+}
+
+// plyIsWhite reports whether the move at index ply (0-based) is White's.
+func (g *gameRunner) plyIsWhite(ply int) bool {
+	whiteFirst := true
+	if fen := g.full.InitialFEN; fen != "" && fen != "startpos" {
+		if f := strings.Fields(fen); len(f) > 1 && f[1] == "b" {
+			whiteFirst = false
+		}
+	}
+	return (ply%2 == 0) == whiteFirst
+}
+
+// moveLabel is "12." for White's move and "12..." for Black's.
+func (g *gameRunner) moveLabel(ply int) string {
+	first := 1
+	offset := 0
+	if fen := g.full.InitialFEN; fen != "" && fen != "startpos" {
+		f := strings.Fields(fen)
+		if len(f) > 5 {
+			fmt.Sscan(f[5], &first)
+		}
+		if len(f) > 1 && f[1] == "b" {
+			offset = 1
+		}
+	}
+	n := first + (ply+offset)/2
+	if g.plyIsWhite(ply) {
+		return fmt.Sprintf("%d.", n)
+	}
+	return fmt.Sprintf("%d...", n)
+}
+
+// sanAt converts move ply of the current board's history to SAN.
+func (g *gameRunner) sanAt(ply int, uci string) string {
+	if g.board == nil {
+		return uci
+	}
+	pos, mv := g.board.Positions(), g.board.Moves()
+	if ply >= len(mv) || ply >= len(pos) {
+		return uci
+	}
+	return chess.AlgebraicNotation{}.Encode(pos[ply], mv[ply])
+}
+
+// sanFor converts a move from the current position to SAN.
+func (g *gameRunner) sanFor(uci string) string {
+	if g.board == nil {
+		return uci
+	}
+	pos := g.board.Position()
+	m, err := chess.UCINotation{}.Decode(pos, uci)
+	if err != nil {
+		if m, err = (chess.UCINotation{}).Decode(pos, fixCastling(uci)); err != nil {
+			return uci
+		}
+	}
+	return chess.AlgebraicNotation{}.Encode(pos, m)
+}
+
+// pvSAN renders up to max moves of a principal variation in SAN.
+func (g *gameRunner) pvSAN(pv []string, max int) string {
+	if len(pv) == 0 {
+		return ""
+	}
+	if len(pv) > max {
+		pv = pv[:max]
+	}
+	if g.board == nil {
+		return strings.Join(pv, " ")
+	}
+	pos := g.board.Position()
+	out := make([]string, 0, len(pv))
+	for _, u := range pv {
+		m, err := chess.UCINotation{}.Decode(pos, u)
+		if err != nil {
+			if m, err = (chess.UCINotation{}).Decode(pos, fixCastling(u)); err != nil {
+				out = append(out, u)
+				break
+			}
+		}
+		out = append(out, chess.AlgebraicNotation{}.Encode(pos, m))
+		pos = pos.Update(m)
+	}
+	return strings.Join(out, " ")
+}
+
+func humanCount(n int64) string {
+	switch {
+	case n >= 1_000_000_000:
+		return fmt.Sprintf("%.2fG", float64(n)/1e9)
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.2fM", float64(n)/1e6)
+	case n >= 10_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	}
+	return fmt.Sprint(n)
+}
+
+func (g *gameRunner) myTime() int64 {
+	if g.me == "white" {
+		return g.state.WTime
+	}
+	return g.state.BTime
+}
+
+// fakeThink sleeps like lichess-bot's fake_think_time so instant book moves
+// don't look robotic.
+func (g *gameRunner) fakeThink(ctx context.Context, cfg *config.Config, spent time.Duration) {
+	remaining := g.myTime() - int64(cfg.MoveOverhead)
+	if remaining <= 0 {
+		return
+	}
+	delay := float64(remaining) * 0.025
+	if n := len(g.state.MoveList()); n > 20 {
+		delay *= math.Pow(0.99, float64(n-20))
+	}
+	d := time.Duration(delay)*time.Millisecond - spent
+	if d > 20*time.Second {
+		d = 20 * time.Second
+	}
+	if d <= 0 {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+func (g *gameRunner) searchRequest(cfg *config.Config) engine.SearchRequest {
+	req := engine.SearchRequest{
+		InitialFEN:  g.full.InitialFEN,
+		Moves:       g.state.MoveList(),
+		Variant:     g.full.Variant.Key,
+		WhiteToMove: g.whiteToMove(),
+	}
+	gc := cfg.Engine.UCIGoCommands
+	if cfg.Engine.Protocol == "xboard" {
+		gc = cfg.Engine.XBoardGoCommands
+	}
+	l := engine.Limits{Depth: gc.Depth, Nodes: int64(gc.Nodes)}
+	switch {
+	case g.isCorrespondence():
+		l.MoveTime = int64(cfg.Correspondence.MoveTime) * 1000
+		req.Ponder = cfg.Correspondence.Ponder
+	case gc.MoveTime > 0:
+		l.MoveTime = int64(gc.MoveTime)
+		req.Ponder = cfg.Engine.Ponder
+	case len(req.Moves) < 2:
+		// Clocks don't run before both sides have moved; lichess-bot
+		// spends a fixed short time on the first move.
+		l.MoveTime = 10000
+		if g.full.Clock != nil {
+			l.MoveTime = min64(l.MoveTime, max64(g.full.Clock.Initial/30, 1000))
+		}
+	default:
+		over := int64(cfg.MoveOverhead)
+		l.WTime, l.BTime = g.state.WTime, g.state.BTime
+		if g.me == "white" {
+			l.WTime = max64(l.WTime-over, 10)
+		} else {
+			l.BTime = max64(l.BTime-over, 10)
+		}
+		l.WInc, l.BInc = g.state.WInc, g.state.BInc
+		req.Ponder = cfg.Engine.Ponder
+	}
+	if g.full.Clock != nil {
+		l.InitialMs, l.IncrementMs = g.full.Clock.Initial, g.full.Clock.Increment
+	}
+	req.Limits = l
+	return req
+}
+
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engine.Result, error) {
+	req := g.searchRequest(cfg)
+	moveNumber := len(req.Moves)/2 + 1
+
+	// 1. Polyglot book.
+	if res := g.bookMove(cfg, moveNumber); res != nil {
+		return res, nil
+	}
+	// 2. Online sources (EGTB first, then opening databases).
+	g.lastEGTBWDL = nil
+	if res := g.onlineMove(ctx, cfg, &req, moveNumber); res != nil {
+		return g.applyEGTBDrawResign(cfg, res), nil
+	}
+	// 3. Engine.
+	if g.eng == nil {
+		return nil, errors.New("no engine")
+	}
+	res, err := g.eng.Search(ctx, req)
+	if err != nil {
+		if errors.Is(err, engine.ErrEngineDied) {
+			g.logf("error", "engine died; restarting")
+			g.eng.Quit()
+			eng, err2 := engine.New(cfg.Engine, func(f string, a ...any) { g.logf("debug", f, a...) })
+			if err2 != nil {
+				return nil, err2
+			}
+			_ = eng.NewGame(g.full.Variant.Key)
+			g.eng = eng
+			return eng.Search(ctx, req)
+		}
+		return nil, err
+	}
+	if res.Info.Score != nil && res.Info.Score.Bound == "" {
+		g.scores = append(g.scores, res.Info.Score.Value())
+	}
+	if g.shouldResign(cfg) {
+		res.Resign = true
+	} else if g.shouldOfferDraw(cfg) {
+		res.DrawOffer = true
+	}
+	return g.applyEGTBDrawResign(cfg, res), nil
+}
+
+func (g *gameRunner) applyEGTBDrawResign(cfg *config.Config, res *engine.Result) *engine.Result {
+	if g.lastEGTBWDL == nil {
+		return res
+	}
+	dr := cfg.Engine.DrawOrResign
+	switch *g.lastEGTBWDL {
+	case -2:
+		if dr.ResignEnabled && dr.ResignForEGTBMinusTwo {
+			res.Resign = true
+		}
+	case 0:
+		if dr.OfferDrawEnabled && dr.OfferDrawForEGTBZero {
+			res.DrawOffer = true
+		}
+	}
+	return res
+}
+
+func (g *gameRunner) shouldResign(cfg *config.Config) bool {
+	dr := cfg.Engine.DrawOrResign
+	n := dr.ResignMoves
+	if !dr.ResignEnabled || n <= 0 || len(g.scores) < n {
+		return false
+	}
+	for _, s := range g.scores[len(g.scores)-n:] {
+		if s > dr.ResignScore {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *gameRunner) shouldOfferDraw(cfg *config.Config) bool {
+	dr := cfg.Engine.DrawOrResign
+	n := dr.OfferDrawMoves
+	if !dr.OfferDrawEnabled || n <= 0 || len(g.scores) < n {
+		return false
+	}
+	if g.board == nil || pieceCount(g.board.Position()) > dr.OfferDrawPieces {
+		return false
+	}
+	for _, s := range g.scores[len(g.scores)-n:] {
+		if s > dr.OfferDrawScore || s < -dr.OfferDrawScore {
+			return false
+		}
+	}
+	return true
+}
+
+func pieceCount(p *chess.Position) int {
+	return len(p.Board().SquareMap())
+}

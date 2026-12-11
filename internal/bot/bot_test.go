@@ -1,0 +1,291 @@
+package bot
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/notnil/chess"
+
+	"shinkansen/internal/config"
+	"shinkansen/internal/lichess"
+)
+
+// fakeLichess simulates the Bot API closely enough to play a whole game.
+type fakeLichess struct {
+	t        *testing.T
+	mu       sync.Mutex
+	accepted chan string
+	declined map[string]string
+	botMoves chan string
+	chats    []string
+	board    *chess.Game
+	plies    int // end the game after this many plies
+}
+
+func challengeJSON(id, variant string, rated bool) string {
+	return fmt.Sprintf(`{"type":"challenge","challenge":{"id":%q,"status":"created",
+		"challenger":{"id":"human1","name":"Human1","rating":1600},
+		"destUser":{"id":"testbot","name":"TestBot","title":"BOT"},
+		"variant":{"key":%q,"name":%q},"rated":%v,"speed":"blitz",
+		"timeControl":{"type":"clock","limit":180,"increment":2,"show":"3+2"},"color":"random"}}`, id, variant, variant, rated)
+}
+
+func (f *fakeLichess) handler() http.Handler {
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, s string) {
+		if s != "" {
+			var buf bytes.Buffer
+			if err := json.Compact(&buf, []byte(s)); err != nil {
+				f.t.Fatalf("bad test JSON: %v", err)
+			}
+			s = buf.String()
+		}
+		_, _ = w.Write([]byte(s + "\n"))
+		w.(http.Flusher).Flush()
+	}
+	mux.HandleFunc("GET /api/account", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			w.WriteHeader(401)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"testbot","username":"TestBot","title":"BOT","perfs":{"blitz":{"rating":1500,"games":3}}}`))
+	})
+	mux.HandleFunc("GET /api/challenge", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"in":[],"out":[]}`))
+	})
+	mux.HandleFunc("GET /api/account/playing", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"nowPlaying":[]}`))
+	})
+	mux.HandleFunc("GET /api/stream/event", func(w http.ResponseWriter, r *http.Request) {
+		write(w, challengeJSON("cbad", "atomic", false))
+		write(w, challengeJSON("c1", "standard", true))
+		select {
+		case id := <-f.accepted:
+			write(w, fmt.Sprintf(`{"type":"gameStart","game":{"gameId":"g1","id":"g1","color":"white","speed":"blitz","source":"friend"}}`))
+			_ = id
+		case <-r.Context().Done():
+			return
+		case <-time.After(10 * time.Second):
+			f.t.Error("challenge was never accepted")
+			return
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+				write(w, "")
+			}
+		}
+	})
+	mux.HandleFunc("POST /api/challenge/{id}/accept", func(w http.ResponseWriter, r *http.Request) {
+		f.accepted <- r.PathValue("id")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("POST /api/challenge/{id}/decline", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f.mu.Lock()
+		f.declined[r.PathValue("id")] = r.Form.Get("reason")
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("POST /api/bot/game/{id}/chat", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f.mu.Lock()
+		f.chats = append(f.chats, r.Form.Get("room")+":"+r.Form.Get("text"))
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("POST /api/bot/game/{id}/move/{move}", func(w http.ResponseWriter, r *http.Request) {
+		mv := r.PathValue("move")
+		f.mu.Lock()
+		err := f.board.MoveStr(mv)
+		f.mu.Unlock()
+		if err != nil {
+			f.t.Errorf("bot played illegal move %s: %v", mv, err)
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":"illegal"}`))
+			return
+		}
+		f.botMoves <- mv
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("GET /api/bot/game/stream/g1", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"type":"gameFull","id":"g1","variant":{"key":"standard","name":"Standard"},"speed":"blitz","rated":true,
+			"white":{"id":"testbot","name":"TestBot","title":"BOT","rating":1500},
+			"black":{"id":"human1","name":"Human1","rating":1600},
+			"initialFen":"startpos","clock":{"initial":180000,"increment":2000},
+			"state":{"type":"gameState","moves":"","wtime":180000,"btime":180000,"winc":2000,"binc":2000,"status":"started"}}`)
+		write(w, `{"type":"chatLine","room":"player","username":"Human1","text":"!name"}`)
+		write(w, `{"type":"chatLine","room":"spectator","username":"Watcher","text":"!eval"}`)
+		state := func(status, winner string) string {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var ms []string
+			for _, m := range f.board.Moves() {
+				ms = append(ms, m.String())
+			}
+			s := fmt.Sprintf(`{"type":"gameState","moves":%q,"wtime":170000,"btime":170000,"winc":2000,"binc":2000,"status":%q`, strings.Join(ms, " "), status)
+			if winner != "" {
+				s += fmt.Sprintf(`,"winner":%q`, winner)
+			}
+			return s + "}"
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-f.botMoves:
+			case <-time.After(15 * time.Second):
+				f.t.Error("bot did not move")
+				return
+			}
+			write(w, state("started", ""))
+			f.mu.Lock()
+			done := len(f.board.Moves()) >= f.plies || f.board.Outcome() != chess.NoOutcome
+			if !done {
+				// Opponent replies with its first legal move.
+				_ = f.board.Move(f.board.ValidMoves()[0])
+				done = f.board.Outcome() != chess.NoOutcome
+			}
+			f.mu.Unlock()
+			if done {
+				write(w, state("resign", "white"))
+				return
+			}
+			write(w, state("started", ""))
+		}
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		f.t.Logf("unhandled %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(404)
+	})
+	return mux
+}
+
+func runFakeGame(t *testing.T, engineCfg config.EngineConfig) {
+	f := &fakeLichess{
+		t: t, accepted: make(chan string, 1), declined: map[string]string{}, botMoves: make(chan string, 1),
+		board: chess.NewGame(chess.UseNotation(chess.UCINotation{})), plies: 16,
+	}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Name = "test"
+	cfg.Token = "test-token"
+	cfg.URL = srv.URL + "/"
+	cfg.Engine = engineCfg
+	cfg.MoveOverhead = 100
+
+	b := New("test", cfg, NewHub())
+	finished := make(chan GameRecord, 1)
+	b.OnGameFinished = func(r GameRecord) { finished <- r }
+	if err := b.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { b.Stop(false); b.Wait() }()
+
+	select {
+	case r := <-finished:
+		if r.Result != "win" || r.Color != "white" || r.Opponent != "Human1" {
+			t.Errorf("unexpected record %+v", r)
+		}
+		if r.Moves < 16 {
+			t.Errorf("game too short: %d plies", r.Moves)
+		}
+	case <-time.After(60 * time.Second):
+		for _, e := range b.Logs() {
+			t.Log(e.Message)
+		}
+		t.Fatal("game did not finish")
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.declined["cbad"] != "variant" {
+		t.Errorf("atomic challenge: want decline reason variant, got %q", f.declined["cbad"])
+	}
+	joined := strings.Join(f.chats, "\n")
+	for _, want := range []string{"player:Hi! I'm TestBot", "running", "spectator:Eval", "player:Good game!"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("chat missing %q; got:\n%s", want, joined)
+		}
+	}
+	if s := b.Snapshot(); s.Stats.Wins != 1 {
+		t.Errorf("stats: %+v", s.Stats)
+	}
+}
+
+func TestPlaysGameWithHomemadeEngine(t *testing.T) {
+	runFakeGame(t, config.EngineConfig{Protocol: "homemade", Name: "MaterialSearch", HomemadeOptions: map[string]any{"depth": 2}})
+}
+
+func TestPlaysGameWithStockfish(t *testing.T) {
+	path, err := exec.LookPath("stockfish")
+	if err != nil {
+		t.Skip("stockfish not installed")
+	}
+	runFakeGame(t, config.EngineConfig{
+		Protocol: "uci", Name: path, Ponder: true,
+		UCIOptions:    map[string]any{"Threads": 1, "Hash": 16},
+		UCIGoCommands: config.GoCommands{MoveTime: 100},
+	})
+}
+
+func TestDeclineReasons(t *testing.T) {
+	cfg := config.Default()
+	b := New("t", cfg, NewHub())
+	b.games = map[string]*gameRunner{}
+	b.recentBotCh = map[string][]time.Time{}
+	var c struct {
+		Challenge json.RawMessage `json:"challenge"`
+	}
+	_ = json.Unmarshal([]byte(challengeJSON("x", "standard", true)), &c)
+	parse := func(mod func(m map[string]any)) string {
+		var m map[string]any
+		_ = json.Unmarshal(c.Challenge, &m)
+		mod(m)
+		raw, _ := json.Marshal(m)
+		var lc lichess.Challenge
+		if err := json.Unmarshal(raw, &lc); err != nil {
+			t.Fatal(err)
+		}
+		return b.declineReason(cfg, &lc)
+	}
+	cases := []struct {
+		name string
+		mod  func(m map[string]any)
+		want string
+	}{
+		{"ok", func(m map[string]any) {}, ""},
+		{"variant", func(m map[string]any) { m["variant"] = map[string]any{"key": "horde"} }, "variant"},
+		{"too slow", func(m map[string]any) {
+			m["timeControl"] = map[string]any{"type": "clock", "limit": 7200, "increment": 0}
+			m["speed"] = "classical"
+		}, "tooSlow"},
+		{"bot", func(m map[string]any) { m["challenger"].(map[string]any)["title"] = "BOT" }, ""},
+		{"unlimited", func(m map[string]any) { m["timeControl"] = map[string]any{"type": "unlimited"} }, "timeControl"},
+	}
+	for _, tc := range cases {
+		if got := parse(tc.mod); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+	cfg.Challenge.AcceptBot = false
+	if got := parse(func(m map[string]any) { m["challenger"].(map[string]any)["title"] = "BOT" }); got != "noBot" {
+		t.Errorf("noBot: got %q", got)
+	}
+	cfg.Challenge.Modes = []string{"casual"}
+	if got := parse(func(m map[string]any) {}); got != "casual" {
+		t.Errorf("rated-only-casual: got %q", got)
+	}
+}
