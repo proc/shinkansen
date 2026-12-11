@@ -165,3 +165,16 @@ func TestLogsOfNewBotIsEmptyArray(t *testing.T) {
 		t.Fatalf("logs of a new bot = %q, want []", body)
 	}
 }
+
+func TestTVPageServesApp(t *testing.T) {
+	srv, c := newTestServer(t, t.TempDir())
+	resp, err := c.Get(srv.URL + "/tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "/static/app.js") {
+		t.Fatalf("/tv: %d %q", resp.StatusCode, b)
+	}
+}

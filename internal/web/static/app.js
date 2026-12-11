@@ -12,6 +12,7 @@ const S = {
   logs: [], logFilter: { level: 'info', q: '', follow: true },
   draft: null, orig: null, yaml: null, probe: null, history: null, account: null,
   connected: false,
+  view: location.pathname === '/tv' ? 'tv' : 'panel',
 };
 
 // ---------- API ----------
@@ -103,6 +104,12 @@ const cur = () => S.bots.find((b) => b.id === S.sel);
 function render() {
   const app = $('#app');
   if (!S.me) { app.innerHTML = loginHTML(); bindLogin(); return; }
+  closeMenu();
+  if (S.view === 'tv') {
+    app.innerHTML = '<div class="tv"><div class="tvbar" id="tvbar"></div><div class="tv-grid" id="tvgrid"></div></div>';
+    renderTVBar(); renderTV();
+    return;
+  }
   app.innerHTML = `
     <div class="shell">
       <div class="topbar" id="topbar"></div>
@@ -114,6 +121,7 @@ function render() {
 
 // Re-render live parts while keeping a focused input intact.
 function renderLive() {
+  if (S.me && S.view === 'tv') { renderTVBar(); renderTV(); return; }
   if (!S.me || !$('#sidebar')) return;
   renderTopbar(); renderSidebar(); renderHead();
   if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
@@ -368,6 +376,7 @@ function buildTitle() {
 }
 
 function renderTopbar() {
+  if (S.view === 'tv') { renderTVBar(); return; }
   const el = $('#topbar'); if (!el) return;
   const running = S.bots.filter((b) => b.status === 'running').length;
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
@@ -377,8 +386,10 @@ function renderTopbar() {
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">TV</a>
     <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}">${esc(S.me?.username)} <span aria-hidden="true">▾</span></button>`;
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
+  bindViewLink($('#tvBtn'), 'tv');
   if (S.menuOpen) placeMenu();
   bindLatencyHeader();
 
@@ -1561,5 +1572,141 @@ function passwordModal() {
     };
   });
 }
+
+// ---------- TV: every game in progress, across all bots ----------
+function setView(view, botId) {
+  S.view = view;
+  if (botId) {
+    S.sel = botId; localStorage.setItem('sel', botId);
+    S.tab = 'overview'; localStorage.setItem('tab', 'overview');
+  }
+  const path = view === 'tv' ? '/tv' : '/';
+  if (location.pathname !== path) history.pushState(null, '', path);
+  render();
+}
+
+// Plain clicks switch views in place; modified clicks open a new tab as usual.
+function bindViewLink(a, view) {
+  if (a) a.onclick = (ev) => { if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return; ev.preventDefault(); setView(view); };
+}
+
+window.addEventListener('popstate', () => {
+  const v = location.pathname === '/tv' ? 'tv' : 'panel';
+  if (v !== S.view) { S.view = v; render(); }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (S.view !== 'tv' || !S.me || $('.modal-bg')) return;
+  if (e.key === 'Escape' && !document.fullscreenElement) setView('panel');
+  else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFullscreen();
+});
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+document.addEventListener('fullscreenchange', () => { if (S.view === 'tv') renderTVBar(); });
+
+function tvGames() {
+  const out = [];
+  for (const b of S.bots) for (const g of b.games || []) out.push({ b, g });
+  // Oldest game first, so tiles keep their place as games come and go.
+  return out.sort((x, y) => new Date(x.g.started_at) - new Date(y.g.started_at) || x.g.id.localeCompare(y.g.id));
+}
+
+function renderTVBar() {
+  const el = $('#tvbar'); if (!el) return;
+  const games = tvGames();
+  const n = games.length;
+  const playing = new Set(games.map((x) => x.b.id)).size;
+  el.innerHTML = `
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span>TV</span></div>
+    <div class="subtle">${n} game${n === 1 ? '' : 's'} in progress${n ? ` · ${playing} bot${playing === 1 ? '' : 's'} playing` : ''}</div>
+    <div class="spacer"></div>
+    <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</button>
+    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">Control panel</a>`;
+  $('#fsBtn').onclick = toggleFullscreen;
+  bindViewLink($('#panelBtn'), 'panel');
+}
+
+// White's share of the eval bar, 0..1. The engine reports scores for the side
+// it searches for, which is always the bot (also while pondering).
+function evalFraction(st, color) {
+  const e = st && st.eval;
+  if (!e) return null;
+  let cp;
+  if (e[0] === '#') cp = e.includes('-') ? -10000 : 10000;
+  else { cp = parseFloat(e) * 100; if (!Number.isFinite(cp)) return null; }
+  if (color === 'black') cp = -cp;
+  return 1 / (1 + Math.exp(-cp / 250));
+}
+
+function tvTileHTML(b, g) {
+  const flip = g.color === 'black';
+  const moves = g.moves || [];
+  const last = moves.length ? moves[moves.length - 1] : '';
+  const board = g.fen ? boardHTML(g.fen, flip, last)
+    : `<div class="board tv-nofen"><div>${esc(g.variant)}<br><span>${esc(moves.slice(-8).join(' '))}</span></div></div>`;
+  const myClock = g.color === 'white' ? 'w' : 'b';
+  const oppClock = myClock === 'w' ? 'b' : 'w';
+  const whiteToMove = sideToMove(g) === 'w';
+  const clock = (side) => g.correspondence ? '' : `<span class="clock ${(side === 'w') === whiteToMove && g.status === 'started' && moves.length >= 2 ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(side === 'w' ? g.wtime : g.btime)}</span>`;
+  const st = g.live;
+  const frac = evalFraction(st, g.color);
+  const bar = frac == null ? '<div class="tv-eval empty"></div>'
+    : `<div class="tv-eval${flip ? ' flip' : ''}" title="eval ${esc(st.eval)} (bot's view)"><div style="height:${(frac * 100).toFixed(1)}%"></div></div>`;
+  const mode = st?.mode === 'thinking' ? '<span class="estat-mode on" title="thinking">●</span>'
+    : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
+  return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
+    <div class="players"><span class="who">${esc(g.opponent_title ? g.opponent_title + ' ' : '')}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
+    <div class="tv-boardwrap">${board}${bar}</div>
+    <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b>${mode}</span>${clock(myClock)}</div>
+    <div class="info">
+      <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.speed)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
+      <span>move ${Math.floor(moves.length / 2) + 1}</span>
+      ${st?.eval ? `<span class="mono">${esc(st.eval)}${st.depth ? ` · d${st.depth}` : ''}</span>` : ''}
+    </div>
+  </div>`;
+}
+
+// Choose the column count that gives the biggest boards with every game on
+// screen at once.
+function tvLayout(el, n) {
+  if (!n) return;
+  const cs = getComputedStyle(el);
+  const W = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const H = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  // Space a tile needs around its board, measured from a rendered tile.
+  const t = el.querySelector('.tv-tile'), bd = t && t.querySelector('.board');
+  const padX = t ? t.offsetWidth - bd.offsetWidth : 40, extraY = t ? t.offsetHeight - bd.offsetHeight : 110;
+  const gap = 14;
+  let best = { cols: 1, size: 0 };
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const byW = (W - gap * (cols - 1)) / cols - padX;
+    const byH = (H - gap * (rows - 1)) / rows - extraY;
+    const size = Math.floor(Math.min(byW, byH));
+    if (size > best.size) best = { cols, size };
+  }
+  el.style.setProperty('--tv-cols', best.cols);
+  el.style.setProperty('--tv-board', `${Math.max(best.size, 160)}px`); // below this, scroll instead
+}
+
+function renderTV() {
+  const el = $('#tvgrid'); if (!el) return;
+  const games = tvGames();
+  if (!games.length) {
+    const running = S.bots.filter((b) => b.status === 'running').length;
+    el.innerHTML = `<div class="tv-empty"><div class="big">No games in progress</div>
+      <div class="subtle">${running}/${S.bots.length} bot${S.bots.length === 1 ? '' : 's'} running. Games appear here as soon as they start.</div></div>`;
+    return;
+  }
+  el.innerHTML = games.map(({ b, g }) => tvTileHTML(b, g)).join('');
+  tvLayout(el, games.length);
+  $$('.tv-tile', el).forEach((t) => t.onclick = (ev) => { if (!ev.target.closest('a')) setView('panel', t.dataset.bot); });
+}
+
+window.addEventListener('resize', () => { const el = $('#tvgrid'); if (S.view === 'tv' && el) tvLayout(el, tvGames().length); });
 
 boot();
