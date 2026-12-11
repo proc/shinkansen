@@ -29,6 +29,10 @@ type fakeLichess struct {
 	chats    []string
 	board    *chess.Game
 	plies    int // end the game after this many plies
+	// drawOffers makes the opponent offer a draw with every move: lichess
+	// then sends a second gameState for the same moves when the offer
+	// flags change, which must not make the bot move again.
+	drawOffers bool
 }
 
 func challengeJSON(id, variant string, rated bool) string {
@@ -127,7 +131,7 @@ func (f *fakeLichess) handler() http.Handler {
 			"state":{"type":"gameState","moves":"","wtime":180000,"btime":180000,"winc":2000,"binc":2000,"status":"started"}}`)
 		write(w, `{"type":"chatLine","room":"player","username":"Human1","text":"!name"}`)
 		write(w, `{"type":"chatLine","room":"spectator","username":"Watcher","text":"!eval"}`)
-		state := func(status, winner string) string {
+		state := func(status, winner string, flags ...string) string {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			var ms []string
@@ -137,6 +141,9 @@ func (f *fakeLichess) handler() http.Handler {
 			s := fmt.Sprintf(`{"type":"gameState","moves":%q,"wtime":170000,"btime":170000,"winc":2000,"binc":2000,"status":%q`, strings.Join(ms, " "), status)
 			if winner != "" {
 				s += fmt.Sprintf(`,"winner":%q`, winner)
+			}
+			for _, fl := range flags {
+				s += fmt.Sprintf(`,%q:true`, fl)
 			}
 			return s + "}"
 		}
@@ -163,6 +170,9 @@ func (f *fakeLichess) handler() http.Handler {
 				return
 			}
 			write(w, state("started", ""))
+			if f.drawOffers {
+				write(w, state("started", "", "bdraw"))
+			}
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -173,8 +183,13 @@ func (f *fakeLichess) handler() http.Handler {
 }
 
 func runFakeGame(t *testing.T, engineCfg config.EngineConfig) {
+	runFakeGameWith(t, engineCfg, false)
+}
+
+func runFakeGameWith(t *testing.T, engineCfg config.EngineConfig, drawOffers bool) {
 	f := &fakeLichess{
-		t: t, accepted: make(chan string, 1), declined: map[string]string{}, botMoves: make(chan string, 1),
+		drawOffers: drawOffers,
+		t:          t, accepted: make(chan string, 1), declined: map[string]string{}, botMoves: make(chan string, 1),
 		board: chess.NewGame(chess.UseNotation(chess.UCINotation{})), plies: 16,
 	}
 	srv := httptest.NewServer(f.handler())
@@ -230,6 +245,13 @@ func runFakeGame(t *testing.T, engineCfg config.EngineConfig) {
 
 func TestPlaysGameWithHomemadeEngine(t *testing.T) {
 	runFakeGame(t, config.EngineConfig{Protocol: "homemade", Name: "MaterialSearch", HomemadeOptions: map[string]any{"depth": 2}})
+}
+
+// Lichess repeats the game state when draw offer flags change; the bot
+// moved once in that position already and must not move again (it used to
+// resend its move for the old position and then random moves).
+func TestDoesNotMoveTwiceOnRepeatedState(t *testing.T) {
+	runFakeGameWith(t, config.EngineConfig{Protocol: "homemade", Name: "MaterialSearch", HomemadeOptions: map[string]any{"depth": 2}}, true)
 }
 
 func TestPlaysGameWithStockfish(t *testing.T) {

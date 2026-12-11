@@ -51,6 +51,11 @@ type gameRunner struct {
 	claimWinAt     time.Time
 	greeted        bool
 	lastEGTBWDL    *int
+	// movedAt is the ply count of the position we last sent a move in (-1:
+	// none). Lichess repeats the game state when only draw or takeback
+	// offers change; moving again there resent the old move into a newer
+	// position, and its fallback then played random moves.
+	movedAt int
 
 	// Move lag: what each of our moves costs our clock beyond the time from
 	// receiving the opponent's move to sending ours (network both ways,
@@ -62,7 +67,7 @@ type gameRunner struct {
 }
 
 func newGameRunner(b *Bot, id string) *gameRunner {
-	return &gameRunner{b: b, id: id, done: make(chan struct{}), view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
+	return &gameRunner{b: b, id: id, done: make(chan struct{}), movedAt: -1, view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
 }
 
 func (g *gameRunner) logf(level, format string, args ...any) {
@@ -433,6 +438,9 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	if len(moves) != prevMoves {
 		g.lastChange = time.Now()
 	}
+	if len(moves) < prevMoves {
+		g.movedAt = -1 // takeback: we may have to move in that position again
+	}
 	g.rebuildBoard()
 	g.mu.Lock()
 	g.livePos = nil
@@ -487,7 +495,9 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	}
 
 	if g.isMyTurn() {
-		g.playMove(ctx, cfg)
+		if len(moves) != g.movedAt {
+			g.playMove(ctx, cfg)
+		}
 	} else if len(moves) < 2 {
 		g.abortDeadline = time.Now().Add(time.Duration(cfg.AbortTime) * time.Second)
 	}
@@ -595,6 +605,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	if err != nil {
 		return
 	}
+	g.movedAt = plies
 	sent := time.Since(sentAt)
 	// Clocks run only once both sides have moved, and the first moves of a
 	// game are slow on lichess's end too: they say nothing about later ones.
