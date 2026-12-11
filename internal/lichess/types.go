@@ -32,6 +32,18 @@ type Variant struct {
 	Short string `json:"short"`
 }
 
+// UnmarshalJSON accepts the usual object and also a bare variant key, which
+// some endpoints send.
+func (v *Variant) UnmarshalJSON(data []byte) error {
+	var key string
+	if json.Unmarshal(data, &key) == nil {
+		*v = Variant{Key: key}
+		return nil
+	}
+	type plain Variant
+	return json.Unmarshal(data, (*plain)(v))
+}
+
 type Challenger struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`

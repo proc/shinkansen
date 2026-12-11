@@ -89,7 +89,9 @@ function scheduleRefresh() {
 }
 
 async function refreshBots() {
-  [S.bots, S.settings] = await Promise.all([api('GET', '/api/bots'), api('GET', '/api/settings')]);
+  let lat;
+  [S.bots, S.settings, lat] = await Promise.all([api('GET', '/api/bots'), api('GET', '/api/settings'), api('GET', '/api/latency')]);
+  S.lag = lat.samples || [];
   S.fetchedAt = Date.now();
   if (S.sel && !S.bots.find((b) => b.id === S.sel)) S.sel = null;
   if (!S.sel && S.bots.length) S.sel = S.bots[0].id;
@@ -154,6 +156,207 @@ function bindLogin() {
   };
 }
 
+// ---------- move lag ----------
+// Lag is what lichess charged our clock for a move beyond the bot's own
+// thinking and sending time: network and lichess delay. Samples come from
+// /api/latency, newest last, across all bots.
+
+const LAG_RECENT = 40; // moves the header summarises
+
+function quantile(sorted, q) {
+  if (!sorted.length) return null;
+  const i = (sorted.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+function lagStats(samples) {
+  const lag = samples.map((s) => s.lag_ms).sort((a, b) => a - b);
+  const send = samples.map((s) => s.send_ms).sort((a, b) => a - b);
+  return { n: lag.length, median: quantile(lag, 0.5), p90: quantile(lag, 0.9), max: lag.length ? lag[lag.length - 1] : null, send: quantile(send, 0.5) };
+}
+function fmtMs(ms) {
+  if (ms == null) return '–';
+  return ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 2)} s` : `${Math.round(ms)} ms`;
+}
+const botName = (id) => (S.bots.find((b) => b.id === id) || {}).name || id;
+
+// A line of samples in a w×h box: returns the SVG body and the x of each point.
+function lagPath(samples, w, h, pad, yMax) {
+  const n = samples.length;
+  const xs = samples.map((_, i) => (n === 1 ? w / 2 : pad.l + (i * (w - pad.l - pad.r)) / (n - 1)));
+  const y = (v) => pad.t + (h - pad.t - pad.b) * (1 - Math.min(v, yMax) / yMax);
+  const d = samples.map((s, i) => `${i ? 'L' : 'M'}${xs[i].toFixed(1)},${y(s.lag_ms).toFixed(1)}`).join('');
+  return { d, xs, y };
+}
+function niceMax(v) {
+  const steps = [250, 500, 1000, 1500, 2000, 3000, 5000, 10000];
+  return steps.find((s) => s >= v) || Math.ceil(v / 5000) * 5000;
+}
+
+// The header sparkline shows the usual range: a spike runs off the top
+// instead of flattening everything else (the detail chart has full scale).
+const sparkMax = (st) => niceMax(Math.max(Math.min(st.max, st.p90 * 1.5), 1));
+
+function latencyHeaderHTML() {
+  const recent = (S.lag || []).slice(-LAG_RECENT);
+  if (!recent.length) {
+    return `<button class="lat" id="latBtn" title="No moves measured yet. Lag is measured from the 4th move of each game.">Move lag <b>–</b></button>`;
+  }
+  const st = lagStats(recent);
+  const w = 96, h = 22;
+  const yMax = sparkMax(st);
+  const { d, xs, y } = lagPath(recent, w, h, { l: 2, r: 4, t: 3, b: 3 }, yMax);
+  const last = recent[recent.length - 1];
+  return `<button class="lat" id="latBtn" aria-label="Move lag: median ${fmtMs(st.median)}, 90th percentile ${fmtMs(st.p90)} over the last ${st.n} moves. Open details.">
+    <span class="lat-l">Move lag</span>
+    <b>${fmtMs(st.median)}</b><span class="lat-sub">p90 ${fmtMs(st.p90)}</span>
+    <svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+      <path d="${d}" fill="none" class="spark-line"/>
+      <line class="spark-x" x1="0" x2="0" y1="0" y2="${h}" style="display:none"/>
+      <circle class="spark-now" cx="${xs[xs.length - 1].toFixed(1)}" cy="${y(last.lag_ms).toFixed(1)}" r="2.5"/>
+    </svg></button>`;
+}
+
+// Crosshair + tooltip: the pointer finds the nearest sample along x.
+function bindLagHover(svg, samples, xs) {
+  if (!svg || !samples.length) return;
+  const tip = lagTip();
+  const hair = $('.spark-x', svg);
+  const move = (e) => {
+    const r = svg.getBoundingClientRect();
+    const px = (e.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
+    let i = 0;
+    for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k] - px) < Math.abs(xs[i] - px)) i = k;
+    const s = samples[i];
+    hair.setAttribute('x1', xs[i]); hair.setAttribute('x2', xs[i]); hair.style.display = '';
+    tip.replaceChildren();
+    const line = (txt, cls) => { const d = document.createElement('div'); d.textContent = txt; if (cls) d.className = cls; tip.appendChild(d); };
+    line(`${fmtMs(s.lag_ms)} lag`, 'tip-v');
+    line(`move sent in ${fmtMs(s.send_ms)}`);
+    line(`${botName(s.bot)} · game ${s.game}`);
+    line(new Date(s.t).toLocaleTimeString(), 'tip-t');
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
+    tip.style.top = `${r.bottom + 8}px`;
+  };
+  const leave = () => { tip.style.display = 'none'; hair.style.display = 'none'; };
+  svg.addEventListener('pointermove', move);
+  svg.addEventListener('pointerleave', leave);
+}
+function lagTip() {
+  let t = $('#lagTip');
+  if (!t) { t = document.createElement('div'); t.id = 'lagTip'; t.className = 'lag-tip'; t.setAttribute('role', 'tooltip'); document.body.appendChild(t); }
+  return t;
+}
+
+function bindLatencyHeader() {
+  const btn = $('#latBtn'); if (!btn) return;
+  const tip = $('#lagTip'); if (tip) tip.style.display = 'none';
+  btn.onclick = latencyModal;
+  const recent = (S.lag || []).slice(-LAG_RECENT);
+  const svg = $('svg.spark', btn);
+  if (svg && recent.length) {
+    const st = lagStats(recent);
+    bindLagHover(svg, recent, lagPath(recent, 96, 22, { l: 2, r: 4, t: 3, b: 3 }, sparkMax(st)).xs);
+  }
+}
+
+// Series colours for bots (dark mode, validated against the panel surface:
+// lightness, chroma, CVD and contrast checks all pass). A bot keeps its slot
+// by its place in the bot list, so colours never shift with the data.
+const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const botColor = (id) => { const i = S.bots.findIndex((b) => b.id === id); return i >= 0 && i < SERIES.length ? SERIES[i] : 'var(--muted)'; };
+const tickMs = (v) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
+
+function latencyModal() {
+  const all = S.lag || [];
+  const ids = [...new Set(all.map((s) => s.bot))].sort((a, b) => S.bots.findIndex((x) => x.id === a) - S.bots.findIndex((x) => x.id === b));
+  const w = 560, h = 200, pad = { l: 44, r: 10, t: 10, b: 22 };
+  const st = lagStats(all);
+  let chart = '<div class="empty">No moves measured yet. Lag is measured from the 4th move of each game.</div>';
+  if (all.length) {
+    const t0 = Date.parse(all[0].t), t1 = Math.max(Date.parse(all[all.length - 1].t), t0 + 1);
+    const x = (t) => pad.l + ((Date.parse(t) - t0) / (t1 - t0)) * (w - pad.l - pad.r);
+    const yMax = niceMax(Math.max(st.max, 1));
+    const y = (v) => pad.t + (h - pad.t - pad.b) * (1 - Math.min(v, yMax) / yMax);
+    const lines = ids.map((id) => {
+      const pts = all.filter((s) => s.bot === id);
+      const d = pts.map((s, i) => `${i ? 'L' : 'M'}${x(s.t).toFixed(1)},${y(s.lag_ms).toFixed(1)}`).join('');
+      // A lone sample has no line: show it as a dot.
+      return pts.length > 1 ? `<path d="${d}" fill="none" class="lag-line" style="stroke:${botColor(id)}"/>`
+        : `<circle cx="${x(pts[0].t)}" cy="${y(pts[0].lag_ms)}" r="4" style="fill:${botColor(id)}"/>`;
+    }).join('');
+    const ticks = [0, yMax / 2, yMax];
+    chart = `${ids.length > 1 ? `<div class="legend">${ids.map((id) => `<span><i style="background:${botColor(id)}"></i>${esc(botName(id))}</span>`).join('')}</div>` : ''}
+      <svg class="lag-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Move lag over time for the last ${all.length} moves; the table below has the figures">
+      ${ticks.map((v) => `<line class="grid" x1="${pad.l}" x2="${w - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${tickMs(v)}</text>`).join('')}
+      <text class="axis" x="${pad.l}" y="${h - 4}">${esc(new Date(t0).toLocaleTimeString())}</text>
+      <text class="axis" x="${w - pad.r}" y="${h - 4}" text-anchor="end">${esc(new Date(t1).toLocaleTimeString())}</text>
+      ${lines}
+      <line class="spark-x" x1="0" x2="0" y1="${pad.t}" y2="${h - pad.b}" style="display:none"/>
+      <rect class="hit" x="${pad.l}" y="0" width="${w - pad.l - pad.r}" height="${h}" fill="transparent"/>
+    </svg>`;
+    S._lagChart = { all, ids, x, t0, t1, pad, w };
+  }
+  const rows = ids.map((id) => { const b = lagStats(all.filter((s) => s.bot === id)); return `<tr><td><i class="key" style="background:${botColor(id)}"></i>${esc(botName(id))}</td><td>${b.n}</td><td>${fmtMs(b.median)}</td><td>${fmtMs(b.p90)}</td><td>${fmtMs(b.max)}</td><td>${fmtMs(b.send)}</td></tr>`; }).join('');
+  modal(`<h2>Move lag</h2>
+    <p class="subtle" style="margin:0 0 12px">Clock lichess charged for each move beyond the bot's own thinking and sending time, last ${all.length} moves across all bots. Kept since the server last started.</p>
+    <div class="lat-stats">
+      <div><div class="l">median</div><div class="v">${fmtMs(st.median)}</div></div>
+      <div><div class="l">90th percentile</div><div class="v">${fmtMs(st.p90)}</div></div>
+      <div><div class="l">worst</div><div class="v">${fmtMs(st.max)}</div></div>
+      <div><div class="l">median send time</div><div class="v">${fmtMs(st.send)}</div></div>
+    </div>
+    ${chart}
+    ${rows ? `<table class="lat-table"><thead><tr><th>Bot</th><th>Moves</th><th>Median</th><th>p90</th><th>Worst</th><th>Send</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    <div class="buttons"><button data-close>Close</button></div>`, (m) => {
+    $('.modal', m).classList.add('wide');
+    const svg = $('svg.lag-chart', m);
+    if (svg && S._lagChart) bindLagChartHover(svg, S._lagChart);
+    const obs = new MutationObserver(() => { if (!document.body.contains(m)) { const t = $('#lagTip'); if (t) t.style.display = 'none'; obs.disconnect(); } });
+    obs.observe(document.body, { childList: true });
+  });
+}
+
+// Detail chart hover: the crosshair follows time; the tooltip lists every
+// bot's move nearest that time.
+function bindLagChartHover(svg, c) {
+  const tip = lagTip();
+  const hair = $('.spark-x', svg);
+  svg.addEventListener('pointermove', (e) => {
+    const r = svg.getBoundingClientRect();
+    const px = (e.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
+    const t = c.t0 + ((px - c.pad.l) / (c.w - c.pad.l - c.pad.r)) * (c.t1 - c.t0);
+    let near = null;
+    const rows = c.ids.map((id) => {
+      let best = null;
+      for (const s of c.all) if (s.bot === id && (!best || Math.abs(Date.parse(s.t) - t) < Math.abs(Date.parse(best.t) - t))) best = s;
+      if (best && (!near || Math.abs(Date.parse(best.t) - t) < Math.abs(Date.parse(near.t) - t))) near = best;
+      return [id, best];
+    });
+    if (!near) return;
+    const hx = c.x(near.t);
+    hair.setAttribute('x1', hx); hair.setAttribute('x2', hx); hair.style.display = '';
+    tip.replaceChildren();
+    const time = document.createElement('div'); time.className = 'tip-t'; time.textContent = new Date(near.t).toLocaleTimeString(); tip.appendChild(time);
+    for (const [id, s] of rows) {
+      if (!s) continue;
+      const d = document.createElement('div'); d.className = 'tip-row';
+      const key = document.createElement('i'); key.className = 'key'; key.style.background = botColor(id);
+      const name = document.createElement('span'); name.textContent = `${botName(id)} `;
+      const v = document.createElement('b'); v.textContent = fmtMs(s.lag_ms);
+      const extra = document.createElement('span'); extra.textContent = ` · sent in ${fmtMs(s.send_ms)} · ${new Date(s.t).toLocaleTimeString()}`;
+      d.append(key, name, v, extra); tip.appendChild(d);
+    }
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
+    const above = e.clientY - tip.offsetHeight - 14;
+    tip.style.top = `${above >= 8 ? above : Math.min(e.clientY + 16, window.innerHeight - tip.offsetHeight - 8)}px`;
+  });
+  svg.addEventListener('pointerleave', () => { tip.style.display = 'none'; hair.style.display = 'none'; });
+}
+
 // Tooltip for the version badge: which commit is running and when it was made.
 function buildTitle() {
   const b = S.meta?.build;
@@ -172,12 +375,14 @@ function renderTopbar() {
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
     <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${S.settings?.max_games ? ` <span class="${(S.settings.games_in_use || 0) >= S.settings.max_games ? 'limit-hit' : ''}" title="Game slots in use across all bots, including challenges being accepted or sent">(${S.settings.games_in_use || 0}/${S.settings.max_games} slots)</span>` : ''}</div>
     <div class="spacer"></div>
+    ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
     <button class="small" id="settingsBtn">Server settings</button>
     <button class="small" id="pwBtn">Change password</button>
     <button class="small" id="logoutBtn">Log out (${esc(S.me?.username)})</button>`;
   $('#pwBtn').onclick = passwordModal;
   $('#settingsBtn').onclick = settingsModal;
+  bindLatencyHeader();
   $('#logoutBtn').onclick = async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); };
 }
 
@@ -211,7 +416,7 @@ function renderHead() {
   const b = cur();
   if (!b) {
     el.innerHTML = `<div class="card"><h2>No bots yet</h2><p class="subtle">Create a bot to get started. You will need a
-      <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
+      <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
       for a BOT account (you can upgrade a fresh account from the Settings tab).</p>
       <button class="primary" id="nb2">+ New bot</button></div>`;
     $('#nb2').onclick = newBotModal;
@@ -281,6 +486,8 @@ function overviewHTML(b) {
       </div>
       ${ratings.length ? `<div style="margin-top:12px" class="subtle">Ratings: ${ratings.map(([k, v]) => `${esc(k)} <b style="color:var(--text)">${v}</b>`).join(' · ')}</div>` : ''}
       <div style="margin-top:8px" class="subtle">Matchmaking: ${esc(b.matchmaking || 'n/a')}</div>
+      ${b.tournaments && b.tournaments !== 'off' ? `<div style="margin-top:4px" class="subtle">Team arenas: ${esc(b.tournaments)}</div>` : ''}
+      ${(b.arenas || []).length ? `<ul class="arenas">${b.arenas.map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> <span class="subtle">· ${esc(a.team)} · ${new Date(a.starts_at) > new Date() ? `starts ${esc(new Date(a.starts_at).toLocaleString())}` : `until ${esc(new Date(a.finishes_at).toLocaleTimeString())}`}</span></li>`).join('')}</ul>` : ''}
     </div>
     <h3>Games in progress</h3>
     ${b.games.length ? `<div class="games">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
@@ -679,6 +886,14 @@ const SCHEMA = {
       ['matchmaking.challenge_filter', 'After a decline', 'select', ['none', 'coarse', 'fine'], 'coarse: skip that bot; fine: skip that bot for that game type'],
       ['matchmaking.block_list', 'Block list', 'lines'],
       ['matchmaking.include_challenge_block_list', 'Also use the challenge block list', 'bool'],
+    ] },
+    { title: 'Team tournaments', open: true, fields: [
+      ['tournaments.auto_join', 'Join team arenas automatically', 'bool', null, 'Lichess only lets bots into arenas whose creator allowed bots. The API token needs the tournament:write scope.'],
+      ['tournaments.teams', 'Teams', 'lines', null, 'Team ids or links, one per line (lichess.org/team/<id>)'],
+      ['tournaments.join_started', 'Also join arenas already in progress', 'bool'],
+      ['tournaments.match_challenge_settings', 'Only arenas this bot would accept as a challenge', 'bool', null, 'Same variants, speeds, modes and base/increment limits as the Challenges tab'],
+      ['tournaments.withdraw_on_stop', 'Withdraw from arenas when the bot stops', 'bool', null, 'So lichess does not pair the bot while it is away'],
+      ['tournaments.check_period', 'Check for new arenas every (s)', 'int', null, 'At least 60'],
     ] },
   ],
   settings: [
@@ -1138,7 +1353,7 @@ function settingsExtraHTML(b) {
     <div class="form">
       <div class="field wide"><label class="lbl">API token ${S.tokenHint ? `<span class="subtle">(current: ${esc(S.tokenHint)})</span>` : '<span style="color:var(--yellow)">(none set)</span>'}</label>
         <div style="display:flex;gap:8px"><input id="tokenIn" type="password" placeholder="lip_…" autocomplete="off"><button id="tokenBtn">Save & verify</button></div>
-        <div class="help">Create one at <a href="${esc((b.url || 'https://lichess.org/').replace(/\/$/, ''))}/account/oauth/token/create?scopes[]=bot:play&description=shinkansen" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> with the <code>bot:play</code> scope. Stored in the data directory with owner-only permissions.</div></div>
+        <div class="help">Create one at <a href="${esc((b.url || 'https://lichess.org/').replace(/\/$/, ''))}/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> with the <code>bot:play</code> scope, plus <code>tournament:write</code> if the bot should join team arenas. Stored in the data directory with owner-only permissions.</div></div>
     </div>
     <div style="margin-top:12px"><button id="acctBtn" class="small">Check account</button> <span id="acctOut">${acct ? accountSummary(acct) : ''}</span></div>
   </div>`;

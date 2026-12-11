@@ -134,3 +134,36 @@ func TestPonderOnByDefault(t *testing.T) {
 		t.Fatal("explicit ponder: false must be kept")
 	}
 }
+
+func TestTournamentConfig(t *testing.T) {
+	c, err := Parse([]byte(`
+engine: {name: stockfish}
+tournaments:
+  auto_join: true
+  teams:
+    - https://lichess.org/team/Bot-Arena?x=1
+    - bot-arena
+    - "  other-team "
+  check_period: 5
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := c.Tournaments
+	if len(tc.Teams) != 2 || tc.Teams[0] != "bot-arena" || tc.Teams[1] != "other-team" {
+		t.Errorf("teams = %q", tc.Teams)
+	}
+	if tc.CheckPeriod != 60 {
+		t.Errorf("check_period = %d, want raised to 60", tc.CheckPeriod)
+	}
+	// Omitted keys keep their defaults.
+	if !tc.JoinStarted || !tc.MatchChallengeSettings || !tc.WithdrawOnStop {
+		t.Errorf("defaults lost: %+v", tc)
+	}
+	if _, err := Parse([]byte("engine: {name: stockfish}\ntournaments: {auto_join: true}\n")); err == nil {
+		t.Error("auto_join with no teams accepted")
+	}
+	if d := Default(); d.Tournaments.AutoJoin {
+		t.Error("auto_join should default to off")
+	}
+}

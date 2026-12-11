@@ -95,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/password", s.auth(s.handlePassword))
 	mux.HandleFunc("GET /api/meta", s.auth(s.handleMeta))
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleGetSettings))
+	mux.HandleFunc("GET /api/latency", s.auth(s.handleLatency))
 	mux.HandleFunc("PUT /api/settings", s.auth(s.handlePutSettings))
 	mux.HandleFunc("GET /api/events", s.auth(s.handleEvents))
 	mux.HandleFunc("GET /api/fs", s.auth(s.handleFS))
@@ -352,6 +353,15 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) settingsView() map[string]any {
 	used, _ := s.mgr.GameSlots()
 	return map[string]any{"max_games": s.mgr.Settings().MaxGames, "games_in_use": used}
+}
+
+// handleLatency returns recent move lag samples across all bots.
+func (s *Server) handleLatency(w http.ResponseWriter, r *http.Request) {
+	samples := s.mgr.LagSamples(200)
+	if samples == nil {
+		samples = []bot.LagSample{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"samples": samples})
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {

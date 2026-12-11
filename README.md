@@ -18,7 +18,7 @@ On first launch a random admin password is printed **once**. To choose your own,
 
 Then, in the panel:
 
-1. **+ New bot**, then paste a Lichess API token with the `bot:play` scope (or paste a whole lichess-bot `config.yml`).
+1. **+ New bot**, then paste a Lichess API token with the `bot:play` scope (or paste a whole lichess-bot `config.yml`). Add the `tournament:write` scope too if the bot should join its teams' arenas (Matchmaking tab → Team tournaments).
 2. **Settings → Check account.** If the account isn't a BOT yet, upgrade it there. The upgrade is permanent.
 3. **Engine → Choose engine binary…**: browse the server's filesystem and pick the binary. The directory, file name and protocol (UCI or XBoard) are filled in automatically, and the **Engine options** panel reads every option the engine advertises and shows it as a switch, slider, dropdown or text box, along with the engine's default. Only values you change are saved, and per-game options such as `UCI_Chess960` are set automatically. Pondering is on by default.
 4. **▶ Start.**

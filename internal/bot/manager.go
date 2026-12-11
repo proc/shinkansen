@@ -63,6 +63,20 @@ func (m *Manager) SetSettings(s Settings) error {
 	return nil
 }
 
+// LagSamples returns the most recent move lag samples across all bots,
+// oldest first, at most n.
+func (m *Manager) LagSamples(n int) []LagSample {
+	var all []LagSample
+	for _, b := range m.List() {
+		all = append(all, b.LagSamples()...)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Time.Before(all[j].Time) })
+	if len(all) > n {
+		all = all[len(all)-n:]
+	}
+	return all
+}
+
 // GameSlots returns the game slots in use across all bots and the
 // server-wide limit (0: none).
 func (m *Manager) GameSlots() (used, max int) {

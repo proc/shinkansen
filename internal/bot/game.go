@@ -424,6 +424,7 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		if len(moves) == p.plies {
 			lag := p.expected - g.myTime()
 			g.lag.add(lag)
+			g.b.addLagSample(LagSample{Time: time.Now(), Bot: g.b.id, Game: g.id, LagMs: max(lag, 0), SendMs: p.send.Milliseconds()})
 			if msg := p.slowMoveReport(lag); msg != "" {
 				g.logf("warn", "%s", msg)
 			}

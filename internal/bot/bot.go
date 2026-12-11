@@ -50,12 +50,17 @@ type Bot struct {
 	stats       Stats
 	recentBotCh map[string][]time.Time // challenger -> times, for recent_bot_challenge_age
 	mm          *matchmaker
+	tourneys    *tourneys
 	engineName  string
 	lastGameEnd time.Time
 	accepting   map[string]bool
 	// mmReserving counts matchmaking challenges being sent: they hold a
 	// game slot from before the request until they are tracked in outgoing.
 	mmReserving int
+	// Recent move lag, for the panel (own lock: written from game loops).
+	lagMu      sync.Mutex
+	lagSamples []LagSample
+
 	// slots is the server-wide game limit shared with the other bots (nil:
 	// none). Set once by the manager.
 	slots *slots
@@ -155,6 +160,7 @@ func (b *Bot) Start() error {
 	b.recentBotCh = map[string][]time.Time{}
 	b.accepting = map[string]bool{}
 	b.mm = newMatchmaker(b)
+	b.tourneys = newTourneys(b)
 	b.lastGameEnd = time.Now()
 	b.mu.Unlock()
 	b.publishState()
@@ -173,6 +179,13 @@ func (b *Bot) Stop(graceful bool) {
 	}
 	cancel := b.cancel
 	nGames := len(b.games)
+	tr, client, withdraw := b.tourneys, b.client, b.cfg.Tournaments.WithdrawOnStop
+	b.mu.Unlock()
+	// Leave arenas first, so lichess stops pairing the bot while it winds down.
+	if withdraw && tr != nil {
+		tr.withdrawAll(client)
+	}
+	b.mu.Lock()
 	if graceful && nGames > 0 {
 		b.quitting = true
 		b.status = StatusStopping
@@ -679,6 +692,7 @@ func (b *Bot) controlLoop(ctx context.Context) {
 			lastCheckin = time.Now()
 			go b.checkinCorrespondence(ctx)
 		}
+		b.tourneys.tick(ctx, cfg)
 		b.mm.tick(ctx, cfg)
 	}
 }
@@ -975,6 +989,13 @@ func (b *Bot) Snapshot() Snapshot {
 	}
 	if b.mm != nil {
 		s.Matchmaking = b.mm.statusString()
+	}
+	s.Arenas = []TournamentView{}
+	if b.tourneys != nil {
+		b.tourneys.mu.Lock()
+		s.Tournaments = b.tourneys.status
+		b.tourneys.mu.Unlock()
+		s.Arenas = b.tourneys.views(b)
 	}
 	if b.client != nil {
 		if t := b.client.RateLimitedUntil(); !t.IsZero() {

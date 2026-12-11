@@ -81,3 +81,31 @@ func (m *lagMeter) estimate() int64 {
 	}
 	return int64(sum / float64(len(v)))
 }
+
+// LagSample is one move's lag, for the panel's latency readout.
+type LagSample struct {
+	Time   time.Time `json:"t"`
+	Bot    string    `json:"bot"`
+	Game   string    `json:"game"`
+	LagMs  int64     `json:"lag_ms"`  // clock lost beyond what the bot timed
+	SendMs int64     `json:"send_ms"` // move POST round trip
+}
+
+// lagHistory is the bot's most recent samples, across games.
+const lagHistory = 200
+
+func (b *Bot) addLagSample(s LagSample) {
+	b.lagMu.Lock()
+	defer b.lagMu.Unlock()
+	if len(b.lagSamples) >= lagHistory {
+		b.lagSamples = append(b.lagSamples[:0], b.lagSamples[len(b.lagSamples)-lagHistory+1:]...)
+	}
+	b.lagSamples = append(b.lagSamples, s)
+}
+
+// LagSamples returns a copy of the bot's recent samples, oldest first.
+func (b *Bot) LagSamples() []LagSample {
+	b.lagMu.Lock()
+	defer b.lagMu.Unlock()
+	return append([]LagSample(nil), b.lagSamples...)
+}

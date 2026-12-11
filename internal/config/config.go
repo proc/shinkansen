@@ -33,6 +33,25 @@ type Config struct {
 	Challenge      ChallengeConfig      `yaml:"challenge" json:"challenge"`
 	Greeting       GreetingConfig       `yaml:"greeting" json:"greeting"`
 	Matchmaking    MatchmakingConfig    `yaml:"matchmaking" json:"matchmaking"`
+	// Tournaments is specific to this harness (lichess-bot has no such key).
+	Tournaments TournamentConfig `yaml:"tournaments" json:"tournaments"`
+}
+
+// TournamentConfig makes the bot join its teams' Arena tournaments. Lichess
+// lets a bot into an arena only when its creator allowed bots, and joining
+// needs a token with the tournament:write scope.
+type TournamentConfig struct {
+	AutoJoin    bool     `yaml:"auto_join" json:"auto_join"`
+	Teams       []string `yaml:"teams" json:"teams"`               // lichess team ids
+	CheckPeriod int      `yaml:"check_period" json:"check_period"` // seconds
+	// JoinStarted also joins arenas already under way.
+	JoinStarted bool `yaml:"join_started" json:"join_started"`
+	// MatchChallengeSettings joins only arenas this bot would accept as a
+	// challenge: variant, speed, mode and the base/increment limits.
+	MatchChallengeSettings bool `yaml:"match_challenge_settings" json:"match_challenge_settings"`
+	// WithdrawOnStop leaves joined arenas when the bot stops, so lichess
+	// does not pair it while it is away.
+	WithdrawOnStop bool `yaml:"withdraw_on_stop" json:"withdraw_on_stop"`
 }
 
 type EngineConfig struct {
@@ -257,6 +276,9 @@ func Default() *Config {
 			HelloSpectators:   "Hi! I'm {me}. Type !help for a list of commands I can respond to.",
 			GoodbyeSpectators: "Thanks for watching!",
 		},
+		Tournaments: TournamentConfig{
+			CheckPeriod: 300, JoinStarted: true, MatchChallengeSettings: true, WithdrawOnStop: true,
+		},
 		Matchmaking: MatchmakingConfig{
 			ChallengeVariant:     "random",
 			ChallengeTimeout:     30,
@@ -310,6 +332,13 @@ func (c *Config) Validate() error {
 	if c.Challenge.Concurrency < 1 {
 		errs = append(errs, "challenge.concurrency must be >= 1")
 	}
+	if c.Tournaments.CheckPeriod < 60 {
+		c.Tournaments.CheckPeriod = 60 // lichess asks API clients not to poll hard
+	}
+	c.Tournaments.Teams = normalizeTeams(c.Tournaments.Teams)
+	if c.Tournaments.AutoJoin && len(c.Tournaments.Teams) == 0 {
+		errs = append(errs, "tournaments.teams must list at least one team when tournaments.auto_join is on")
+	}
 	// Empty enum values fall back to their defaults.
 	def := func(p *string, d string) {
 		if *p == "" {
@@ -361,4 +390,24 @@ func (c *Config) Clone() *Config {
 	n.Engine.UCIOptions, n.Engine.Polyglot.Book = nil, nil
 	_ = yaml.Unmarshal(b, n)
 	return n
+}
+
+// normalizeTeams turns team URLs ("https://lichess.org/team/my-team") into
+// ids, drops blanks and duplicates, and lowercases them as lichess does.
+func normalizeTeams(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range in {
+		t = strings.TrimSpace(t)
+		if i := strings.Index(t, "/team/"); i >= 0 {
+			t = t[i+len("/team/"):]
+		}
+		t = strings.ToLower(strings.Trim(strings.SplitN(t, "?", 2)[0], "/ "))
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
 }

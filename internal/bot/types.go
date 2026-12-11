@@ -106,6 +106,20 @@ type Snapshot struct {
 	Engine           string          `json:"engine"`
 	AutoStart        bool            `json:"auto_start"`
 	URL              string          `json:"url"`
+	// Tournaments is what auto-joining arenas is doing; Arenas, the ones
+	// joined.
+	Tournaments string           `json:"tournaments"`
+	Arenas      []TournamentView `json:"arenas"`
+}
+
+// TournamentView is a joined arena, for the panel.
+type TournamentView struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Team       string    `json:"team"`
+	URL        string    `json:"url"`
+	StartsAt   time.Time `json:"starts_at"`
+	FinishesAt time.Time `json:"finishes_at"`
 }
 
 func challengeView(c *lichess.Challenge) ChallengeView {

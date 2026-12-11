@@ -1,0 +1,217 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"shinkansen/internal/config"
+	"shinkansen/internal/lichess"
+)
+
+func arenaJSON(id string, status int, botsAllowed bool, variant string, limit, inc int, rated bool, startIn time.Duration, extra string) string {
+	start := time.Now().Add(startIn)
+	return fmt.Sprintf(`{"id":%q,"fullName":"Arena %s","status":%d,"startsAt":%d,"finishesAt":%d,"minutes":60,
+		"clock":{"limit":%d,"increment":%d},"variant":{"key":%q,"short":"x","name":"x"},"rated":%v,"botsAllowed":%v,
+		"nbPlayers":3,"createdBy":"someone","system":"arena","perf":{"key":"blitz","name":"Blitz"}%s}`,
+		id, id, status, start.UnixMilli(), start.Add(time.Hour).UnixMilli(), limit, inc, variant, rated, botsAllowed, extra)
+}
+
+func tournamentConfig() *config.Config {
+	cfg := config.Default()
+	cfg.Tournaments.AutoJoin = true
+	cfg.Tournaments.Teams = []string{"bots"}
+	return cfg
+}
+
+func TestArenaSkipReason(t *testing.T) {
+	cfg := tournamentConfig()
+	now := time.Now()
+	parse := func(s string) *lichess.Arena {
+		var a lichess.Arena
+		if err := json.Unmarshal([]byte(s), &a); err != nil {
+			t.Fatal(err)
+		}
+		return &a
+	}
+	cases := []struct {
+		arena, want string
+	}{
+		{arenaJSON("ok", 10, true, "standard", 180, 2, true, time.Hour, ""), ""},
+		{arenaJSON("nobots", 10, false, "standard", 180, 2, true, time.Hour, ""), "bots are not allowed"},
+		{arenaJSON("priv", 10, true, "standard", 180, 2, true, time.Hour, `,"private":true`), "needs a password"},
+		{arenaJSON("var", 10, true, "atomic", 180, 2, true, time.Hour, ""), "variant atomic"},
+		{arenaJSON("slow", 10, true, "standard", 3600, 0, true, time.Hour, ""), "over challenge.max_base"},
+		{arenaJSON("ending", 20, true, "standard", 180, 2, true, -58*time.Minute, ""), "about to finish"},
+		{arenaJSON("running", 20, true, "standard", 180, 2, true, -10*time.Minute, ""), ""},
+	}
+	for _, c := range cases {
+		got := arenaSkipReason(cfg, parse(c.arena), now)
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: reason %q, want %q", c.arena[:16], got, c.want)
+		}
+	}
+	cfg.Tournaments.JoinStarted = false
+	if got := arenaSkipReason(cfg, parse(cases[6].arena), now); got != "already started" {
+		t.Errorf("join_started off: %q", got)
+	}
+	// Not matching challenge settings: only the hard rules apply.
+	cfg.Tournaments.MatchChallengeSettings = false
+	if got := arenaSkipReason(cfg, parse(cases[3].arena), now); got != "" {
+		t.Errorf("variant filter applied with match_challenge_settings off: %q", got)
+	}
+}
+
+// fakeArenas serves a team's arenas and records joins.
+type fakeArenas struct {
+	mu      sync.Mutex
+	arenas  []string
+	joins   []string // "id team pairMeAsap"
+	refuse  int      // HTTP status for joins, 0 = accept
+	listed  int
+	withdrw []string
+}
+
+func (f *fakeArenas) server(t *testing.T) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/team/{team}/arena", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.listed++
+		if r.PathValue("team") != "bots" {
+			http.NotFound(w, r)
+			return
+		}
+		for _, a := range f.arenas {
+			var buf strings.Builder
+			buf.WriteString(strings.Join(strings.Fields(a), " "))
+			_, _ = w.Write([]byte(buf.String() + "\n"))
+		}
+	})
+	mux.HandleFunc("POST /api/tournament/{id}/join", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.refuse != 0 {
+			w.WriteHeader(f.refuse)
+			_, _ = w.Write([]byte(`{"error":"Missing scope"}`))
+			return
+		}
+		f.joins = append(f.joins, strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", r.PathValue("id"), r.Form.Get("team"), r.Form.Get("pairMeAsap"))), " "))
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("POST /api/tournament/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.withdrw = append(f.withdrw, r.PathValue("id"))
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func tournamentBot(t *testing.T, srvURL string, cfg *config.Config) *Bot {
+	b := New("t", cfg, NewHub())
+	b.client = lichess.New(srvURL, "tok")
+	b.games = map[string]*gameRunner{}
+	b.accepting = map[string]bool{}
+	b.outgoing = map[string]*outgoingChallenge{}
+	b.tourneys = newTourneys(b)
+	return b
+}
+
+func TestTournamentAutoJoin(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("now", 20, true, "standard", 180, 2, true, -5*time.Minute, ""),
+		arenaJSON("nobots", 10, false, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("battle", 10, true, "standard", 300, 3, true, 2*time.Hour, `,"teamBattle":{"teams":["bots","rivals"],"nbLeaders":5}`),
+		arenaJSON("old", 30, true, "standard", 180, 2, true, -3*time.Hour, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	cfg.Tournaments.Teams = []string{"bots", "missing-team"}
+	cfg.Challenge.Concurrency = 5
+	b := tournamentBot(t, srv.URL, cfg)
+
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	got := strings.Join(f.joins, " | ")
+	f.mu.Unlock()
+	if got != "soon | now true | battle bots" {
+		t.Fatalf("joins = %q", got)
+	}
+	if v := b.tourneys.views(b); len(v) != 3 || v[0].ID != "now" || !strings.HasSuffix(v[0].URL, "/tournament/now") {
+		t.Fatalf("views = %+v", v)
+	}
+	if !b.tourneys.inPlay(time.Now()) {
+		t.Error("a running joined arena should pause matchmaking")
+	}
+
+	// A second check does not join again.
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	n := len(f.joins)
+	f.mu.Unlock()
+	if n != 3 {
+		t.Fatalf("rejoined: %d joins", n)
+	}
+
+	// Stopping leaves every joined arena.
+	b.tourneys.withdrawAll(b.client)
+	f.mu.Lock()
+	w := len(f.withdrw)
+	f.mu.Unlock()
+	if w != 3 || len(b.tourneys.views(b)) != 0 {
+		t.Fatalf("withdrew from %d arenas", w)
+	}
+}
+
+func TestTournamentNeedsScope(t *testing.T) {
+	f := &fakeArenas{refuse: 403, arenas: []string{
+		arenaJSON("a1", 10, true, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("a2", 10, true, "standard", 180, 2, true, time.Hour, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	b := tournamentBot(t, srv.URL, cfg)
+	b.tourneys.check(context.Background(), cfg)
+	b.tourneys.mu.Lock()
+	status, wait := b.tourneys.status, time.Until(b.tourneys.authUntil)
+	b.tourneys.mu.Unlock()
+	if !strings.Contains(status, "tournament:write") || wait < 50*time.Minute {
+		t.Fatalf("status %q, wait %v", status, wait)
+	}
+	// While waiting it does not even list arenas.
+	f.mu.Lock()
+	listed := f.listed
+	f.mu.Unlock()
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listed != listed {
+		t.Error("listed arenas while waiting for a token with the right scope")
+	}
+}
+
+// No free slot: arenas wait for a later check.
+func TestTournamentWaitsForRoom(t *testing.T) {
+	f := &fakeArenas{arenas: []string{arenaJSON("a1", 10, true, "standard", 180, 2, true, time.Hour, "")}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	b := tournamentBot(t, srv.URL, cfg)
+	b.games["g"] = &gameRunner{} // concurrency 1, in use
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.joins) != 0 {
+		t.Fatalf("joined with no free slot: %v", f.joins)
+	}
+}

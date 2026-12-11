@@ -75,6 +75,9 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 	case serverFull:
 		m.setStatus("busy: server-wide game limit reached")
 		return
+	case b.tourneys != nil && b.tourneys.inPlay(time.Now()):
+		m.setStatus("paused: playing in an arena")
+		return
 	case nGames > 0 && !mc.AllowDuringGames:
 		m.setStatus("playing")
 		return

@@ -110,3 +110,25 @@ func TestServerGameLimitRace(t *testing.T) {
 		t.Fatalf("%d slots taken, limit 3", used)
 	}
 }
+
+// Lag samples from every bot come back merged in time order, capped.
+func TestManagerLagSamples(t *testing.T) {
+	m := NewManager(&memStore{})
+	a := runtimeBot(t, m, "a", 1)
+	b := runtimeBot(t, m, "b", 1)
+	t0 := time.Now()
+	for i := 0; i < 5; i++ {
+		a.addLagSample(LagSample{Time: t0.Add(time.Duration(2*i) * time.Second), Bot: "a", LagMs: int64(i)})
+		b.addLagSample(LagSample{Time: t0.Add(time.Duration(2*i+1) * time.Second), Bot: "b", LagMs: int64(10 + i)})
+	}
+	got := m.LagSamples(4)
+	if len(got) != 4 || got[0].Bot != "a" || got[0].LagMs != 3 || got[1].LagMs != 13 || got[3].LagMs != 14 {
+		t.Fatalf("got %+v", got)
+	}
+	for i := 0; i < lagHistory+10; i++ {
+		a.addLagSample(LagSample{Time: t0, LagMs: int64(i)})
+	}
+	if s := a.LagSamples(); len(s) != lagHistory || s[len(s)-1].LagMs != lagHistory+9 {
+		t.Fatalf("history kept %d, last %d", len(s), s[len(s)-1].LagMs)
+	}
+}

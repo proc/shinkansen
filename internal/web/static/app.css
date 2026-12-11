@@ -62,6 +62,33 @@ textarea { resize: vertical; }
 .topbar .spacer { flex: 1; }
 .conn { font-size: 12px; color: var(--muted); }
 .limit-hit { color: var(--yellow); }
+.lat { display: flex; align-items: center; gap: 6px; background: none; border: 1px solid transparent; padding: 2px 8px; font-size: 12px; color: var(--muted); }
+.lat:hover { border-color: var(--line); }
+.lat b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.lat-sub { font-variant-numeric: tabular-nums; }
+.spark { display: block; }
+.spark-line { stroke: var(--muted); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.spark-now { fill: var(--accent); stroke: var(--panel); stroke-width: 1; }
+.spark-x { stroke: var(--text); stroke-width: 1; opacity: .5; }
+.lag-tip { position: fixed; z-index: 1000; display: none; pointer-events: none; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; color: var(--muted); box-shadow: 0 4px 16px rgba(0,0,0,.35); white-space: nowrap; }
+.lag-tip .tip-v { color: var(--text); font-weight: 600; }
+.lag-tip .tip-t { font-size: 11px; }
+.modal.wide { width: min(640px, 94vw); }
+.lat-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+.lat-stats .l { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.lat-stats .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lag-chart { width: 100%; height: auto; display: block; touch-action: none; }
+.lag-chart .grid { stroke: var(--line); stroke-width: 1; }
+.lag-chart .axis { fill: var(--muted); font-size: 11px; }
+.lag-line { stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.legend span, .lag-tip .tip-row { display: flex; align-items: center; gap: 6px; }
+.legend i, .key { display: inline-block; width: 10px; height: 3px; border-radius: 2px; flex: none; margin-right: 6px; vertical-align: middle; }
+.lag-tip .tip-row b { color: var(--text); }
+.lat-table { width: 100%; margin-top: 12px; font-size: 12.5px; border-collapse: collapse; }
+.lat-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.lat-table td { padding: 4px 6px; font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--line); }
+.arenas { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 .topbar .brand span { white-space: nowrap; }
 .topbar .subtle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .conn.ok::before { content: "●"; color: var(--green); margin-right: 4px; }
