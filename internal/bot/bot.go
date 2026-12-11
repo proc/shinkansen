@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.1.0"
+const Version = "1.1.1"
 
 type Bot struct {
 	id  string
@@ -56,6 +56,9 @@ type Bot struct {
 	// mmReserving counts matchmaking challenges being sent: they hold a
 	// game slot from before the request until they are tracked in outgoing.
 	mmReserving int
+	// slots is the server-wide game limit shared with the other bots (nil:
+	// none). Set once by the manager.
+	slots *slots
 }
 
 type queuedChallenge struct {
@@ -695,15 +698,21 @@ func (b *Bot) activeCount() int {
 
 func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 	for {
-		b.mu.Lock()
-		if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.quitting {
-			b.mu.Unlock()
+		var q *queuedChallenge
+		b.slots.take(func() bool {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.quitting {
+				return false
+			}
+			q = b.queue[0]
+			b.queue = b.queue[1:]
+			b.accepting[q.c.ID] = true
+			return true
+		})
+		if q == nil {
 			return
 		}
-		q := b.queue[0]
-		b.queue = b.queue[1:]
-		b.accepting[q.c.ID] = true
-		b.mu.Unlock()
 		b.logf("info", "Accepting challenge %s from %s", q.c.ID, q.c.ChallengerName())
 		if err := b.client.AcceptChallenge(ctx, q.c.ID); err != nil {
 			b.logf("warn", "accept %s failed: %v", q.c.ID, err)
@@ -775,14 +784,18 @@ func (b *Bot) checkinCorrespondence(ctx context.Context) {
 		if g.Speed != "correspondence" || !g.IsMyTurn {
 			continue
 		}
-		b.mu.Lock()
-		_, running := b.games[g.GameIDOrID()]
-		full := b.activeCount() >= cfg.Challenge.Concurrency
-		b.mu.Unlock()
-		if running || full {
-			continue
-		}
-		b.startGame(ctx, g.GameIDOrID(), true)
+		id := g.GameIDOrID()
+		b.slots.take(func() bool {
+			b.mu.Lock()
+			_, running := b.games[id]
+			full := b.activeCount() >= cfg.Challenge.Concurrency
+			b.mu.Unlock()
+			if running || full {
+				return false
+			}
+			b.startGame(ctx, id, true)
+			return true
+		})
 	}
 }
 

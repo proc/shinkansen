@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"time"
 
 	"shinkansen/internal/config"
 )
@@ -15,6 +16,8 @@ type Persister interface {
 	DeleteBot(id string) error
 	AppendHistory(id string, r GameRecord) error
 	LoadHistory(id string) ([]GameRecord, error)
+	LoadSettings() (Settings, error)
+	SaveSettings(Settings) error
 }
 
 type Manager struct {
@@ -23,10 +26,47 @@ type Manager struct {
 
 	mu   sync.Mutex
 	bots map[string]*Bot
+
+	slots *slots
 }
 
 func NewManager(store Persister) *Manager {
-	return &Manager{Hub: NewHub(), store: store, bots: map[string]*Bot{}}
+	m := &Manager{Hub: NewHub(), store: store, bots: map[string]*Bot{}}
+	m.slots = &slots{bots: m.List}
+	if s, err := store.LoadSettings(); err == nil {
+		m.slots.max = max(s.MaxGames, 0)
+	}
+	return m
+}
+
+// Settings returns the server-wide settings.
+func (m *Manager) Settings() Settings {
+	m.slots.mu.Lock()
+	defer m.slots.mu.Unlock()
+	return Settings{MaxGames: m.slots.max}
+}
+
+// SetSettings saves and applies server-wide settings. Lowering MaxGames
+// below the games now running ends none of them: no new ones start until
+// there is room.
+func (m *Manager) SetSettings(s Settings) error {
+	if s.MaxGames < 0 {
+		return errors.New("max games must be 0 (no limit) or more")
+	}
+	if err := m.store.SaveSettings(s); err != nil {
+		return err
+	}
+	m.slots.mu.Lock()
+	m.slots.max = s.MaxGames
+	m.slots.mu.Unlock()
+	m.Hub.Publish(Event{Kind: "settings", Time: time.Now()})
+	return nil
+}
+
+// GameSlots returns the game slots in use across all bots and the
+// server-wide limit (0: none).
+func (m *Manager) GameSlots() (used, max int) {
+	return m.slots.usage()
 }
 
 func (m *Manager) Add(id string, cfg *config.Config, persist bool) (*Bot, error) {
@@ -41,6 +81,7 @@ func (m *Manager) Add(id string, cfg *config.Config, persist bool) (*Bot, error)
 		}
 	}
 	b := New(id, cfg, m.Hub)
+	b.slots = m.slots
 	b.OnGameFinished = func(r GameRecord) {
 		if err := m.store.AppendHistory(id, r); err != nil {
 			b.logf("warn", "saving history: %v", err)

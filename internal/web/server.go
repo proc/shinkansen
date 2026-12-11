@@ -94,6 +94,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/me", s.auth(s.handleMe))
 	mux.HandleFunc("POST /api/password", s.auth(s.handlePassword))
 	mux.HandleFunc("GET /api/meta", s.auth(s.handleMeta))
+	mux.HandleFunc("GET /api/settings", s.auth(s.handleGetSettings))
+	mux.HandleFunc("PUT /api/settings", s.auth(s.handlePutSettings))
 	mux.HandleFunc("GET /api/events", s.auth(s.handleEvents))
 	mux.HandleFunc("GET /api/fs", s.auth(s.handleFS))
 	mux.HandleFunc("POST /api/engine/detect", s.auth(s.handleDetect))
@@ -344,6 +346,29 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	s.pruneSessionsLocked()
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// settingsView is the server-wide settings plus current usage.
+func (s *Server) settingsView() map[string]any {
+	used, _ := s.mgr.GameSlots()
+	return map[string]any{"max_games": s.mgr.Settings().MaxGames, "games_in_use": used}
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.settingsView())
+}
+
+func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	var req bot.Settings
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.mgr.SetSettings(req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.settingsView())
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {

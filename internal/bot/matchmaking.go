@@ -52,6 +52,7 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 		return
 	}
 	b := m.b
+	serverFull := b.slots.full()
 	b.mu.Lock()
 	nGames := len(b.games)
 	busy := b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0
@@ -70,6 +71,9 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 		return
 	case busy:
 		m.setStatus("busy")
+		return
+	case serverFull:
+		m.setStatus("busy: server-wide game limit reached")
 		return
 	case nGames > 0 && !mc.AllowDuringGames:
 		m.setStatus("playing")
@@ -282,14 +286,19 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 	}
 	// An incoming challenge may have been accepted while we looked for an
 	// opponent: check again and hold the slot while the request is in flight.
-	b.mu.Lock()
-	if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.quitting {
-		b.mu.Unlock()
+	reserved := b.slots.take(func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.quitting {
+			return false
+		}
+		b.mmReserving++
+		return true
+	})
+	if !reserved {
 		m.setStatus("busy")
 		return nil
 	}
-	b.mmReserving++
-	b.mu.Unlock()
 	c, err := b.client.CreateChallenge(ctx, req)
 	if err != nil {
 		b.mu.Lock()

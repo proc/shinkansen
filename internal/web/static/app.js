@@ -89,7 +89,7 @@ function scheduleRefresh() {
 }
 
 async function refreshBots() {
-  S.bots = await api('GET', '/api/bots');
+  [S.bots, S.settings] = await Promise.all([api('GET', '/api/bots'), api('GET', '/api/settings')]);
   S.fetchedAt = Date.now();
   if (S.sel && !S.bots.find((b) => b.id === S.sel)) S.sel = null;
   if (!S.sel && S.bots.length) S.sel = S.bots[0].id;
@@ -170,12 +170,14 @@ function renderTopbar() {
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
   el.innerHTML = `
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
-    <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress</div>
+    <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${S.settings?.max_games ? ` <span class="${(S.settings.games_in_use || 0) >= S.settings.max_games ? 'limit-hit' : ''}" title="Game slots in use across all bots, including challenges being accepted or sent">(${S.settings.games_in_use || 0}/${S.settings.max_games} slots)</span>` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <button class="small" id="settingsBtn">Server settings</button>
     <button class="small" id="pwBtn">Change password</button>
     <button class="small" id="logoutBtn">Log out (${esc(S.me?.username)})</button>`;
   $('#pwBtn').onclick = passwordModal;
+  $('#settingsBtn').onclick = settingsModal;
   $('#logoutBtn').onclick = async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); };
 }
 
@@ -1249,6 +1251,22 @@ function challengeModal(b) {
         increment: parseInt($('#cI', m).value || '0', 10), days: parseInt($('#cD', m).value || '0', 10),
       }), 'Challenge sent');
       close();
+    };
+  });
+}
+
+function settingsModal() {
+  const cur = S.settings?.max_games || 0;
+  modal(`<h2>Server settings</h2>
+    <div class="row"><label for="setMax">Max games at once, all bots together</label>
+      <input id="setMax" type="number" min="0" step="1" value="${cur}">
+      <div class="help">Keeps the machine from being overloaded: no bot accepts a challenge, sends a matchmaking challenge or picks up a correspondence game while this many are in use. 0 means no limit. Each bot's own concurrency setting still applies. Games already running are never stopped, and challenges you send or accept by hand are allowed through.</div></div>
+    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="setGo">Save</button></div>`, (m, close) => {
+    $('#setGo', m).onclick = async () => {
+      const n = Number($('#setMax', m).value);
+      if (!Number.isInteger(n) || n < 0) { toast('Enter a whole number, 0 or more', 'err'); return; }
+      const res = await act(() => api('PUT', '/api/settings', { max_games: n }), 'Settings saved');
+      if (res) { S.settings = res; renderTopbar(); close(); }
     };
   });
 }

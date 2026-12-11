@@ -199,6 +199,28 @@ type Session struct {
 	Expires time.Time `json:"expires"`
 }
 
+// ---- server settings ----
+
+func (s *Store) LoadSettings() (bot.Settings, error) {
+	var out bot.Settings
+	b, err := os.ReadFile(filepath.Join(s.dir, "settings.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(b, &out)
+}
+
+func (s *Store) SaveSettings(v bot.Settings) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(s.dir, "settings.json"), b, 0o600)
+}
+
 func (s *Store) LoadSessions() map[string]Session {
 	out := map[string]Session{}
 	b, err := os.ReadFile(filepath.Join(s.dir, "sessions.json"))
