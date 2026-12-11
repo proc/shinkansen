@@ -31,6 +31,10 @@ RestartSec=5
 # picked up again on the next start.
 KillSignal=SIGTERM
 TimeoutStopSec=300
+# Send SIGTERM to shinkansen only, not to the chess engines it runs: they
+# must keep searching while running games finish. Anything still alive at
+# the timeout gets SIGKILL.
+KillMode=mixed
 
 # Engines can use lots of threads/memory; raise if needed.
 LimitNOFILE=65536

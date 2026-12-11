@@ -133,6 +133,14 @@ type Player struct {
 	AILevel     int    `json:"aiLevel"`
 }
 
+// PlainName is the name without the title (shown separately in the panel).
+func (p Player) PlainName() string {
+	if p.AILevel > 0 {
+		return "AI level " + itoa(p.AILevel)
+	}
+	return p.Name
+}
+
 func (p Player) DisplayName() string {
 	if p.AILevel > 0 {
 		return "AI level " + itoa(p.AILevel)

@@ -265,7 +265,8 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 	g.updateView(func(v *GameView) {
 		v.URL = strings.TrimSuffix(g.b.client.BaseURL(), "/") + "/" + g.id
 		v.Color = g.me
-		v.Opponent = opp.DisplayName()
+		// The panel shows the title separately.
+		v.Opponent = opp.PlainName()
 		v.OpponentTitle = opp.Title
 		v.OpponentRating = opp.Rating
 		v.Variant = gf.Variant.Key

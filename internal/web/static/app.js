@@ -191,7 +191,7 @@ function selectBot(id) {
 
 const TABS = [
   ['overview', 'Overview'], ['games', 'Game history'], ['activity', 'Activity'], ['engine', 'Engine'],
-  ['challenges', 'Challenges'], ['matchmaking', 'Matchmaking'], ['settings', 'Settings'], ['yaml', 'YAML'],
+  ['drawresign', 'Draw & resign'], ['challenges', 'Challenges'], ['matchmaking', 'Matchmaking'], ['settings', 'Settings'], ['yaml', 'YAML'],
 ];
 
 function renderHead() {
@@ -547,6 +547,21 @@ function appendLogRow(e) {
 const VARIANTS = () => S.meta?.variants || [];
 const SPEEDS = () => S.meta?.speeds || [];
 const SCHEMA = {
+  drawresign: [
+    { title: 'Resigning', open: true, fields: [
+      ['engine.draw_or_resign.resign_enabled', 'Resign lost positions', 'bool'],
+      ['engine.draw_or_resign.resign_score', 'Resign at or below (centipawns)', 'int', null, 'From the bot\'s side: −1000 means ten pawns down.'],
+      ['engine.draw_or_resign.resign_moves', 'For this many moves in a row', 'int', null, 'The eval must stay at or below the threshold for this many of the bot\'s moves.'],
+      ['engine.draw_or_resign.resign_for_egtb_minus_two', 'Resign when the tablebase says lost', 'bool', null, 'Needs an online or local tablebase (Engine tab → Online move sources).'],
+    ] },
+    { title: 'Draws', open: true, fields: [
+      ['engine.draw_or_resign.offer_draw_enabled', 'Offer and accept draws', 'bool', null, 'When off, the bot never offers a draw and declines every draw offer.'],
+      ['engine.draw_or_resign.offer_draw_score', 'Eval within ± (centipawns)', 'int', null, '0 means only exactly-equal positions.'],
+      ['engine.draw_or_resign.offer_draw_moves', 'For this many moves in a row', 'int'],
+      ['engine.draw_or_resign.offer_draw_pieces', 'With at most this many pieces on the board', 'int', null, 'Counts all pieces, kings and pawns included (32 at the start).'],
+      ['engine.draw_or_resign.offer_draw_for_egtb_zero', 'Offer a draw when the tablebase says drawn', 'bool'],
+    ] },
+  ],
   engine: [
     { title: 'Engine', open: true, fields: [
       ['engine.protocol', 'Protocol', 'select', ['uci', 'xboard', 'homemade']],
@@ -575,17 +590,6 @@ const SCHEMA = {
       ['engine.polyglot.selection', 'Move selection', 'select', ['weighted_random', 'uniform_random', 'best_move']],
       ['engine.polyglot.min_weight', 'Minimum weight', 'int'],
       ['engine.polyglot.max_depth', 'Max book depth (moves)', 'int'],
-    ] },
-    { title: 'Draw offers & resignation', fields: [
-      ['engine.draw_or_resign.resign_enabled', 'Resign lost positions', 'bool'],
-      ['engine.draw_or_resign.resign_score', 'Resign score (cp)', 'int', null, 'Resign when the eval stays at or below this'],
-      ['engine.draw_or_resign.resign_moves', 'Resign after N moves', 'int'],
-      ['engine.draw_or_resign.resign_for_egtb_minus_two', 'Resign when tablebase says loss', 'bool'],
-      ['engine.draw_or_resign.offer_draw_enabled', 'Offer / accept draws', 'bool'],
-      ['engine.draw_or_resign.offer_draw_score', 'Draw score window (± cp)', 'int'],
-      ['engine.draw_or_resign.offer_draw_moves', 'Offer draw after N moves', 'int'],
-      ['engine.draw_or_resign.offer_draw_pieces', 'Max pieces on board', 'int'],
-      ['engine.draw_or_resign.offer_draw_for_egtb_zero', 'Offer draw when tablebase says draw', 'bool'],
     ] },
     { title: 'Online move sources', fields: [
       ['engine.online_moves.max_out_of_book_moves', 'Stop after N misses in a row', 'int'],
