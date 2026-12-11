@@ -154,12 +154,22 @@ function bindLogin() {
   };
 }
 
+// Tooltip for the version badge: which commit is running and when it was made.
+function buildTitle() {
+  const b = S.meta?.build;
+  if (!b?.commit) return 'Build commit unknown (not built from a git checkout)';
+  let t = `Built from commit ${b.commit}`;
+  if (b.time) t += `, committed ${new Date(b.time).toLocaleString()}`;
+  if (b.modified) t += ', with uncommitted changes';
+  return t;
+}
+
 function renderTopbar() {
   const el = $('#topbar'); if (!el) return;
   const running = S.bots.filter((b) => b.status === 'running').length;
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
   el.innerHTML = `
-    <div class="brand">♞ Shinkansen<span>v${esc(S.meta?.version)}</span></div>
+    <div class="brand">♞ Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
     <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>

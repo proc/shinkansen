@@ -349,6 +349,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":  bot.Version,
+		"build":    bot.Build(),
 		"homemade": engine.HomemadeNames(),
 		"variants": []string{"standard", "chess960", "fromPosition", "crazyhouse", "antichess", "atomic", "horde", "kingOfTheHill", "racingKings", "threeCheck"},
 		"speeds":   []string{"ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondence"},

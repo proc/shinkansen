@@ -89,7 +89,7 @@ func main() {
 		if *tlsCert != "" {
 			scheme = "https"
 		}
-		log.Printf("shinkansen %s control panel on %s://%s", bot.Version, scheme, *listen)
+		log.Printf("shinkansen %s control panel on %s://%s", bot.VersionString(), scheme, *listen)
 		var err error
 		if *tlsCert != "" {
 			err = srv.ListenAndServeTLS(*tlsCert, *tlsKey)

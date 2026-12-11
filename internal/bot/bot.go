@@ -231,7 +231,7 @@ func (b *Bot) run(ctx context.Context) {
 	b.account = acct
 	b.status = StatusRunning
 	b.mu.Unlock()
-	b.logf("info", "Logged in as %s (shinkansen %s)", acct.Username, Version)
+	b.logf("info", "Logged in as %s (shinkansen %s)", acct.Username, VersionString())
 	b.publishState()
 
 	go b.resumeOngoing(ctx)
