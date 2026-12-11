@@ -1,6 +1,10 @@
 package bot
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+	"time"
+)
 
 const (
 	// Moves remembered, and how many it takes before there is an estimate.
@@ -21,6 +25,26 @@ const (
 type lagProbe struct {
 	plies    int   // ply count once our move is in
 	expected int64 // ms
+	// Where our side of the move's time went, for slowMoveReport.
+	prep, search, other, send time.Duration
+}
+
+// Thresholds above which a move's costs are logged.
+const (
+	slowLag  = 1000 * time.Millisecond // clock lost beyond what we timed
+	slowPrep = 300 * time.Millisecond  // state in to search start
+	slowSend = 1000 * time.Millisecond // move POST round trip
+)
+
+// slowMoveReport explains a move that cost the clock much more than
+// expected, or "" when nothing stands out. lag is in ms.
+func (p *lagProbe) slowMoveReport(lag int64) string {
+	if time.Duration(lag)*time.Millisecond < slowLag && p.prep < slowPrep && p.send < slowSend {
+		return ""
+	}
+	ms := func(d time.Duration) int64 { return d.Milliseconds() }
+	return fmt.Sprintf("Slow move: %d ms before searching, %d ms searching, %d ms other, %d ms sending; the lichess clock took %d ms more than that (network or lichess)",
+		ms(p.prep), ms(p.search), ms(p.other), ms(p.send), max(lag, 0))
 }
 
 // lagMeter keeps what our recent moves cost beyond our own thinking.

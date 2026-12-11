@@ -1,6 +1,10 @@
 package bot
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestLagMeter(t *testing.T) {
 	var m lagMeter
@@ -28,5 +32,19 @@ func TestLagMeter(t *testing.T) {
 	}
 	if m.count() != lagSamples || m.estimate() != 100 {
 		t.Fatalf("window: count %d estimate %d", m.count(), m.estimate())
+	}
+}
+
+func TestSlowMoveReport(t *testing.T) {
+	p := &lagProbe{prep: 20 * time.Millisecond, search: 400 * time.Millisecond, send: 150 * time.Millisecond}
+	if msg := p.slowMoveReport(300); msg != "" {
+		t.Fatalf("ordinary move reported: %s", msg)
+	}
+	if msg := p.slowMoveReport(4200); !strings.Contains(msg, "4200 ms more") {
+		t.Fatalf("lag not reported: %q", msg)
+	}
+	p.prep = 800 * time.Millisecond
+	if msg := p.slowMoveReport(0); !strings.Contains(msg, "800 ms before searching") {
+		t.Fatalf("slow prep not reported: %q", msg)
 	}
 }

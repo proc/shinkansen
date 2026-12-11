@@ -422,7 +422,11 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	if p := g.lagPending; p != nil && len(moves) >= p.plies {
 		g.lagPending = nil
 		if len(moves) == p.plies {
-			g.lag.add(p.expected - g.myTime())
+			lag := p.expected - g.myTime()
+			g.lag.add(lag)
+			if msg := p.slowMoveReport(lag); msg != "" {
+				g.logf("warn", "%s", msg)
+			}
 		}
 	}
 	if len(moves) != prevMoves {
@@ -553,6 +557,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	clockAt, clock := g.clockStart(), g.myTime()
 	plies := len(g.state.MoveList())
 	res, err := g.chooseMove(ctx, cfg)
+	searched := time.Since(start)
 	if err != nil {
 		if ctx.Err() == nil {
 			g.logf("error", "choosing move: %v", err)
@@ -589,6 +594,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	if err != nil {
 		return
 	}
+	sent := time.Since(sentAt)
 	// Clocks run only once both sides have moved, and the first moves of a
 	// game are slow on lichess's end too: they say nothing about later ones.
 	if plies >= lagSkipPlies && !g.isCorrespondence() {
@@ -596,7 +602,10 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 		if g.me == "black" {
 			inc = g.state.BInc
 		}
-		g.lagPending = &lagProbe{plies: plies + 1, expected: clock - sentAt.Sub(clockAt).Milliseconds() + inc}
+		g.lagPending = &lagProbe{
+			plies: plies + 1, expected: clock - sentAt.Sub(clockAt).Milliseconds() + inc,
+			prep: start.Sub(clockAt), search: searched, other: sentAt.Sub(start) - searched, send: sent,
+		}
 	}
 	g.mu.Lock()
 	g.liveOurMove, g.livePonder = res.Move, res.PonderMove
@@ -681,13 +690,25 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 			// Our move may not be on the board yet.
 			prefix = []string{ponder}
 			if pos != nil {
-				if _, err := (chess.UCINotation{}).Decode(pos, ponder); err != nil {
+				if legalUCI(pos, ponder) == nil {
 					prefix = []string{our, ponder}
 				}
 			}
 		}
 		var st *EngineStats
 		in := eng.LastInfo()
+		// The search info and the board are read at different moments, so
+		// they can belong to different positions: statsFrom copes, and a
+		// display bug must never take running games down with it.
+		safeStats := func(mode string, prefix []string) (st *EngineStats) {
+			defer func() {
+				if r := recover(); r != nil {
+					g.logf("debug", "engine stats: %v", r)
+					st = nil
+				}
+			}()
+			return statsFrom(in, mode, pos, prefix)
+		}
 		if mode == "idle" || (in.Depth == 0 && in.Nodes == 0) {
 			// Nothing new: keep the last numbers, just update the mode.
 			g.mu.Lock()
@@ -702,8 +723,8 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 				cp.PonderMove = ""
 			}
 			st = &cp
-		} else {
-			st = statsFrom(in, mode, pos, prefix)
+		} else if st = safeStats(mode, prefix); st == nil {
+			continue
 		}
 		if last != nil && reflect.DeepEqual(last, st) {
 			continue
@@ -743,7 +764,7 @@ func statsFrom(in engine.Info, mode string, pos *chess.Position, prefix []string
 }
 
 // sanLine converts a sequence of UCI moves from pos to SAN, falling back to
-// UCI once a move can't be decoded (or when pos is unknown).
+// UCI once a move is not legal there (or when pos is unknown).
 func sanLine(pos *chess.Position, moves []string) []string {
 	out := make([]string, len(moves))
 	for i, u := range moves {
@@ -751,18 +772,34 @@ func sanLine(pos *chess.Position, moves []string) []string {
 			out[i] = u
 			continue
 		}
-		m, err := chess.UCINotation{}.Decode(pos, u)
-		if err != nil {
-			if m, err = (chess.UCINotation{}).Decode(pos, fixCastling(u)); err != nil {
-				pos = nil
-				out[i] = u
-				continue
-			}
+		m := legalUCI(pos, u)
+		if m == nil {
+			pos = nil
+			out[i] = u
+			continue
 		}
 		out[i] = chess.AlgebraicNotation{}.Encode(pos, m)
 		pos = pos.Update(m)
 	}
 	return out
+}
+
+// legalUCI returns the legal move from pos written u in UCI (king-takes-rook
+// castling too), or nil. notnil/chess's UCI decoder does not check legality,
+// and Position.Update panics on a move from an empty square: engine info
+// read while the board moves on can hold such moves, and that panic crashed
+// the whole bot mid-game (lichess SU0CA6b3, lost on time after two restarts).
+func legalUCI(pos *chess.Position, u string) *chess.Move {
+	if pos == nil {
+		return nil
+	}
+	alt := fixCastling(u)
+	for _, m := range pos.ValidMoves() {
+		if s := (chess.UCINotation{}).Encode(pos, m); s == u || s == alt {
+			return m
+		}
+	}
+	return nil
 }
 
 // gameURL links to the game on lichess from our side of the board.
@@ -825,11 +862,9 @@ func (g *gameRunner) sanFor(uci string) string {
 		return uci
 	}
 	pos := g.board.Position()
-	m, err := chess.UCINotation{}.Decode(pos, uci)
-	if err != nil {
-		if m, err = (chess.UCINotation{}).Decode(pos, fixCastling(uci)); err != nil {
-			return uci
-		}
+	m := legalUCI(pos, uci)
+	if m == nil {
+		return uci
 	}
 	return chess.AlgebraicNotation{}.Encode(pos, m)
 }

@@ -307,7 +307,7 @@ func fixCastlingForBoard(b *chess.Game, m string) string {
 	if b == nil {
 		return m
 	}
-	if _, err := (chess.UCINotation{}).Decode(b.Position(), m); err == nil {
+	if mv := legalUCI(b.Position(), m); mv != nil && (chess.UCINotation{}).Encode(b.Position(), mv) == m {
 		return m
 	}
 	return fixCastling(m)

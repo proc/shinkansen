@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/notnil/chess"
+
 	"shinkansen/internal/lichess"
 )
 
@@ -47,5 +49,28 @@ func TestRebuildBoardIncremental(t *testing.T) {
 	g.rebuildBoard()
 	if g.board == nil || len(g.board.Moves()) != 5 || g.boardMoves[4] != "a2a3" {
 		t.Fatal("diverging move list not replayed")
+	}
+}
+
+// Engine info can belong to another position than the board: its moves must
+// fall back to UCI, never panic (that crashed the bot mid-game).
+func TestSanLineIllegalMoves(t *testing.T) {
+	pos := chess.StartingPosition()
+	got := sanLine(pos, []string{"e2e4", "e3e5", "d7d5"})
+	if got[0] != "e4" || got[1] != "e3e5" || got[2] != "d7d5" {
+		t.Fatalf("got %v", got)
+	}
+	if got := sanLine(pos, []string{"e7e5"}); got[0] != "e7e5" {
+		t.Fatalf("wrong side to move: %v", got)
+	}
+	// Castling written king-takes-rook is still recognised.
+	g := chess.NewGame(chess.UseNotation(chess.UCINotation{}))
+	for _, m := range strings.Fields("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6") {
+		if err := g.MoveStr(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sanLine(g.Position(), []string{"e1h1"}); got[0] != "O-O" {
+		t.Fatalf("castling: %v", got)
 	}
 }
