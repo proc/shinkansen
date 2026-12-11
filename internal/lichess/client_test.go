@@ -1,8 +1,13 @@
 package lichess
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestPlayerNames(t *testing.T) {
@@ -26,5 +31,36 @@ func TestVariantAcceptsKeyOrObject(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"key":"standard","name":"Standard"}`), &b); err != nil || b.Key != "standard" || b.Name != "Standard" {
 		t.Fatalf("object form: %+v %v", b, err)
+	}
+}
+
+// A 429 on one challenge blocks challenges to every opponent until the
+// back-off ends, but only for this client (account).
+func TestChallengeRateLimitIsPerAccount(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":"Too many requests","ratelimit":{"key":"bot.challenge","seconds":90}}`))
+	}))
+	defer srv.Close()
+	a := New(srv.URL, "a")
+	before := time.Now()
+	if _, err := a.CreateChallenge(context.Background(), ChallengeRequest{Username: "x"}); err == nil {
+		t.Fatal("want error on 429")
+	}
+	until := a.ChallengeLimitedUntil()
+	if d := until.Sub(before); d < 89*time.Second || d > 91*time.Second {
+		t.Fatalf("limited for %v, want ~90s", d)
+	}
+	if _, err := a.CreateChallenge(context.Background(), ChallengeRequest{Username: "y"}); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("challenging another bot: err = %v, want ErrRateLimited", err)
+	}
+	if hits != 1 {
+		t.Fatalf("server hit %d times, want 1", hits)
+	}
+	b := New(srv.URL, "b")
+	if !b.ChallengeLimitedUntil().IsZero() {
+		t.Fatal("another account's client must not be limited")
 	}
 }

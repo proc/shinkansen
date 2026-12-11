@@ -87,6 +87,12 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 		m.setStatus(fmt.Sprintf("next challenge in %s", (wait - idleFor).Round(time.Second)))
 		return
 	}
+	// Lichess limits challenges per account: after a 429 this bot sends none
+	// until it expires. Other bots have their own clients and carry on.
+	if until := b.client.ChallengeLimitedUntil(); !until.IsZero() {
+		m.setStatus("rate limited: next challenge after " + until.Format(time.TimeOnly))
+		return
+	}
 	m.mu.Lock()
 	if m.busy || time.Since(m.lastChallenge) < minChallengeInterval {
 		m.mu.Unlock()
@@ -307,6 +313,12 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 		b.mu.Lock()
 		b.mmReserving--
 		b.mu.Unlock()
+		if until := b.client.ChallengeLimitedUntil(); !until.IsZero() {
+			// Our own rate limit, not the opponent's doing: don't block them.
+			b.logf("warn", "Matchmaking: rate limited challenging %s; pausing challenges until %s", pick.u.Username, until.Format(time.TimeOnly))
+			m.setStatus("rate limited: next challenge after " + until.Format(time.TimeOnly))
+			return nil
+		}
 		m.mu.Lock()
 		m.blocked[strings.ToLower(pick.u.ID)] = time.Now().Add(30 * time.Minute)
 		m.mu.Unlock()

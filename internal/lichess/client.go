@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,8 @@ type HTTPError struct {
 	Status int
 	Body   string
 	Path   string
+	// RetryAfter is the back-off a 429 asked for (zero otherwise).
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {
@@ -84,6 +87,38 @@ func (c *Client) setLimit(path string, d time.Duration) {
 	c.mu.Unlock()
 }
 
+// retryAfter reads how long a 429 asks us to wait: the Retry-After header,
+// else lichess's {"ratelimit":{"seconds":N}} body, else one minute.
+func retryAfter(h http.Header, body []byte) time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	var b struct {
+		RateLimit struct {
+			Seconds int `json:"seconds"`
+		} `json:"ratelimit"`
+	}
+	if json.Unmarshal(body, &b) == nil && b.RateLimit.Seconds > 0 {
+		return time.Duration(b.RateLimit.Seconds) * time.Second
+	}
+	return time.Minute
+}
+
+// challengeKey is the limit key shared by all challenge creations: lichess
+// rate-limits challenges per account, not per opponent.
+const challengeKey = "challenge/create"
+
+// ChallengeLimitedUntil reports when a challenge rate limit expires (zero
+// if none is in effect).
+func (c *Client) ChallengeLimitedUntil() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t := c.limitedUntil[challengeKey]; time.Now().Before(t) {
+		return t
+	}
+	return time.Time{}
+}
+
 // RateLimitedUntil returns the latest active back-off, for display.
 func (c *Client) RateLimitedUntil() time.Time {
 	c.mu.Lock()
@@ -131,8 +166,9 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode == http.StatusTooManyRequests {
-		c.setLimit(path, time.Minute)
-		return &HTTPError{Status: resp.StatusCode, Body: string(data), Path: path}
+		d := retryAfter(resp.Header, data)
+		c.setLimit(path, d)
+		return &HTTPError{Status: resp.StatusCode, Body: string(data), Path: path, RetryAfter: d}
 	}
 	if resp.StatusCode >= 300 {
 		return &HTTPError{Status: resp.StatusCode, Body: string(data), Path: path}
@@ -369,7 +405,14 @@ func (c *Client) CreateChallenge(ctx context.Context, r ChallengeRequest) (*Chal
 		Challenge
 		Inner *Challenge `json:"challenge"`
 	}
+	if err := c.checkLimit(challengeKey); err != nil {
+		return nil, err
+	}
 	if err := c.do(ctx, http.MethodPost, "api/challenge/"+url.PathEscape(r.Username), f, &resp); err != nil {
+		var he *HTTPError
+		if errors.As(err, &he) && he.Status == http.StatusTooManyRequests {
+			c.setLimit(challengeKey, he.RetryAfter)
+		}
 		return nil, err
 	}
 	if resp.Inner != nil {
