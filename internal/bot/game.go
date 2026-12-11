@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ type gameRunner struct {
 	state          lichess.GameState
 	eng            engine.Engine
 	board          *chess.Game // nil for unsupported variants
+	boardMoves     []string    // the moves board holds, as lichess sent them
 	scores         []int       // our-POV engine scores, most recent last
 	takebacks      int
 	outOfBook      int
@@ -350,8 +352,27 @@ func (g *gameRunner) whiteToMove() bool {
 // rebuildBoard replays the moves for features that need a real position
 // (books, online sources, piece counts, the live board). Returns nil when
 // the variant is unsupported by the move generator.
+//
+// When the new move list extends the one the board holds (every update but a
+// takeback or a new game), only the new moves are played. Replaying the whole
+// game costs time that grows with the square of its length (notnil/chess
+// checks every move against all earlier positions): 0.85 s at 243 plies on a
+// busy 2-core VPS, paid twice a move (our move's echo and the reply), before
+// the engine was told. That is clock no timer here saw, and it flagged a
+// 30+2 game at move 122 with the engine moving instantly.
 func (g *gameRunner) rebuildBoard() {
-	g.board = nil
+	moves := g.state.MoveList()
+	if g.board != nil && len(moves) >= len(g.boardMoves) && slices.Equal(moves[:len(g.boardMoves)], g.boardMoves) {
+		for _, m := range moves[len(g.boardMoves):] {
+			if !playUCI(g.board, m) {
+				g.board, g.boardMoves = nil, nil
+				return
+			}
+			g.boardMoves = append(g.boardMoves, m)
+		}
+		return
+	}
+	g.board, g.boardMoves = nil, nil
 	v := g.full.Variant.Key
 	if v != "standard" && v != "fromPosition" && v != "" {
 		return
@@ -365,14 +386,18 @@ func (g *gameRunner) rebuildBoard() {
 		opts = append(opts, f)
 	}
 	b := chess.NewGame(opts...)
-	for _, m := range g.state.MoveList() {
-		if err := b.MoveStr(m); err != nil {
-			if err2 := b.MoveStr(fixCastling(m)); err2 != nil {
-				return
-			}
+	for _, m := range moves {
+		if !playUCI(b, m) {
+			return
 		}
 	}
-	g.board = b
+	g.board, g.boardMoves = b, slices.Clone(moves)
+}
+
+// playUCI plays a move given in UCI as lichess sends it (castling may be
+// king-takes-rook).
+func playUCI(b *chess.Game, m string) bool {
+	return b.MoveStr(m) == nil || b.MoveStr(fixCastling(m)) == nil
 }
 
 // fixCastling converts king-takes-rook castling to e1g1 style.

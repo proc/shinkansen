@@ -72,10 +72,35 @@ type SearchRequest struct {
 	SearchMoves []string // restrict search (online EGTB "suggest")
 	// ClockStart is when our clock started running (zero: when Search is
 	// called). Lag is what a move costs our clock beyond the time between
-	// ClockStart and the move going out, in ms. Both set the clock given with
-	// a ponder search, which must be the one lichess will show after our move.
+	// ClockStart and the move going out, in ms. Together they turn the clock
+	// lichess last reported into the one the engine really has: see
+	// liveLimits and ponderLimits.
 	ClockStart time.Time
 	Lag        int64
+}
+
+// liveLimits is the clock to search with once spent ms of it have gone since
+// ClockStart. Our move will also cost Lag, so that comes off our time, and
+// it comes off every later move too, so it comes off our increment: an
+// engine shown the full increment plans to spend about that much a move,
+// and with lag near the increment it loses the lag every move until it
+// flags (a 30+2 game lost on time with ~1.7 s of lag a move).
+func liveLimits(req SearchRequest, spent int64) Limits {
+	l := req.Limits
+	if l.WTime <= 0 && l.BTime <= 0 {
+		return l // not a clock search (movetime, depth, nodes)
+	}
+	lag := max64(req.Lag, 0)
+	spent = max64(spent, 0) + lag
+	if req.WhiteToMove {
+		l.WTime = max64(l.WTime-spent, 1)
+		l.WInc = max64(l.WInc-lag, 0)
+	} else {
+		l.BTime = max64(l.BTime-spent, 1)
+		l.BInc = max64(l.BInc-lag, 0)
+	}
+	l.IncrementMs = max64(l.IncrementMs-lag, 0)
+	return l
 }
 
 type Result struct {

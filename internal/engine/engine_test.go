@@ -129,6 +129,10 @@ func TestPonderLimits(t *testing.T) {
 	if l.WTime != 14000-1200-300+1000 || l.BTime != 9000 {
 		t.Fatalf("white: wtime %d btime %d", l.WTime, l.BTime)
 	}
+	// Later moves cost the lag too: only our increment is shown net of it.
+	if l.WInc != 700 || l.BInc != 1000 {
+		t.Fatalf("white: winc %d binc %d", l.WInc, l.BInc)
+	}
 	req.WhiteToMove = false
 	req.Lag = 0
 	if l := ponderLimits(req, 500); l.BTime != 9500 || l.WTime != 14000 {
@@ -136,7 +140,27 @@ func TestPonderLimits(t *testing.T) {
 	}
 	// Never below 1 ms before the increment.
 	req.Lag = 20000
-	if l := ponderLimits(req, 0); l.BTime != 1+1000 {
-		t.Fatalf("floor: btime %d", l.BTime)
+	if l := ponderLimits(req, 0); l.BTime != 1+1000 || l.BInc != 0 {
+		t.Fatalf("floor: btime %d binc %d", l.BTime, l.BInc)
+	}
+}
+
+// The clock for a normal search: the 30+2 game EsperCat flagged in had
+// about 1.7 s of lag a move, which the engine never saw.
+func TestLiveLimits(t *testing.T) {
+	req := SearchRequest{Lag: 1700, Limits: Limits{WTime: 14000, BTime: 5000, WInc: 2000, BInc: 2000, IncrementMs: 2000}}
+	l := liveLimits(req, 100)
+	if l.BTime != 5000-100-1700 || l.BInc != 300 || l.WTime != 14000 || l.WInc != 2000 || l.IncrementMs != 300 {
+		t.Fatalf("got %+v", l)
+	}
+	// No lag measured yet: only the time already spent comes off.
+	req.Lag = 0
+	if l := liveLimits(req, 100); l.BTime != 4900 || l.BInc != 2000 {
+		t.Fatalf("no lag: %+v", l)
+	}
+	// Fixed move time is left alone.
+	req = SearchRequest{Lag: 500, Limits: Limits{MoveTime: 1000}}
+	if l := liveLimits(req, 300); l != req.Limits {
+		t.Fatalf("movetime: %+v", l)
 	}
 }

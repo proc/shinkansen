@@ -291,7 +291,11 @@ func (e *xboardEngine) Search(ctx context.Context, req SearchRequest) (*Result, 
 		send(mv)
 	}
 
-	l := req.Limits
+	start := req.ClockStart
+	if start.IsZero() || time.Since(start) < 0 {
+		start = time.Now()
+	}
+	l := liveLimits(req, time.Since(start).Milliseconds())
 	switch {
 	case l.MoveTime > 0:
 		send(fmt.Sprintf("st %d", max64(l.MoveTime/1000, 1)))

@@ -243,7 +243,7 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		}
 		e.resetInfo()
 		_ = e.p.send(key)
-		_ = e.p.send(goCommand(req.Limits, false, req.SearchMoves))
+		_ = e.p.send(goCommand(liveLimits(req, time.Since(start).Milliseconds()), false, req.SearchMoves))
 		line, err = e.waitBestmove(ctx)
 	}
 	if err != nil {
@@ -270,19 +270,21 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 
 // ponderLimits is the clock to ponder with after a search that took spent ms
 // of our clock: what lichess will show once our move is in. What the search
-// spent comes off and the increment goes on. After ponderhit the engine keeps
-// these clocks, so they must be the ones it will really have, or it plans
-// with time it does not have. The move also costs lag that no timer here
-// sees (req.Lag): leaving it out let a 60+1 game drain its clock while the
-// engine's own lag meter read nothing, since nearly every clock it was shown
-// was one made here.
+// spent and the move's lag (req.Lag) come off and the increment goes on.
+// After ponderhit the engine keeps these clocks, so they must be the ones it
+// will really have, or it plans with time it does not have: that includes
+// the increment it is shown, which every later move's lag eats into (see
+// liveLimits).
 func ponderLimits(req SearchRequest, spent int64) Limits {
-	l := req.Limits
-	spent += max64(req.Lag, 0)
+	inc := req.Limits.BInc
 	if req.WhiteToMove {
-		l.WTime = max64(l.WTime-spent, 1) + l.WInc
+		inc = req.Limits.WInc
+	}
+	l := liveLimits(req, spent)
+	if req.WhiteToMove {
+		l.WTime += inc
 	} else {
-		l.BTime = max64(l.BTime-spent, 1) + l.BInc
+		l.BTime += inc
 	}
 	return l
 }

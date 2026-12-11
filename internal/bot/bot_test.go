@@ -2,6 +2,7 @@ package bot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -289,5 +290,33 @@ func TestDeclineReasons(t *testing.T) {
 	cfg.Challenge.Modes = []string{"casual"}
 	if got := parse(func(m map[string]any) {}); got != "casual" {
 		t.Errorf("rated-only-casual: got %q", got)
+	}
+}
+
+// A pending matchmaking challenge holds the only slot, so a queued incoming
+// challenge must not be accepted alongside it.
+func TestPendingMatchmakingChallengeHoldsSlot(t *testing.T) {
+	cfg := config.Default()
+	cfg.Challenge.Concurrency = 1
+	b := New("t", cfg, NewHub())
+	b.games = map[string]*gameRunner{}
+	b.accepting = map[string]bool{}
+	b.outgoing = map[string]*outgoingChallenge{
+		"mm1": {c: &lichess.Challenge{ID: "mm1"}, sentAt: time.Now()},
+	}
+	b.queue = []*queuedChallenge{{c: &lichess.Challenge{ID: "in1"}, receivedAt: time.Now()}}
+
+	b.acceptFromQueue(context.Background(), cfg)
+
+	if len(b.accepting) != 0 || len(b.queue) != 1 {
+		t.Fatalf("accepted an incoming challenge while a matchmaking challenge was pending")
+	}
+	b.outgoing["man"] = &outgoingChallenge{c: &lichess.Challenge{ID: "man"}, manual: true}
+	if n := b.activeCount(); n != 1 {
+		t.Fatalf("activeCount = %d, want 1 (manual challenges don't hold a slot)", n)
+	}
+	b.mmReserving = 1
+	if n := b.activeCount(); n != 2 {
+		t.Fatalf("activeCount = %d, want 2 with a reservation", n)
 	}
 }

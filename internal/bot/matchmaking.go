@@ -280,15 +280,31 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 		Username: pick.u.Username, Rated: t.rated, Base: t.base, Inc: t.inc, Days: t.days,
 		Color: "random", Variant: t.variant,
 	}
+	// An incoming challenge may have been accepted while we looked for an
+	// opponent: check again and hold the slot while the request is in flight.
+	b.mu.Lock()
+	if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.quitting {
+		b.mu.Unlock()
+		m.setStatus("busy")
+		return nil
+	}
+	b.mmReserving++
+	b.mu.Unlock()
 	c, err := b.client.CreateChallenge(ctx, req)
 	if err != nil {
+		b.mu.Lock()
+		b.mmReserving--
+		b.mu.Unlock()
 		m.mu.Lock()
 		m.blocked[strings.ToLower(pick.u.ID)] = time.Now().Add(30 * time.Minute)
 		m.mu.Unlock()
 		return fmt.Errorf("challenging %s: %w", pick.u.Username, err)
 	}
 	b.mu.Lock()
-	b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), matchKey: t.key()}
+	b.mmReserving--
+	if _, started := b.games[c.ID]; !started {
+		b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), matchKey: t.key()}
+	}
 	b.mu.Unlock()
 	m.mu.Lock()
 	m.pending[c.ID] = strings.ToLower(pick.u.ID) + "|" + t.key()

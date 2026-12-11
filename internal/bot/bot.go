@@ -53,6 +53,9 @@ type Bot struct {
 	engineName  string
 	lastGameEnd time.Time
 	accepting   map[string]bool
+	// mmReserving counts matchmaking challenges being sent: they hold a
+	// game slot from before the request until they are tracked in outgoing.
+	mmReserving int
 }
 
 type queuedChallenge struct {
@@ -328,16 +331,7 @@ func (b *Bot) handleEvent(ctx context.Context, ev *lichess.Event) {
 		}
 	case "gameStart":
 		if ev.Game != nil {
-			id := ev.Game.GameIDOrID()
-			b.mu.Lock()
-			for cid := range b.outgoing {
-				if cid == id {
-					delete(b.outgoing, cid)
-				}
-			}
-			delete(b.accepting, id)
-			b.mu.Unlock()
-			b.startGame(ctx, id, ev.Game.Speed == "correspondence")
+			b.startGame(ctx, ev.Game.GameIDOrID(), ev.Game.Speed == "correspondence")
 		}
 	case "gameFinish":
 		// The game stream reports the result; nothing to do here.
@@ -686,8 +680,17 @@ func (b *Bot) controlLoop(ctx context.Context) {
 	}
 }
 
+// activeCount is the number of game slots in use: games being played,
+// challenges we accepted that have not started yet, and matchmaking
+// challenges we sent that may still be accepted. Must hold b.mu.
 func (b *Bot) activeCount() int {
-	return len(b.games) + len(b.accepting)
+	n := len(b.games) + len(b.accepting) + b.mmReserving
+	for id, o := range b.outgoing {
+		if _, started := b.games[id]; !o.manual && !started {
+			n++
+		}
+	}
+	return n
 }
 
 func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
@@ -787,6 +790,10 @@ func (b *Bot) checkinCorrespondence(ctx context.Context) {
 
 func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
 	b.mu.Lock()
+	// The challenge that led to this game no longer holds a slot of its own:
+	// release it in the same step the game takes one, so the count never dips.
+	delete(b.outgoing, id)
+	delete(b.accepting, id)
 	if _, ok := b.games[id]; ok {
 		b.mu.Unlock()
 		return
