@@ -122,3 +122,21 @@ func TestListOptionsKeepsEngineOrderAndCaches(t *testing.T) {
 		t.Error("second call was not served from cache")
 	}
 }
+
+func TestPonderLimits(t *testing.T) {
+	req := SearchRequest{WhiteToMove: true, Lag: 300, Limits: Limits{WTime: 14000, BTime: 9000, WInc: 1000, BInc: 1000}}
+	l := ponderLimits(req, 1200)
+	if l.WTime != 14000-1200-300+1000 || l.BTime != 9000 {
+		t.Fatalf("white: wtime %d btime %d", l.WTime, l.BTime)
+	}
+	req.WhiteToMove = false
+	req.Lag = 0
+	if l := ponderLimits(req, 500); l.BTime != 9500 || l.WTime != 14000 {
+		t.Fatalf("black: wtime %d btime %d", l.WTime, l.BTime)
+	}
+	// Never below 1 ms before the increment.
+	req.Lag = 20000
+	if l := ponderLimits(req, 0); l.BTime != 1+1000 {
+		t.Fatalf("floor: btime %d", l.BTime)
+	}
+}

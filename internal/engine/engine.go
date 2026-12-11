@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"shinkansen/internal/config"
 )
@@ -69,6 +70,12 @@ type SearchRequest struct {
 	Limits      Limits
 	Ponder      bool     // keep pondering after returning a move
 	SearchMoves []string // restrict search (online EGTB "suggest")
+	// ClockStart is when our clock started running (zero: when Search is
+	// called). Lag is what a move costs our clock beyond the time between
+	// ClockStart and the move going out, in ms. Both set the clock given with
+	// a ponder search, which must be the one lichess will show after our move.
+	ClockStart time.Time
+	Lag        int64
 }
 
 type Result struct {

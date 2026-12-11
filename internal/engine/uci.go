@@ -226,7 +226,10 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 	var line string
 	var err error
 	// Our clock runs from here: the ponder search below is given what is left of it.
-	start := time.Now()
+	start := req.ClockStart
+	if start.IsZero() || time.Since(start) < 0 {
+		start = time.Now()
+	}
 	if e.pondering && e.ponderKey == key && len(req.SearchMoves) == 0 {
 		// Opponent played the expected move: convert the ponder search.
 		e.pondering = false
@@ -258,21 +261,30 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		e.ponderNow.Store(true)
 		// Stats shown from here on belong to the ponder search.
 		e.resetInfo()
-		l := req.Limits
-		// Our clock after this move: what this search spent comes off and the
-		// increment goes on. After ponderhit the engine keeps these clocks, so
-		// they must be the ones it will really have, or it plans with time it
-		// does not have (and a lag meter reads the difference as lag).
-		spent := time.Since(start).Milliseconds()
-		if req.WhiteToMove {
-			l.WTime = max64(l.WTime-spent, 1) + l.WInc
-		} else {
-			l.BTime = max64(l.BTime-spent, 1) + l.BInc
-		}
+		l := ponderLimits(req, time.Since(start).Milliseconds())
 		_ = e.p.send(e.ponderKey)
 		_ = e.p.send(goCommand(l, true, nil))
 	}
 	return res, nil
+}
+
+// ponderLimits is the clock to ponder with after a search that took spent ms
+// of our clock: what lichess will show once our move is in. What the search
+// spent comes off and the increment goes on. After ponderhit the engine keeps
+// these clocks, so they must be the ones it will really have, or it plans
+// with time it does not have. The move also costs lag that no timer here
+// sees (req.Lag): leaving it out let a 60+1 game drain its clock while the
+// engine's own lag meter read nothing, since nearly every clock it was shown
+// was one made here.
+func ponderLimits(req SearchRequest, spent int64) Limits {
+	l := req.Limits
+	spent += max64(req.Lag, 0)
+	if req.WhiteToMove {
+		l.WTime = max64(l.WTime-spent, 1) + l.WInc
+	} else {
+		l.BTime = max64(l.BTime-spent, 1) + l.BInc
+	}
+	return l
 }
 
 // waitBestmove waits for bestmove; on ctx cancellation it stops the engine

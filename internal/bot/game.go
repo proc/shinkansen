@@ -49,6 +49,14 @@ type gameRunner struct {
 	claimWinAt     time.Time
 	greeted        bool
 	lastEGTBWDL    *int
+
+	// Move lag: what each of our moves costs our clock beyond the time from
+	// receiving the opponent's move to sending ours (network both ways,
+	// lichess, our own processing). Measured from the clock lichess shows
+	// once our move is echoed back.
+	stateAt    time.Time // when the current state arrived
+	lagPending *lagProbe
+	lag        lagMeter
 }
 
 func newGameRunner(b *Bot, id string) *gameRunner {
@@ -116,6 +124,7 @@ type streamMsg struct {
 	kind string
 	data any
 	err  error
+	at   time.Time // when the line arrived
 }
 
 func (g *gameRunner) run(ctx context.Context) {
@@ -175,7 +184,7 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 				return nil
 			}
 			select {
-			case msgs <- streamMsg{kind: kind, data: data}:
+			case msgs <- streamMsg{kind: kind, data: data, at: time.Now()}:
 			case <-sctx.Done():
 				return sctx.Err()
 			}
@@ -209,11 +218,13 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 					_ = g.b.client.Abort(ctx, g.id)
 					return true, err
 				}
+				g.stateAt = m.at
 				over = g.onState(ctx, &gf.State)
 			case "gameState":
 				if g.full == nil {
 					continue
 				}
+				g.stateAt = m.at
 				over = g.onState(ctx, m.data.(*lichess.GameState))
 			case "chatLine":
 				g.onChat(ctx, m.data.(*lichess.ChatLine))
@@ -383,6 +394,12 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	prevMoves := len(g.state.MoveList())
 	g.state = *s
 	moves := s.MoveList()
+	if p := g.lagPending; p != nil && len(moves) >= p.plies {
+		g.lagPending = nil
+		if len(moves) == p.plies {
+			g.lag.add(p.expected - g.myTime())
+		}
+	}
 	if len(moves) != prevMoves {
 		g.lastChange = time.Now()
 	}
@@ -484,6 +501,9 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 	}
 	opp := g.opponent()
 	g.logf("info", "--- Game over: %s (%s) %s", result, s.Status, g.gameURL())
+	if n := g.lag.count(); n > 0 {
+		g.logf("info", "Move lag over the last %d moves: %d ms a move", n, g.lag.estimate())
+	}
 	if result != "aborted" {
 		g.sendGreeting(ctx, cfg.Greeting.Goodbye, cfg.Greeting.GoodbyeSpectators)
 	}
@@ -505,6 +525,8 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	defer g.updateView(func(v *GameView) { v.Thinking = false })
 
 	start := time.Now()
+	clockAt, clock := g.clockStart(), g.myTime()
+	plies := len(g.state.MoveList())
 	res, err := g.chooseMove(ctx, cfg)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -521,6 +543,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	if src := res.Info.Source; src != "engine" && cfg.FakeThinkTime && len(g.state.MoveList()) > 1 {
 		g.fakeThink(ctx, cfg, time.Since(start))
 	}
+	sentAt := time.Now()
 	for attempt := 0; attempt < 3; attempt++ {
 		err = g.b.client.MakeMove(ctx, g.id, res.Move, offerDraw)
 		if err == nil {
@@ -540,6 +563,15 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	}
 	if err != nil {
 		return
+	}
+	// Clocks run only once both sides have moved, and the first moves of a
+	// game are slow on lichess's end too: they say nothing about later ones.
+	if plies >= lagSkipPlies && !g.isCorrespondence() {
+		inc := g.state.WInc
+		if g.me == "black" {
+			inc = g.state.BInc
+		}
+		g.lagPending = &lagProbe{plies: plies + 1, expected: clock - sentAt.Sub(clockAt).Milliseconds() + inc}
 	}
 	g.mu.Lock()
 	g.liveOurMove, g.livePonder = res.Move, res.PonderMove
@@ -777,6 +809,15 @@ func (g *gameRunner) sanFor(uci string) string {
 	return chess.AlgebraicNotation{}.Encode(pos, m)
 }
 
+// clockStart is when our clock began to run, as near as we know: when the
+// opponent's move reached us.
+func (g *gameRunner) clockStart() time.Time {
+	if g.stateAt.IsZero() {
+		return time.Now()
+	}
+	return g.stateAt
+}
+
 func (g *gameRunner) myTime() int64 {
 	if g.me == "white" {
 		return g.state.WTime
@@ -814,6 +855,8 @@ func (g *gameRunner) searchRequest(cfg *config.Config) engine.SearchRequest {
 		Moves:       g.state.MoveList(),
 		Variant:     g.full.Variant.Key,
 		WhiteToMove: g.whiteToMove(),
+		ClockStart:  g.clockStart(),
+		Lag:         g.lag.estimate(),
 	}
 	gc := cfg.Engine.UCIGoCommands
 	if cfg.Engine.Protocol == "xboard" {
