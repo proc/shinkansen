@@ -5,6 +5,59 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ---------- icons ----------
+// Inline SVG icons drawn on Lucide's 24px grid (lucide.dev, ISC licence):
+// 2px round strokes in currentColor, so they follow the text colour of the
+// control they sit in.
+const ICONS = {
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  send: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  save: '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  'rotate-ccw': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  'rotate-cw': '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+  loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  'folder-open': '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+  home: '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  'file-code': '<path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/>',
+  terminal: '<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>',
+  'parent-dir': '<polyline points="14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  server: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+  key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  'log-out': '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+  'log-in': '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  tv: '<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>',
+  dashboard: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  scale: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+  swords: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>',
+  shuffle: '<path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-7.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/>',
+  flask: '<path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/>',
+  'shield-check': '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  'user-check': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  minimize: '<path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/>',
+};
+const ic = (name, cls = '') => `<svg class="i${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name] || ''}</svg>`;
+const spinner = () => ic('loader', 'spin');
+
 const S = {
   me: null, meta: null, bots: [], fetchedAt: 0,
   sel: localStorage.getItem('sel') || null,
@@ -148,7 +201,7 @@ function loginHTML() {
     <p>Lichess bot control panel</p>
     <label>Username</label><input name="username" autocomplete="username" value="admin" required>
     <label>Password</label><input name="password" type="password" autocomplete="current-password" required autofocus>
-    <button class="primary" type="submit">Log in</button>
+    <button class="primary" type="submit">${ic('log-in')}Log in</button>
     <div class="error" id="loginErr"></div>
   </form>`;
 }
@@ -207,7 +260,7 @@ const sparkMax = (st) => niceMax(Math.max(Math.min(st.max, st.p90 * 1.5), 1));
 function latencyHeaderHTML() {
   const recent = (S.lag || []).slice(-LAG_RECENT);
   if (!recent.length) {
-    return `<button class="lat" id="latBtn" title="No moves measured yet. Lag is measured from the 4th move of each game.">Move lag <b>–</b></button>`;
+    return `<button class="lat" id="latBtn" title="No moves measured yet. Lag is measured from the 4th move of each game.">${ic('gauge')}<span class="lat-l">Move lag</span> <b>–</b></button>`;
   }
   const st = lagStats(recent);
   const w = 96, h = 22;
@@ -215,7 +268,7 @@ function latencyHeaderHTML() {
   const { d, xs, y } = lagPath(recent, w, h, { l: 2, r: 4, t: 3, b: 3 }, yMax);
   const last = recent[recent.length - 1];
   return `<button class="lat" id="latBtn" aria-label="Move lag: median ${fmtMs(st.median)}, 90th percentile ${fmtMs(st.p90)} over the last ${st.n} moves. Open details.">
-    <span class="lat-l">Move lag</span>
+    ${ic('gauge')}<span class="lat-l">Move lag</span>
     <b>${fmtMs(st.median)}</b><span class="lat-sub">p90 ${fmtMs(st.p90)}</span>
     <svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
       <path d="${d}" fill="none" class="spark-line"/>
@@ -317,7 +370,7 @@ function latencyModal() {
     </div>
     ${chart}
     ${rows ? `<table class="lat-table"><thead><tr><th>Bot</th><th>Moves</th><th>Median</th><th>p90</th><th>Worst</th><th>Send</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
-    <div class="buttons"><button data-close>Close</button></div>`, (m) => {
+    <div class="buttons"><button data-close>${ic('x')}Close</button></div>`, (m) => {
     $('.modal', m).classList.add('wide');
     const svg = $('svg.lag-chart', m);
     if (svg && S._lagChart) bindLagChartHover(svg, S._lagChart);
@@ -386,8 +439,8 @@ function renderTopbar() {
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">TV</a>
-    <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}">${esc(S.me?.username)} <span aria-hidden="true">▾</span></button>`;
+    <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}TV</a>
+    <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`;
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
   if (S.menuOpen) placeMenu();
@@ -402,7 +455,7 @@ function renderSidebar() {
       <span class="dot ${esc(b.status)}"></span>
       <div><div>${esc(b.name)}</div>
       <div class="meta">${esc(b.username || b.id)} · ${b.games.length ? `${b.games.length} playing` : esc(b.status)}</div></div>
-    </div>`).join('') + `<button class="new" id="newBot">+ New bot</button>`;
+    </div>`).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`;
   $$('.botitem', el).forEach((n) => n.onclick = () => selectBot(n.dataset.id));
   $('#newBot').onclick = newBotModal;
 }
@@ -416,8 +469,8 @@ function selectBot(id) {
 }
 
 const TABS = [
-  ['overview', 'Overview'], ['games', 'Game history'], ['activity', 'Activity'], ['engine', 'Engine'],
-  ['drawresign', 'Draw & resign'], ['challenges', 'Challenges'], ['matchmaking', 'Matchmaking'], ['settings', 'Settings'], ['yaml', 'YAML'],
+  ['overview', 'Overview', 'dashboard'], ['games', 'Game history', 'history'], ['activity', 'Activity', 'activity'], ['engine', 'Engine', 'cpu'],
+  ['drawresign', 'Draw & resign', 'scale'], ['challenges', 'Challenges', 'swords'], ['matchmaking', 'Matchmaking', 'shuffle'], ['settings', 'Settings', 'settings'], ['yaml', 'YAML', 'file-code'],
 ];
 
 function renderHead() {
@@ -427,7 +480,7 @@ function renderHead() {
     el.innerHTML = `<div class="card"><h2>No bots yet</h2><p class="subtle">Create a bot to get started. You will need a
       <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
       for a BOT account (you can upgrade a fresh account from the Settings tab).</p>
-      <button class="primary" id="nb2">+ New bot</button></div>`;
+      <button class="primary" id="nb2">${ic('plus')}New bot</button></div>`;
     $('#nb2').onclick = newBotModal;
     return;
   }
@@ -442,14 +495,14 @@ function renderHead() {
       <span class="subtle">engine: ${esc(b.engine)}</span>
       <div class="actions">
         ${running || stopping ? `
-          ${!stopping ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">Stop</button>` : ''}
-          <button class="danger" id="killBtn" title="Disconnect now; games continue on lichess and resume on next start">Force stop</button>`
-        : `<button class="primary" id="startBtn">▶ Start</button>`}
+          ${!stopping ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">${ic('stop')}Stop</button>` : ''}
+          <button class="danger" id="killBtn" title="Disconnect now; games continue on lichess and resume on next start">${ic('power')}Force stop</button>`
+        : `<button class="primary" id="startBtn">${ic('play')}Start</button>`}
       </div>
     </div>
     ${b.error ? `<div class="banner err">${esc(b.error)}</div>` : ''}
     ${b.rate_limited_until ? `<div class="banner warn">Rate limited by lichess until ${esc(new Date(b.rate_limited_until).toLocaleTimeString())}</div>` : ''}
-    <div class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+    <div class="tabs">${TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${ic(i)}${l}</button>`).join('')}</div>`;
   const sb = $('#startBtn'); if (sb) sb.onclick = () => act(() => api('POST', `/api/bots/${b.id}/start`, {}), 'Starting…');
   const st = $('#stopBtn'); if (st) st.onclick = () => act(() => api('POST', `/api/bots/${b.id}/stop`, { force: false }), 'Stopping after current games');
   const kb = $('#killBtn'); if (kb) kb.onclick = () => { if (confirm('Disconnect immediately? Running games keep going on lichess and the clock keeps ticking until you restart.')) act(() => api('POST', `/api/bots/${b.id}/stop`, { force: true })); };
@@ -502,7 +555,7 @@ function overviewHTML(b) {
     ${b.games.length ? `<div class="games">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
     <div class="grid cols2" style="margin-top:16px">
       <div class="card"><h3>Challenge queue</h3>${challengeTable(b.queue, 'in')}</div>
-      <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>+ Challenge someone</button></h3>${challengeTable(b.outgoing, 'out')}</div>
+      <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b.outgoing, 'out')}</div>
     </div>
     <div class="card"><h3>Recent games</h3>${historyTable(b.recent.slice(0, 10), b, b.games)}</div>`;
 }
@@ -513,8 +566,8 @@ function challengeTable(list, dir) {
     <tr><td>${dir === 'in' ? `${esc(c.title ? c.title + ' ' : '')}${esc(c.challenger)} <span class="subtle">${c.rating || ''}</span>` : esc(c.opponent)}</td>
     <td>${esc(c.rated ? 'rated' : 'casual')} ${esc(c.variant)} ${esc(c.time_control)}</td>
     <td style="text-align:right">${dir === 'in'
-      ? `<button class="small" data-ch="${esc(c.id)}" data-act="accept">Accept</button> <button class="small danger" data-ch="${esc(c.id)}" data-act="decline">Decline</button>`
-      : `<button class="small danger" data-ch="${esc(c.id)}" data-act="cancel">Cancel</button>`}</td></tr>`).join('')}</table>`;
+      ? `<button class="small" data-ch="${esc(c.id)}" data-act="accept">${ic('check')}Accept</button> <button class="small danger" data-ch="${esc(c.id)}" data-act="decline">${ic('x')}Decline</button>`
+      : `<button class="small danger" data-ch="${esc(c.id)}" data-act="cancel">${ic('x')}Cancel</button>`}</td></tr>`).join('')}</table>`;
 }
 
 // Finished games, with games still in progress (live = snapshot games) on top.
@@ -559,11 +612,11 @@ function gameHTML(b, g) {
     <div class="chat" data-chat="${esc(g.id)}">${chat.length ? chat.map((c) => `<div><span class="room">[${esc(c.room === 'spectator' ? 'spec' : 'game')}]</span> <b>${esc(c.username)}</b>: ${esc(c.text)}</div>`).join('') : '<span class="subtle">No chat</span>'}</div>
     <form class="chatform" data-game="${esc(g.id)}">
       <select name="room"><option value="player">game</option><option value="spectator">spectators</option></select>
-      <input name="text" placeholder="Say something…" data-keep="chat-${esc(g.id)}" autocomplete="off"><button>Send</button>
+      <input name="text" placeholder="Say something…" data-keep="chat-${esc(g.id)}" autocomplete="off"><button aria-label="Send message">${ic('send')}Send</button>
     </form>
     <div class="actions">
-      ${(g.moves || []).length < 2 ? `<button class="small" data-game-act="abort" data-g="${esc(g.id)}">Abort</button>` : ''}
-      <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">Resign</button>
+      ${(g.moves || []).length < 2 ? `<button class="small" data-game-act="abort" data-g="${esc(g.id)}">${ic('ban')}Abort</button>` : ''}
+      <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">${ic('flag')}Resign</button>
     </div>
   </div>`;
 }
@@ -1027,12 +1080,12 @@ async function renderConfigTab(el, b, tab) {
   const sections = SCHEMA[tab] || [];
   let extra = '';
   if (tab === 'engine') extra = probeHTML();
-  if (tab === 'challenges') extra = `<div class="card"><h3>Send a challenge</h3><p class="subtle">Challenge a specific player or bot right now.</p><button id="chBtn2" ${b.status !== 'running' ? 'disabled' : ''}>+ Challenge someone</button>${b.status !== 'running' ? ' <span class="subtle">(start the bot first)</span>' : ''}</div>`;
+  if (tab === 'challenges') extra = `<div class="card"><h3>Send a challenge</h3><p class="subtle">Challenge a specific player or bot right now.</p><button id="chBtn2" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button>${b.status !== 'running' ? ' <span class="subtle">(start the bot first)</span>' : ''}</div>`;
   if (tab === 'settings') extra = settingsExtraHTML(b);
   el.innerHTML = `${tab === 'settings' ? extra : ''}${tab === 'engine' ? engineBinaryHTML() + engineOptionsHTML() : ''}
     ${sections.map((s) => `<details class="section" ${s.open ? 'open' : ''}><summary>${esc(s.title)}</summary><div class="body"><div class="form">${s.fields.map(fieldHTML).join('')}</div></div></details>`).join('')}
     ${tab !== 'settings' ? extra : dangerHTML()}
-    <div class="savebar"><button class="primary" id="saveBtn">Save changes</button><button id="revertBtn">Revert</button><span id="dirty"></span>
+    <div class="savebar"><button class="primary" id="saveBtn">${ic('save')}Save changes</button><button id="revertBtn">${ic('undo')}Revert</button><span id="dirty"></span>
       <span class="subtle" style="margin-left:auto">${b.status === 'running' ? 'Changes apply immediately; engine changes take effect from the next game.' : ''}</span></div>`;
   $$('[data-path]', el).forEach((n) => { n.oninput = () => readField(n); n.onchange = () => readField(n); });
   $('#saveBtn').onclick = () => saveConfig(b);
@@ -1075,7 +1128,7 @@ function probeHTML() {
       ${p.test_error ? `<span style="color:var(--red)">Test search failed: ${esc(p.test_error)}</span>` : `Best move from the start position: <b>${esc(p.test_move)}</b>${p.test_info?.score ? `, eval ${esc(fmtScore(p.test_info.score))}` : ''}${p.test_info?.depth ? `, depth ${p.test_info.depth}` : ''}`}</p>
       ${(p.log || []).length ? `<details><summary class="subtle">Engine log (${p.log.length})</summary><pre>${esc(p.log.join('\n'))}</pre></details>` : ''}`;
   }
-  return `<div class="card"><h3>Test engine <button class="small" id="probeBtn" style="float:right">Run test search</button></h3>${body}</div>`;
+  return `<div class="card"><h3>Test engine <button class="small" id="probeBtn" style="float:right">${ic('flask')}Run test search</button></h3>${body}</div>`;
 }
 
 // Escape text and turn http(s) URLs into links that open in a new tab.
@@ -1087,7 +1140,7 @@ function fmtScore(s) { return s.is_mate ? `#${s.mate}` : (s.cp / 100).toFixed(2)
 
 function bindProbe(b) {
   $('#probeBtn').onclick = async () => {
-    $('#probeBtn').disabled = true; $('#probeBtn').textContent = 'Starting engine…';
+    $('#probeBtn').disabled = true; $('#probeBtn').innerHTML = `${spinner()}Starting engine…`;
     try { S.probe = await api('POST', `/api/bots/${b.id}/engine/probe`, { engine: S.draft.engine }); }
     catch (e) { S.probe = { error: e.message }; }
     renderBody();
@@ -1150,7 +1203,7 @@ function drawEngineOptions() {
   const head = (extra = '') => `<h3>Engine options ${extra}</h3>`;
   if (st.loading) { card.innerHTML = `${head()}<div class="empty">Reading options from the engine…</div>`; return; }
   if (st.error) {
-    card.innerHTML = `${head(`<button class="small" id="eoptsRetry" style="float:right">Retry</button>`)}<div class="banner err">${esc(st.error)}</div>
+    card.innerHTML = `${head(`<button class="small" id="eoptsRetry" style="float:right">${ic('rotate-cw')}Retry</button>`)}<div class="banner err">${esc(st.error)}</div>
       <p class="subtle">Choose a working engine binary above to see and edit its options.</p>`;
     $('#eoptsRetry').onclick = loadEngineOptions;
     return;
@@ -1182,7 +1235,7 @@ function drawEngineOptions() {
       <label class="nm" for="eo${i}">${esc(o.name)}${range ? `<div class="help">${esc(range)}</div>` : ''}</label>
       <div class="ctl">${optControl(o, cur, `eo${i}`)}</div>
       <div class="dflt subtle" title="Engine default">default: ${esc(o.type === 'check' ? (o.default === 'true' ? 'on' : 'off') : (o.default || '(empty)'))}</div>
-      <div>${changed ? `<button class="small link" data-eopt-reset="${esc(o.name)}" title="Reset to the engine default">↺ reset</button>` : ''}</div>
+      <div>${changed ? `<button class="small link" data-eopt-reset="${esc(o.name)}" title="Reset to the engine default">${ic('rotate-ccw')}reset</button>` : ''}</div>
     </div>`);
   });
   const known = new Set(d.options.map((o) => o.name.toLowerCase()));
@@ -1192,8 +1245,8 @@ function drawEngineOptions() {
   card.innerHTML = `${head(`<span class="subtle" style="text-transform:none;letter-spacing:0;font-weight:400">· ${esc(d.name)} · ${opts.length + 1} options · ${nChanged} changed</span>`)}
     <div class="toolbar"><input type="search" id="eoptsFilter" placeholder="Filter options…" value="${esc(S.eoptsFilter || '')}" data-keep="eopts-filter">
       <label><input type="checkbox" id="eoptsChanged" ${onlyChanged ? 'checked' : ''}> Only changed</label>
-      <button class="small" id="eoptsReload" style="margin-left:auto" title="Read the options from the engine again">Reload from engine</button></div>
-    ${unknown.length ? `<div class="banner warn">Not supported by ${esc(d.name)} and ignored: ${unknown.map((k) => `<b>${esc(k)}</b> <button class="small link" data-eopt-drop="${esc(k)}">remove</button>`).join(', ')}</div>` : ''}
+      <button class="small" id="eoptsReload" style="margin-left:auto" title="Read the options from the engine again">${ic('refresh')}Reload from engine</button></div>
+    ${unknown.length ? `<div class="banner warn">Not supported by ${esc(d.name)} and ignored: ${unknown.map((k) => `<b>${esc(k)}</b> <button class="small link" data-eopt-drop="${esc(k)}">${ic('x')}remove</button>`).join(', ')}</div>` : ''}
     <div class="eopts">${rows.join('') || '<div class="empty">No options match.</div>'}</div>
     ${managed.length ? `<p class="subtle" style="margin-top:10px">Set automatically for each game: ${managed.map(esc).join(', ')}.</p>` : ''}`;
   bindEngineOptions();
@@ -1268,7 +1321,7 @@ function engineBinaryHTML() {
         : `<div class="mono">${esc(enginePath()) || '<span class="subtle">none selected</span>'}</div>
            <div class="subtle" style="margin-top:4px">${esc(e.protocol)}${e.working_dir ? ` · runs in ${esc(e.working_dir)}` : ''}</div>`}
     </div>
-    <button class="primary" id="pickEngine">Choose engine binary…</button>
+    <button class="primary" id="pickEngine">${ic('folder-open')}Choose engine binary…</button>
   </div>`;
 }
 
@@ -1297,11 +1350,11 @@ function filePicker(start, onPick) {
   modal(`<h2>Choose engine binary</h2>
     <p class="subtle" style="margin-top:-8px">Browsing the machine running shinkansen. Executables are highlighted in green.</p>
     <div class="fp-places" id="fpPlaces"></div>
-    <div class="fp-bar"><button class="small" id="fpUp" title="Parent folder">↑</button><input id="fpPath" class="mono" spellcheck="false" placeholder="/path/to/folder — press Enter"></div>
+    <div class="fp-bar"><button class="small icon-only" id="fpUp" title="Parent folder" aria-label="Parent folder">${ic('parent-dir')}</button><input id="fpPath" class="mono" spellcheck="false" placeholder="/path/to/folder — press Enter"></div>
     <div class="fp-list" id="fpList"><div class="empty" style="padding:10px">Loading…</div></div>
     <label class="subtle" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="fpHidden"> Show hidden files</label>
     <div class="buttons"><span class="subtle mono" id="fpSel" style="margin-right:auto;align-self:center"></span>
-      <button data-close>Cancel</button><button class="primary" id="fpGo" disabled>Use this engine</button></div>`, (m, close) => {
+      <button data-close>${ic('x')}Cancel</button><button class="primary" id="fpGo" disabled>${ic('check')}Use this engine</button></div>`, (m, close) => {
     m.querySelector('.modal').classList.add('wide');
     const join = (dir, name) => `${dir === '/' ? '' : dir}/${name}`;
     const load = async (path) => {
@@ -1325,11 +1378,11 @@ function filePicker(start, onPick) {
       const d = state.data;
       $('#fpPath', m).value = d.path;
       $('#fpUp', m).disabled = !d.parent;
-      $('#fpPlaces', m).innerHTML = (d.places || []).map((p) => `<button class="small" data-place="${esc(p.path)}">${esc(p.label)}</button>`).join('');
+      $('#fpPlaces', m).innerHTML = (d.places || []).map((p) => `<button class="small" data-place="${esc(p.path)}">${ic(p.label === 'Home' ? 'home' : p.path === '/' ? 'server' : 'folder')}${esc(p.label)}</button>`).join('');
       $$('[data-place]', m).forEach((n) => n.onclick = () => load(n.dataset.place));
       $('#fpList', m).innerHTML = d.entries.length ? d.entries.map((e, i) => `
         <div class="fp-row ${e.dir ? 'dir' : e.exec ? 'exec' : 'file'} ${state.selected === join(d.path, e.name) ? 'sel' : ''}" data-i="${i}">
-          <span class="ic">${e.dir ? '📁' : e.exec ? '⚙️' : '📄'}</span><span class="nm">${esc(e.name)}</span><span class="subtle">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
+          <span class="ic">${ic(e.dir ? 'folder' : e.exec ? 'terminal' : 'file')}</span><span class="nm">${esc(e.name)}</span><span class="subtle">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
         : '<div class="empty" style="padding:10px">Empty folder</div>';
       $$('.fp-row', m).forEach((row) => {
         const e = d.entries[+row.dataset.i];
@@ -1343,9 +1396,9 @@ function filePicker(start, onPick) {
     };
     const go = async () => {
       if (!state.selected) return;
-      const btn = $('#fpGo', m); btn.disabled = true; btn.textContent = 'Checking engine…';
+      const btn = $('#fpGo', m); btn.disabled = true; btn.innerHTML = `${spinner()}Checking engine…`;
       await onPick(state.selected, close);
-      btn.disabled = false; btn.textContent = 'Use this engine';
+      btn.disabled = false; btn.innerHTML = `${ic('check')}Use this engine`;
     };
     $('#fpUp', m).onclick = () => state.data && state.data.parent && load(state.data.parent);
     $('#fpPath', m).onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); load($('#fpPath', m).value.trim()); } };
@@ -1361,22 +1414,22 @@ function settingsExtraHTML(b) {
   return `<div class="card"><h3>Lichess account</h3>
     <div class="form">
       <div class="field wide"><label class="lbl">API token ${S.tokenHint ? `<span class="subtle">(current: ${esc(S.tokenHint)})</span>` : '<span style="color:var(--yellow)">(none set)</span>'}</label>
-        <div style="display:flex;gap:8px"><input id="tokenIn" type="password" placeholder="lip_…" autocomplete="off"><button id="tokenBtn">Save & verify</button></div>
+        <div style="display:flex;gap:8px"><input id="tokenIn" type="password" placeholder="lip_…" autocomplete="off"><button id="tokenBtn">${ic('shield-check')}Save & verify</button></div>
         <div class="help">Create one at <a href="${esc((b.url || 'https://lichess.org/').replace(/\/$/, ''))}/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> with the <code>bot:play</code> scope, plus <code>tournament:write</code> if the bot should join team arenas. Stored in the data directory with owner-only permissions.</div></div>
     </div>
-    <div style="margin-top:12px"><button id="acctBtn" class="small">Check account</button> <span id="acctOut">${acct ? accountSummary(acct) : ''}</span></div>
+    <div style="margin-top:12px"><button id="acctBtn" class="small">${ic('user-check')}Check account</button> <span id="acctOut">${acct ? accountSummary(acct) : ''}</span></div>
   </div>`;
 }
 
 function accountSummary(a) {
   if (a.error) return `<span style="color:var(--red)">${esc(a.error)}</span>`;
-  return `<b>${esc(a.title ? a.title + ' ' : '')}${esc(a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">Upgrade to BOT…</button>`}`;
+  return `<b>${esc(a.title ? a.title + ' ' : '')}${esc(a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">${ic('bot')}Upgrade to BOT…</button>`}`;
 }
 
 function dangerHTML() {
   return `<details class="section"><summary style="color:var(--red)">Danger zone</summary><div class="body">
     <p class="subtle">Deleting removes this bot's configuration and game history from shinkansen. It does not affect the lichess account.</p>
-    <button class="danger solid" id="delBtn">Delete bot</button></div></details>`;
+    <button class="danger solid" id="delBtn">${ic('trash')}Delete bot</button></div></details>`;
 }
 
 function bindSettingsExtra(b) {
@@ -1407,7 +1460,7 @@ function bindUpgrade(b) {
   u.onclick = () => modal(`<h2>Upgrade to BOT account</h2>
     <p>This is <b>permanent</b>: <b>${esc(S.account.username)}</b> will become a BOT account and can no longer play as a human. Lichess only allows this for accounts that have not played any games.</p>
     <div class="row"><label>Type the account name to confirm</label><input id="upConfirm" autocomplete="off"></div>
-    <div class="buttons"><button data-close>Cancel</button><button class="danger solid" id="upGo">Upgrade permanently</button></div>`, (m, close) => {
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="danger solid" id="upGo">${ic('bot')}Upgrade permanently</button></div>`, (m, close) => {
     $('#upGo', m).onclick = async () => {
       await act(() => api('POST', `/api/bots/${b.id}/upgrade`, { confirm: $('#upConfirm', m).value }), 'Account upgraded to BOT');
       close(); S.account = await api('GET', `/api/bots/${b.id}/account`); renderBody();
@@ -1422,7 +1475,7 @@ async function renderYAML(el, b) {
   el.innerHTML = `<div class="card"><h3>Raw configuration</h3>
     <p class="subtle">Same layout as lichess-bot's <code>config.yml</code> — you can paste an existing lichess-bot config here. The token is masked; leave it as-is to keep the stored one.</p>
     <textarea class="mono" id="yamlTa" rows="32" spellcheck="false">${esc(r.yaml)}</textarea>
-    <div class="savebar"><button class="primary" id="yamlSave">Save YAML</button><button id="yamlReload">Reload</button></div></div>`;
+    <div class="savebar"><button class="primary" id="yamlSave">${ic('save')}Save YAML</button><button id="yamlReload">${ic('refresh')}Reload</button></div></div>`;
   $('#yamlSave').onclick = async () => { await act(() => api('PUT', `/api/bots/${b.id}/yaml`, { yaml: $('#yamlTa').value }), 'Saved'); S.draft = null; await refreshBots(); renderSidebar(); renderHead(); };
   $('#yamlReload').onclick = () => renderYAML(el, b);
 }
@@ -1445,7 +1498,7 @@ function newBotModal() {
     <div class="row"><label>Name</label><input id="nbName" placeholder="e.g. Stockfish 1 thread"></div>
     <div class="row"><label>Lichess API token (bot:play scope) — optional, can be added later</label><input id="nbToken" type="password" autocomplete="off" placeholder="lip_…"></div>
     <details><summary class="subtle">Import a lichess-bot config.yml instead</summary><div class="row" style="margin-top:8px"><textarea class="mono" id="nbYaml" rows="10" placeholder="token: ...&#10;engine:&#10;  dir: ./engines/&#10;  name: stockfish"></textarea></div></details>
-    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="nbGo">Create</button></div>`, (m, close) => {
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="nbGo">${ic('plus')}Create bot</button></div>`, (m, close) => {
     $('#nbGo', m).onclick = async () => {
       const r = await act(() => api('POST', '/api/bots', { name: $('#nbName', m).value.trim(), token: $('#nbToken', m).value.trim(), yaml: $('#nbYaml', m).value }), 'Bot created');
       close(); await refreshBots(); S.sel = r.id; S.tab = 'engine'; S.draft = null; localStorage.setItem('sel', r.id); render();
@@ -1467,7 +1520,7 @@ function challengeModal(b) {
       <div><label>Color</label><select id="cC"><option>random</option><option>white</option><option>black</option></select></div>
       <div><label>Mode</label><select id="cR"><option value="false">casual</option><option value="true">rated</option></select></div>
     </div>
-    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="cGo">Send challenge</button></div>`, (m, close) => {
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="cGo">${ic('send')}Send challenge</button></div>`, (m, close) => {
     $('#cGo', m).onclick = async () => {
       await act(() => api('POST', `/api/bots/${b.id}/challenges`, {
         username: $('#cU', m).value.trim(), variant: $('#cV', m).value, color: $('#cC', m).value,
@@ -1483,10 +1536,14 @@ function challengeModal(b) {
 // The menu lives outside the top bar, which is redrawn on every update, so
 // it stays open (and keeps focus) while the bar refreshes behind it.
 const MENU_ITEMS = [
-  ['Server settings', () => settingsModal()],
-  ['Change password', () => passwordModal()],
-  ['Log out', async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); }],
+  ['Server settings', 'server', () => settingsModal()],
+  ['Change password', 'key', () => passwordModal()],
+  null, // separator
+  ['Log out', 'log-out', async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); }],
 ];
+
+// Round badge with the account's first letter.
+const avatarHTML = () => `<span class="avatar" aria-hidden="true">${esc((S.me?.username || '?').slice(0, 1).toUpperCase())}</span>`;
 
 function openMenu() {
   closeMenu();
@@ -1494,11 +1551,16 @@ function openMenu() {
   const m = document.createElement('div');
   m.id = 'userMenu'; m.className = 'menu'; m.setAttribute('role', 'menu');
   m.setAttribute('aria-label', 'Account');
-  MENU_ITEMS.forEach(([label, fn], i) => {
+  const head = document.createElement('div');
+  head.className = 'menu-head'; head.setAttribute('role', 'none');
+  head.innerHTML = `${avatarHTML()}<div><div class="sub">Signed in as</div><div class="who">${esc(S.me?.username)}</div></div>`;
+  m.appendChild(head);
+  MENU_ITEMS.forEach((item) => {
+    if (!item) { const sep = document.createElement('div'); sep.className = 'menu-sep'; sep.setAttribute('role', 'separator'); m.appendChild(sep); return; }
+    const [label, icon, fn] = item;
     const it = document.createElement('button');
     it.type = 'button'; it.setAttribute('role', 'menuitem'); it.tabIndex = -1;
-    it.textContent = label;
-    if (i === MENU_ITEMS.length - 1) it.classList.add('sep');
+    it.innerHTML = `${ic(icon)}<span>${esc(label)}</span>`;
     it.onclick = () => { closeMenu(true); fn(); };
     m.appendChild(it);
   });
@@ -1549,7 +1611,7 @@ function settingsModal() {
     <div class="row"><label for="setMax">Max games at once, all bots together</label>
       <input id="setMax" type="number" min="0" step="1" value="${cur}">
       <div class="help">Keeps the machine from being overloaded: no bot accepts a challenge, sends a matchmaking challenge or picks up a correspondence game while this many are in use. 0 means no limit. Each bot's own concurrency setting still applies. Games already running are never stopped, and challenges you send or accept by hand are allowed through.</div></div>
-    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="setGo">Save</button></div>`, (m, close) => {
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="setGo">${ic('save')}Save</button></div>`, (m, close) => {
     $('#setGo', m).onclick = async () => {
       const n = Number($('#setMax', m).value);
       if (!Number.isInteger(n) || n < 0) { toast('Enter a whole number, 0 or more', 'err'); return; }
@@ -1564,7 +1626,7 @@ function passwordModal() {
     <div class="row"><label>Current password</label><input id="pwC" type="password" autocomplete="current-password"></div>
     <div class="row"><label>New password (min. 8 characters)</label><input id="pwN" type="password" autocomplete="new-password"></div>
     <div class="row"><label>Repeat new password</label><input id="pwR" type="password" autocomplete="new-password"></div>
-    <div class="buttons"><button data-close>Cancel</button><button class="primary" id="pwGo">Change</button></div>`, (m, close) => {
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="pwGo">${ic('key')}Change password</button></div>`, (m, close) => {
     $('#pwGo', m).onclick = async () => {
       if ($('#pwN', m).value !== $('#pwR', m).value) { toast('Passwords do not match', 'err'); return; }
       await act(() => api('POST', '/api/password', { current: $('#pwC', m).value, new: $('#pwN', m).value }), 'Password changed');
@@ -1624,8 +1686,8 @@ function renderTVBar() {
     <div class="subtle">${n} game${n === 1 ? '' : 's'} in progress${n ? ` · ${playing} bot${playing === 1 ? '' : 's'} playing` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</button>
-    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">Control panel</a>`;
+    <button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}Exit full screen` : `${ic('maximize')}Full screen`}</button>
+    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`;
   $('#fsBtn').onclick = toggleFullscreen;
   bindViewLink($('#panelBtn'), 'panel');
 }
