@@ -229,6 +229,9 @@ tr.liverow td { background: #ffffff06; }
 .estat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 6px 10px; }
 .estat-grid .l, .estat-pv .l { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .estat-grid .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.hashbar { height: 4px; margin-top: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.hashbar > div { height: 100%; background: var(--accent); }
+.hashbar.full > div { background: var(--yellow); }
 .estat-pv { margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .live-engines { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }

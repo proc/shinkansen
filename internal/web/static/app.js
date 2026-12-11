@@ -358,6 +358,13 @@ function fmtCount(n) {
   if (n >= 1e4) return `${(n / 1e3).toFixed(1)}k`;
   return String(n);
 }
+// Hash table use (UCI hashfull, per mille) as a percentage with a fill bar.
+function hashHTML(hashfull) {
+  if (!hashfull) return '–';
+  const pct = Math.min(Math.max(hashfull / 10, 0), 100);
+  return `${pct.toFixed(1)}%<div class="hashbar${pct >= 90 ? ' full' : ''}" role="meter" aria-label="hash table use" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct.toFixed(1)}"><div style="width:${pct}%"></div></div>`;
+}
+
 function engineStatsHTML(st) {
   if (!st) return '';
   const mode = st.mode === 'thinking' ? '<span class="estat-mode on">● thinking</span>'
@@ -372,7 +379,7 @@ function engineStatsHTML(st) {
       ${cell('nodes', fmtCount(st.nodes))}
       ${cell('speed', st.nps ? `${fmtCount(st.nps)}/s` : '–')}
       ${cell('time', st.time ? `${(st.time / 1000).toFixed(1)}s` : '–')}
-      ${cell('hash', st.hashfull ? `${(st.hashfull / 10).toFixed(1)}%` : '–')}
+      ${cell('hash', hashHTML(st.hashfull))}
       ${st.tbhits ? cell('tb hits', fmtCount(st.tbhits)) : ''}
     </div>
     ${st.pv && st.pv.length ? `<div class="estat-pv"><span class="l">pv</span> ${esc(st.pv.join(' '))}</div>` : ''}
