@@ -134,7 +134,7 @@ function preserveFocus(fn) {
 
 function loginHTML() {
   return `<form class="login" id="loginForm">
-    <h1>♞ Shinkansen</h1>
+    <h1><img class="logo" src="/static/favicon.svg" alt="">Shinkansen</h1>
     <p>Lichess bot control panel</p>
     <label>Username</label><input name="username" autocomplete="username" value="admin" required>
     <label>Password</label><input name="password" type="password" autocomplete="current-password" required autofocus>
@@ -169,7 +169,7 @@ function renderTopbar() {
   const running = S.bots.filter((b) => b.status === 'running').length;
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
   el.innerHTML = `
-    <div class="brand">♞ Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
     <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>

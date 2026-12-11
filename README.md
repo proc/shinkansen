@@ -1,3 +1,5 @@
+<p align="center"><img src="internal/web/static/favicon.svg" alt="Shinkansen" width="128"></p>
+
 # Shinkansen
 
 A Go port of [lichess-bot](https://github.com/lichess-bot-devs/lichess-bot) with a built-in web control panel.
