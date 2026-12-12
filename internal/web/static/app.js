@@ -595,7 +595,7 @@ function historyTable(list, b, live = []) {
 function gameHTML(b, g) {
   const flip = g.color === 'black';
   const last = g.moves && g.moves.length ? g.moves[g.moves.length - 1] : '';
-  const board = g.fen ? boardHTML(g.fen, flip, last, g.id) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
+  const board = g.fen ? boardHTML(g.fen, flip, last, g.id, g.moves) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
   const whiteToMove = sideToMove(g) === 'w';
@@ -800,9 +800,12 @@ function fenGrid(fen) {
 }
 
 // key identifies the board across renders (a game id), so a change of
-// position can be animated (see animateBoards).
-function boardHTML(fen, flip, lastMove, key) {
+// position can be animated (see animateBoards); moves are the game's moves
+// in UCI, which say how it changed.
+const boardGame = new Map(); // key -> moves of the board last rendered
+function boardHTML(fen, flip, lastMove, key, moves) {
   const grid = fenGrid(fen);
+  if (key) boardGame.set(key, moves || null);
   const hl = new Set();
   if (lastMove && lastMove.length >= 4) { hl.add(lastMove.slice(0, 2)); hl.add(lastMove.slice(2, 4)); }
   let html = `<div class="board"${key ? ` data-board="${esc(key)}" data-fen="${esc(fen)}" data-flip="${flip ? 1 : 0}"` : ''}>`;
@@ -821,14 +824,58 @@ function boardHTML(fen, flip, lastMove, key) {
 }
 
 // ---------- move animation ----------
-// Boards are re-rendered from scratch, so each render is compared with the
-// position the same board showed before: pieces that left a square slide
-// from there to where they arrived. A render while a slide is running picks
-// it up where it was.
-const MOVE_MS = 220;
-const boardSeen = new Map(); // key -> { fen, flip, slides: [{ to, dx, dy }], start }
+// Boards are re-rendered from scratch, so each render is compared with what
+// the same board showed before: every piece that ended up on another square
+// slides there from where it was. A render while a slide is running picks it
+// up where it was. Updates come a few times a second, so one can bring
+// several moves (an instant reply, two bots blitzing): the moves played
+// since are replayed to see where each piece went. Without them (a takeback,
+// a variant) the two positions are compared instead.
+const MOVE_MS = 240;
+const MAX_REPLAY = 8; // plies; more is a jump, shown as it is
+const boardSeen = new Map(); // key -> { fen, flip, moves, slides: [{ to, dx, dy }], start }
 
-function boardMoves(prevFen, fen) {
+const sqIdx = (s) => ({ f: s.charCodeAt(0) - 97, r: s.charCodeAt(1) - 49 });
+const sqName = (f, r) => 'abcdefgh'[f] + (r + 1);
+
+// slidesByMoves replays moves (UCI) on the position fen and returns where
+// each piece that moved went, or null when a move makes no sense there.
+function slidesByMoves(fen, moves) {
+  const g = fenGrid(fen);
+  const at = {}; // square -> { p, from }
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) { const p = g[7 - r]?.[f]; if (p) at[sqName(f, r)] = { p, from: sqName(f, r) }; }
+  for (const m of moves) {
+    if (!/^[a-h][1-8][a-h][1-8][qrbnk]?$/.test(m)) return null;
+    const from = m.slice(0, 2), to = m.slice(2, 4), pc = at[from];
+    if (!pc) return null;
+    const a = sqIdx(from), b = sqIdx(to), white = pc.p === pc.p.toUpperCase(), kind = pc.p.toLowerCase();
+    const own = at[to] && (at[to].p === at[to].p.toUpperCase()) === white;
+    delete at[from];
+    if (kind === 'k' && (own || Math.abs(b.f - a.f) === 2)) {
+      // Castling: e1g1, or the king onto its own rook (Chess960).
+      const short = b.f > a.f;
+      const rookFrom = own ? to : sqName(short ? 7 : 0, a.r);
+      const rook = at[rookFrom];
+      delete at[rookFrom];
+      at[sqName(short ? 6 : 2, a.r)] = pc;
+      if (rook) at[sqName(short ? 5 : 3, a.r)] = rook;
+      continue;
+    }
+    if (kind === 'p' && a.f !== b.f && !at[to]) delete at[sqName(b.f, a.r)]; // en passant
+    if (m.length === 5) pc.p = white ? m[4].toUpperCase() : m[4];
+    at[to] = pc;
+  }
+  const out = [];
+  for (const [sq, pc] of Object.entries(at)) {
+    if (sq === pc.from) continue;
+    const a = sqIdx(pc.from), b = sqIdx(sq);
+    out.push({ to: sq, df: a.f - b.f, dr: a.r - b.r });
+  }
+  return out;
+}
+
+// slidesByDiff guesses the moves from the two positions alone.
+function slidesByDiff(prevFen, fen) {
   const a = fenGrid(prevFen), b = fenGrid(fen);
   const gone = [], came = [];
   for (let r = 0; r < 8; r++) {
@@ -840,9 +887,7 @@ function boardMoves(prevFen, fen) {
       if (q) came.push({ ...sq, p: q });
     }
   }
-  // A move moves at most two pieces (castling); more is a new game or a
-  // jump through several moves: show it as it is.
-  if (!came.length || came.length > 2) return [];
+  if (!came.length || came.length > 4) return [];
   const out = [];
   for (const c of came) {
     const same = (g) => g.p === c.p;
@@ -852,21 +897,33 @@ function boardMoves(prevFen, fen) {
       .sort((x, y) => Math.hypot(x.f - c.f, x.r - c.r) - Math.hypot(y.f - c.f, y.r - c.r))[0];
     if (!from) continue;
     gone.splice(gone.indexOf(from), 1);
-    out.push({ to: 'abcdefgh'[c.f] + (c.r + 1), df: from.f - c.f, dr: from.r - c.r });
+    out.push({ to: sqName(c.f, c.r), df: from.f - c.f, dr: from.r - c.r });
   }
   return out;
+}
+
+function boardSlides(prev, fen, moves) {
+  const pm = prev.moves;
+  if (pm && moves && moves.length > pm.length && moves.length - pm.length <= MAX_REPLAY && pm.every((m, i) => moves[i] === m)) {
+    const s = slidesByMoves(prev.fen, moves.slice(pm.length));
+    if (s) return s;
+  }
+  return slidesByDiff(prev.fen, fen);
 }
 
 function animateBoards(root) {
   const now = performance.now();
   for (const el of root.querySelectorAll('.board[data-board]')) {
     const key = el.dataset.board, fen = el.dataset.fen, flip = el.dataset.flip === '1';
+    const moves = boardGame.get(key) || null;
     let s = boardSeen.get(key);
     if (s && (s.fen !== fen || s.flip !== flip)) {
-      const moves = s.flip === flip ? boardMoves(s.fen, fen) : [];
-      s = { fen, flip, start: now, slides: moves.map((m) => ({ to: m.to, dx: flip ? -m.df : m.df, dy: flip ? m.dr : -m.dr })) };
+      const sl = s.flip === flip ? boardSlides(s, fen, moves) : [];
+      s = { fen, flip, moves, start: now, slides: sl.map((m) => ({ to: m.to, dx: flip ? -m.df : m.df, dy: flip ? m.dr : -m.dr })) };
     } else if (!s) {
-      s = { fen, flip, start: now, slides: [] };
+      s = { fen, flip, moves, start: now, slides: [] };
+    } else {
+      s.moves = moves;
     }
     boardSeen.set(key, s);
     const elapsed = now - s.start;
@@ -1958,7 +2015,7 @@ function tvTileHTML(b, g) {
   const flip = g.color === 'black';
   const moves = g.moves || [];
   const last = moves.length ? moves[moves.length - 1] : '';
-  const board = g.fen ? boardHTML(g.fen, flip, last, `tv:${g.id}`)
+  const board = g.fen ? boardHTML(g.fen, flip, last, `tv:${g.id}`, moves)
     : `<div class="board tv-nofen"><div>${esc(g.variant)}<br><span>${esc(moves.slice(-8).join(' '))}</span></div></div>`;
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
