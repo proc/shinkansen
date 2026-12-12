@@ -3,6 +3,7 @@ package bot
 import (
 	"time"
 
+	"shinkansen/internal/engine"
 	"shinkansen/internal/lichess"
 )
 
@@ -179,4 +180,25 @@ type EngineStats struct {
 	TBHits     int64    `json:"tbhits,omitempty"`
 	Threads    int      `json:"threads,omitempty"` // threads the engine searches with now
 	PV         []string `json:"pv,omitempty"`
+	// Telemetry is what the engine reports beyond standard UCI info (nil:
+	// nothing to show).
+	Telemetry *TelemetryView `json:"telemetry,omitempty"`
+}
+
+// TelemetryView is engine telemetry for display: moves are in SAN where the
+// position is known.
+type TelemetryView struct {
+	Book         *engine.BookMove   `json:"book,omitempty"` // last move came from this book
+	BookMoves    int                `json:"book_moves,omitempty"`
+	SyzygyPieces int                `json:"syzygy_pieces,omitempty"`
+	ThreadDepths []int              `json:"thread_depths,omitempty"`
+	Root         []RootMoveView     `json:"root,omitempty"`
+	Time         *engine.TimeBudget `json:"time,omitempty"`
+}
+
+// RootMoveView is a root move with its share of the search.
+type RootMoveView struct {
+	Move   string `json:"move"`
+	Effort int    `json:"effort"` // percent of nodes
+	Eval   string `json:"eval,omitempty"`
 }

@@ -27,6 +27,7 @@ type uciEngine struct {
 
 	mu          sync.Mutex
 	info        Info
+	telem       Telemetry  // guarded by mu
 	smu         sync.Mutex // serialises searches
 	pondering   bool
 	ponderKey   string
@@ -155,6 +156,19 @@ func (e *uciEngine) handle(line string) {
 	switch {
 	case strings.HasPrefix(line, "info "):
 		if strings.HasPrefix(line, "info string") {
+			if js := telemetryJSON(line); js != "" {
+				e.mu.Lock()
+				if applyTelemetry(&e.telem, js) && !e.ponderNow.Load() {
+					e.telem.BookMoves++
+				}
+				e.mu.Unlock()
+				return
+			}
+			if n, ok := syzygyPieces(line); ok {
+				e.mu.Lock()
+				e.telem.SyzygyPieces = n
+				e.mu.Unlock()
+			}
 			// Engines repeat these (Stockfish prints its NNUE/thread setup on
 			// every search); log each distinct message once.
 			if _, seen := e.infoStrings.LoadOrStore(line, true); !seen {
@@ -210,6 +224,22 @@ func (e *uciEngine) handshake() error {
 	}
 	if e.cfg.Ponder {
 		e.setOption("Ponder", true)
+	}
+	// Engines with telemetry (Esper) report their book, time manager and
+	// threads in info strings: turn it on unless the config says otherwise.
+	if o, ok := e.opts["telemetry"]; ok && o.Type == "check" {
+		on := true
+		for k, v := range e.cfg.UCIOptions {
+			if strings.EqualFold(k, "telemetry") {
+				on = strings.EqualFold(optionValue(v), "true")
+			}
+		}
+		if on {
+			e.setOption("Telemetry", true)
+		}
+		e.mu.Lock()
+		e.telem.Enabled = on
+		e.mu.Unlock()
 	}
 	return e.isReady(30 * time.Second)
 }
@@ -283,6 +313,9 @@ func (e *uciEngine) NewGame(variant string) error {
 	if _, ok := e.opts["uci_chess960"]; ok {
 		e.setOption("UCI_Chess960", variant == "chess960")
 	}
+	e.mu.Lock()
+	e.telem.Book, e.telem.BookMoves = nil, 0
+	e.mu.Unlock()
 	_ = e.p.send("ucinewgame")
 	return e.isReady(30 * time.Second)
 }
@@ -352,6 +385,10 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 	if !e.p.alive() {
 		return nil, ErrEngineDied
 	}
+	// A book move reported from here on belongs to this search.
+	e.mu.Lock()
+	e.telem.Book = nil
+	e.mu.Unlock()
 	key := positionCommand(req.InitialFEN, req.Moves)
 
 	var line string
@@ -483,7 +520,15 @@ func (e *uciEngine) StopPondering() {
 func (e *uciEngine) resetInfo() {
 	e.mu.Lock()
 	e.info = Info{}
+	e.telem.ThreadDepths, e.telem.Root, e.telem.Time = nil, nil, nil
 	e.mu.Unlock()
+}
+
+// Telemetry is what the engine has reported beyond standard UCI info.
+func (e *uciEngine) Telemetry() Telemetry {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.telem.copy()
 }
 
 func (e *uciEngine) LastInfo() Info {

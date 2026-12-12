@@ -796,6 +796,11 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 		}
 		var st *EngineStats
 		in := eng.LastInfo()
+		var tel *engine.Telemetry
+		if tr, ok := eng.(engine.TelemetryReporter); ok {
+			t := tr.Telemetry()
+			tel = &t
+		}
 		// The search info and the board are read at different moments, so
 		// they can belong to different positions: statsFrom copes, and a
 		// display bug must never take running games down with it.
@@ -806,18 +811,24 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 					st = nil
 				}
 			}()
-			return statsFrom(in, mode, pos, prefix)
+			st = statsFrom(in, mode, pos, prefix)
+			st.Telemetry = telemetryView(tel, pos, prefix, nil)
+			return st
 		}
 		if mode == "idle" || (in.Depth == 0 && in.Nodes == 0) {
 			// Nothing new: keep the last numbers, just update the mode and
 			// the thread count.
 			g.mu.Lock()
-			if g.view_.Live == nil || (g.view_.Live.Mode == mode && g.view_.Live.Threads == threads) {
+			if g.view_.Live == nil {
 				g.mu.Unlock()
 				continue
 			}
 			cp := *g.view_.Live
 			g.mu.Unlock()
+			cp.Telemetry = telemetryView(tel, pos, prefix, cp.Telemetry)
+			if cp.Mode == mode && cp.Threads == threads && reflect.DeepEqual(cp.Telemetry, g.liveTelemetry()) {
+				continue
+			}
 			cp.Mode = mode
 			if mode != "pondering" {
 				cp.PonderMove = ""
@@ -862,6 +873,49 @@ func statsFrom(in engine.Info, mode string, pos *chess.Position, prefix []string
 	}
 	st.PV = san
 	return st
+}
+
+// liveTelemetry is the telemetry the game view shows now.
+func (g *gameRunner) liveTelemetry() *TelemetryView {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.view_.Live == nil {
+		return nil
+	}
+	return g.view_.Live.Telemetry
+}
+
+// telemetryView turns engine telemetry into what the game card shows, with
+// root moves in SAN from pos after prefix. Search figures missing from t
+// (between searches) are kept from prev, as the rest of the card keeps the
+// last search's numbers. nil when there is nothing to show.
+func telemetryView(t *engine.Telemetry, pos *chess.Position, prefix []string, prev *TelemetryView) *TelemetryView {
+	if t == nil {
+		return nil
+	}
+	v := &TelemetryView{
+		Book: t.Book, BookMoves: t.BookMoves, SyzygyPieces: t.SyzygyPieces,
+		ThreadDepths: t.ThreadDepths, Time: t.Time,
+	}
+	for i, r := range t.Root {
+		// The few moves the search is really weighing; the rest get crumbs.
+		if i == 5 || (i > 0 && r.Effort < 0.01) {
+			break
+		}
+		san := sanLine(pos, append(append([]string{}, prefix...), r.Move))
+		rv := RootMoveView{Move: san[len(san)-1], Effort: int(r.Effort*100 + 0.5)}
+		if r.Score != nil {
+			rv.Eval = r.Score.String()
+		}
+		v.Root = append(v.Root, rv)
+	}
+	if len(v.ThreadDepths) == 0 && len(v.Root) == 0 && v.Time == nil && prev != nil {
+		v.ThreadDepths, v.Root, v.Time = prev.ThreadDepths, prev.Root, prev.Time
+	}
+	if v.Book == nil && v.BookMoves == 0 && v.SyzygyPieces == 0 && len(v.ThreadDepths) == 0 && len(v.Root) == 0 && v.Time == nil {
+		return nil
+	}
+	return v
 }
 
 // sanLine converts a sequence of UCI moves from pos to SAN, falling back to

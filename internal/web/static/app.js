@@ -595,7 +595,7 @@ function historyTable(list, b, live = []) {
 function gameHTML(b, g) {
   const flip = g.color === 'black';
   const last = g.moves && g.moves.length ? g.moves[g.moves.length - 1] : '';
-  const board = g.fen ? boardHTML(g.fen, flip, last) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
+  const board = g.fen ? boardHTML(g.fen, flip, last, g.id) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
   const whiteToMove = sideToMove(g) === 'w';
@@ -657,9 +657,45 @@ function engineStatsHTML(st) {
       ${cell('hash', hashHTML(st.hashfull))}
       ${st.threads ? cell('threads', st.threads) : ''}
       ${st.tbhits ? cell('tb hits', fmtCount(st.tbhits)) : ''}
+      ${st.telemetry?.syzygy_pieces ? cell('syzygy', `${st.telemetry.syzygy_pieces}-man${st.tbhits ? ' <span class="tb-on">●</span>' : ''}`) : ''}
     </div>
     ${st.pv && st.pv.length ? `<div class="estat-pv"><span class="l">pv</span> ${esc(st.pv.join(' '))}</div>` : ''}
+    ${telemetryHTML(st)}
   </div>`;
+}
+
+// Extra rows from engine telemetry (Esper's Telemetry option): the book the
+// last move came from, the time manager's budget, where the search is
+// spending its nodes and how deep each thread is.
+const BOOK_SOURCES = { prep: 'own preparation', hand: 'hand-picked', book: 'book' };
+function fmtMs(ms) { return ms >= 10000 ? `${(ms / 1000).toFixed(0)}s` : `${(ms / 1000).toFixed(1)}s`; }
+function telemetryHTML(st) {
+  const t = st.telemetry;
+  if (!t) return '';
+  const row = (label, body, title) => `<div class="estat-tel"${title ? ` title="${esc(title)}"` : ''}><span class="l">${label}</span> ${body}</div>`;
+  const rows = [];
+  if (t.book) {
+    rows.push(row('book', `<span class="tel-book">${esc(t.book.book || 'book')}</span> <span class="subtle">· ${esc(BOOK_SOURCES[t.book.source] || t.book.source || '')}${t.book_moves ? ` · ${t.book_moves} book move${t.book_moves === 1 ? '' : 's'} this game` : ''}</span>`,
+      'The last move was played from the engine\'s own book'));
+  } else if (t.book_moves) {
+    rows.push(row('book', `<span class="subtle">out of book · ${t.book_moves} book move${t.book_moves === 1 ? '' : 's'} this game</span>`));
+  }
+  if (t.time && t.time.hard) {
+    const tm = t.time, hard = tm.hard, used = Math.min(st.time || 0, hard);
+    const at = (ms) => `${Math.min(ms / hard * 100, 100).toFixed(1)}%`;
+    const text = tm.fixed ? `fixed ${fmtMs(hard)}`
+      : `${tm.target ? `target ${fmtMs(tm.target)} · ` : ''}soft ${fmtMs(tm.soft)} · hard ${fmtMs(hard)}`;
+    rows.push(row('budget', `${text}<div class="tmbar"><div class="used" style="width:${at(used)}"></div>${tm.fixed ? '' : `<i class="soft" style="left:${at(tm.soft)}"></i>`}${tm.target && !tm.fixed ? `<i class="target" style="left:${at(tm.target)}"></i>` : ''}</div>`,
+      'Time manager: the search aims for the target, stops after soft once an iteration completes, and never passes hard. The bar fills with time spent.'));
+  }
+  if (t.root && t.root.length) {
+    rows.push(row('effort', t.root.map((r) => `<span class="tel-move">${esc(r.move)} <b>${r.effort}%</b>${r.eval ? ` <span class="subtle">${esc(r.eval)}</span>` : ''}</span>`).join(''),
+      'Share of the search spent on each root move'));
+  }
+  if (t.thread_depths && t.thread_depths.length > 1) {
+    rows.push(row('depths', `<span class="tel-depths">${t.thread_depths.map((d) => esc(d)).join(' ')}</span>`, 'Completed depth of each search thread'));
+  }
+  return rows.join('');
 }
 
 // Engine stats for every game in progress, for the history and activity tabs.
@@ -702,32 +738,156 @@ function bindOverview(b) {
 }
 
 // ---------- board ----------
-const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
-function boardHTML(fen, flip, lastMove) {
-  const rows = fen.split(' ')[0].split('/');
-  const grid = [];
-  for (const row of rows) {
+// Pieces are SVG in the classic outlined Staunton style, after Colin M. L.
+// Burnett's set (BSD licence), on a 45×45 grid: `body` is filled with the piece's colour and outlined,
+// `lines` are detail strokes drawn dark on white pieces and light on black.
+const PIECE_SVG = {
+  p: {
+    body: 'M11.5 39.5h22c0-2.2-1.3-3.6-3.3-3.6H14.8c-2 0-3.3 1.4-3.3 3.6zM14.6 35.9c.4-5.6 3.4-9.4 5.4-11.4h5c2 2 5 5.8 5.4 11.4zM17.4 24.5c0-1.3 1-2.2 2.3-2.2h5.6c1.3 0 2.3.9 2.3 2.2zM22.5 22.3a5.6 5.6 0 1 0 0-11.2a5.6 5.6 0 1 0 0 11.2z',
+    lines: '',
+  },
+  r: {
+    body: 'M9.5 39.5h26v-3.3h-26zM12 36.2l.6-4h19.8l.6 4zM14.2 32.2l1-14h14.6l1 14zM12.4 18.2l-.4-3.2h21l-.4 3.2zM11.5 15V8.5h4.2v2.6h4.6V8.5h4.4v2.6h4.6V8.5h4.2V15z',
+    lines: 'M12.6 32.2h19.8M15.2 18.2h14.6',
+  },
+  n: {
+    body: 'M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21M24 18c.4 2.9-5.6 7.4-8 9-3 2-2.8 4.3-5 4-1-.9 1.4-3 0-3-1 0 .2 1.2-1 2-1 0-4 1-4-4 0-2 6-12 6-12s1.9-1.9 2-3.5c-.7-1-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.8-2 2.5-3c1 0 1 3 1 3',
+    lines: 'M9.5 25.5a.5.5 0 1 1-1 0a.5.5 0 1 1 1 0zM15 15.5a.5 1.5 30 1 1-1-.9a.5 1.5 30 1 1 1 .9zM24.6 10.4l-.5 1.5.5.2c3.1 1 5.6 2.5 7.8 6.8s3.3 10.8 2.8 20.6l-.1.5h2.3v-.5c.5-10.1-.9-16.9-3.3-21.6-2.5-4.7-6-6.7-9.2-7.3-.5-.1-.3-.2-.3-.2z',
+  },
+  b: {
+    body: 'M10 39.5c3.4-1 9-.2 12.5-2.2 3.5 2 9.1 1.2 12.5 2.2l-.9 1.6c-3-.9-8.2 0-11.6-1.8-3.4 1.8-8.6.9-11.6 1.8zM15.2 36.5c2.3 1.6 12.3 1.6 14.6 0 .5-1.6 0-2.3 0-2.3 0-2.6-2.5-4-2.5-4 5.5-1.6 6-11.5-4.8-15.4-10.8 3.9-10.3 13.8-4.8 15.4 0 0-2.5 1.4-2.5 4 0 0-.5.7 0 2.3zM25 10.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0z',
+    lines: 'M17.7 30.2h9.6M15.2 34.2h14.6M22.5 18v5M20 20.5h5',
+  },
+  q: {
+    body: 'M9 13.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM16.5 10.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM24.5 9a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM32.5 10.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM40 13.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM9 26c8.5-1.5 21-1.5 27 0l2.5-12.5L31 25l-.3-14.1-5.2 13.6-3-14.5-3 14.5-5.2-13.6L14 25 6.5 13.5zM9 26c0 2 1.5 2 2.5 4 1 1.5 1 1 .5 3.5-1.5 1-1.5 2.5-1.5 2.5-1.5 1.5.5 2.5.5 2.5 6.5 1 16.5 1 23 0 0 0 1.5-1 0-2.5 0 0 .5-1.5-1-2.5-.5-2.5-.5-2 .5-3.5 1-2 2.5-2 2.5-4-8.5-1.5-18.5-1.5-27 0z',
+    lines: 'M11.5 30c3.5-1 18.5-1 22 0M12 33.5c6-1 15-1 21 0M11 38.5c6 1 17 1 23 0',
+  },
+  k: {
+    body: 'M22.5 11.6V6M20 8h5M22.5 25s4.5-7.5 3-10.5c0 0-1-2.5-3-2.5s-3 2.5-3 2.5c-1.5 3 3 10.5 3 10.5M12.5 37c5.5 3.5 14.5 3.5 20 0v-7s9-4.5 6-10.5c-4-6.5-13.5-3.5-16 4V27v-3.5c-2.5-7.5-12-10.5-16-4-3 6 6 10.5 6 10.5z',
+    lines: 'M12.5 30c5.5-3 14.5-3 20 0M12.5 33.5c5.5-3 14.5-3 20 0M12.5 37c5.5-3 14.5-3 20 0',
+  },
+};
+
+// One data: URL per piece, e.g. PIECE_URL.wk; also set as CSS classes.
+const PIECE_URL = {};
+(() => {
+  let css = '';
+  for (const [t, d] of Object.entries(PIECE_SVG)) {
+    for (const c of ['w', 'b']) {
+      const fill = c === 'w' ? '#fff' : '#111', line = c === 'w' ? '#111' : '#ececec';
+      // The king's cross is open strokes: fill none there.
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="4.5 4 36 37"><g stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">`
+        + `<path d="${d.body}" fill="${fill}" stroke="#111"/>`
+        + (d.lines ? `<path d="${d.lines}" fill="${t === 'n' ? line : 'none'}" stroke="${line}"${t === 'n' ? ' stroke-width="1"' : ''}/>` : '')
+        + '</g></svg>';
+      PIECE_URL[c + t] = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+      css += `.board .pc.${c}${t}{background-image:${PIECE_URL[c + t]}}`;
+    }
+  }
+  const st = document.createElement('style');
+  st.textContent = css;
+  document.head.appendChild(st);
+})();
+
+function fenGrid(fen) {
+  return fen.split(' ')[0].split('/').map((row) => {
     const r = [];
     for (const ch of row) {
       if (/\d/.test(ch)) for (let i = 0; i < +ch; i++) r.push(null); else r.push(ch);
     }
-    grid.push(r);
-  }
+    return r;
+  });
+}
+
+// key identifies the board across renders (a game id), so a change of
+// position can be animated (see animateBoards).
+function boardHTML(fen, flip, lastMove, key) {
+  const grid = fenGrid(fen);
   const hl = new Set();
   if (lastMove && lastMove.length >= 4) { hl.add(lastMove.slice(0, 2)); hl.add(lastMove.slice(2, 4)); }
-  let html = '<div class="board">';
+  let html = `<div class="board"${key ? ` data-board="${esc(key)}" data-fen="${esc(fen)}" data-flip="${flip ? 1 : 0}"` : ''}>`;
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < 8; j++) {
       const rank = flip ? i : 7 - i; const file = flip ? 7 - j : j;
       const p = grid[7 - rank] ? grid[7 - rank][file] : null;
       const sq = 'abcdefgh'[file] + (rank + 1);
       const light = (rank + file) % 2 === 1;
-      const coord = j === 0 ? `<span class="coord">${rank + 1}</span>` : '';
-      html += `<div class="sq ${light ? 'l' : 'd'} ${hl.has(sq) ? 'hl' : ''}">${coord}${p ? `<span class="${p === p.toUpperCase() ? 'pw' : 'pb'}">${GLYPH[p.toLowerCase()]}</span>` : ''}</div>`;
+      const coords = (j === 7 ? `<span class="coord rank">${rank + 1}</span>` : '') + (i === 7 ? `<span class="coord file">${'abcdefgh'[file]}</span>` : '');
+      const pc = p ? `<i class="pc ${p === p.toUpperCase() ? 'w' : 'b'}${p.toLowerCase()}" data-sq="${sq}"></i>` : '';
+      html += `<div class="sq ${light ? 'l' : 'd'}${hl.has(sq) ? ' hl' : ''}">${coords}${pc}</div>`;
     }
   }
   return html + '</div>';
 }
+
+// ---------- move animation ----------
+// Boards are re-rendered from scratch, so each render is compared with the
+// position the same board showed before: pieces that left a square slide
+// from there to where they arrived. A render while a slide is running picks
+// it up where it was.
+const MOVE_MS = 220;
+const boardSeen = new Map(); // key -> { fen, flip, slides: [{ to, dx, dy }], start }
+
+function boardMoves(prevFen, fen) {
+  const a = fenGrid(prevFen), b = fenGrid(fen);
+  const gone = [], came = [];
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const p = a[r]?.[f] || null, q = b[r]?.[f] || null;
+      if (p === q) continue;
+      const sq = { f, r: 7 - r };
+      if (p) gone.push({ ...sq, p });
+      if (q) came.push({ ...sq, p: q });
+    }
+  }
+  // A move moves at most two pieces (castling); more is a new game or a
+  // jump through several moves: show it as it is.
+  if (!came.length || came.length > 2) return [];
+  const out = [];
+  for (const c of came) {
+    const same = (g) => g.p === c.p;
+    // A promoted piece comes from a pawn of its colour.
+    const pawn = (g) => g.p === (c.p === c.p.toUpperCase() ? 'P' : 'p');
+    const from = gone.filter(same).concat(gone.filter(pawn))
+      .sort((x, y) => Math.hypot(x.f - c.f, x.r - c.r) - Math.hypot(y.f - c.f, y.r - c.r))[0];
+    if (!from) continue;
+    gone.splice(gone.indexOf(from), 1);
+    out.push({ to: 'abcdefgh'[c.f] + (c.r + 1), df: from.f - c.f, dr: from.r - c.r });
+  }
+  return out;
+}
+
+function animateBoards(root) {
+  const now = performance.now();
+  for (const el of root.querySelectorAll('.board[data-board]')) {
+    const key = el.dataset.board, fen = el.dataset.fen, flip = el.dataset.flip === '1';
+    let s = boardSeen.get(key);
+    if (s && (s.fen !== fen || s.flip !== flip)) {
+      const moves = s.flip === flip ? boardMoves(s.fen, fen) : [];
+      s = { fen, flip, start: now, slides: moves.map((m) => ({ to: m.to, dx: flip ? -m.df : m.df, dy: flip ? m.dr : -m.dr })) };
+    } else if (!s) {
+      s = { fen, flip, start: now, slides: [] };
+    }
+    boardSeen.set(key, s);
+    const elapsed = now - s.start;
+    if (elapsed >= MOVE_MS || el.dataset.animated) continue;
+    el.dataset.animated = '1';
+    for (const sl of s.slides) {
+      const pc = el.querySelector(`.pc[data-sq="${sl.to}"]`);
+      if (!pc || !pc.animate) continue;
+      const a = pc.animate([{ transform: `translate(${sl.dx * 100}%, ${sl.dy * 100}%)` }, { transform: 'none' }],
+        { duration: MOVE_MS, easing: 'cubic-bezier(.25,.6,.3,1)' });
+      a.currentTime = elapsed;
+      pc.classList.add('moving');
+      a.onfinish = () => pc.classList.remove('moving');
+    }
+  }
+}
+let boardFrame = 0;
+new MutationObserver(() => {
+  if (boardFrame) return;
+  boardFrame = requestAnimationFrame(() => { boardFrame = 0; animateBoards(document); });
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 function fmtClock(ms) {
   if (ms == null) return '';
@@ -1798,7 +1958,7 @@ function tvTileHTML(b, g) {
   const flip = g.color === 'black';
   const moves = g.moves || [];
   const last = moves.length ? moves[moves.length - 1] : '';
-  const board = g.fen ? boardHTML(g.fen, flip, last)
+  const board = g.fen ? boardHTML(g.fen, flip, last, `tv:${g.id}`)
     : `<div class="board tv-nofen"><div>${esc(g.variant)}<br><span>${esc(moves.slice(-8).join(' '))}</span></div></div>`;
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
