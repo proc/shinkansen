@@ -83,11 +83,20 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(staticFS, "static")
 	files := http.FileServer(http.FS(sub))
-	mux.Handle("GET /static/", http.StripPrefix("/static/", files))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The page links each file with a hash of its content (indexPage),
+		// so a linked version never changes; anything else is checked.
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
+	})))
 	index := func(w http.ResponseWriter, r *http.Request) {
-		b, _ := staticFS.ReadFile("static/index.html")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(b)
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(indexPage())
 	}
 	mux.HandleFunc("GET /{$}", index)
 	mux.HandleFunc("GET /tv", index) // all live games at once; the page picks the view from the path
@@ -811,3 +820,22 @@ func (s *Server) handleGameAction(w http.ResponseWriter, r *http.Request, b *bot
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+// indexPage is index.html with each static file it links stamped with a
+// hash of the file's content (/static/app.css?v=…). Without it a browser
+// can keep a file from an older build next to newer ones after an upgrade
+// (new app.js, old app.css).
+var indexPage = sync.OnceValue(func() []byte {
+	page, _ := staticFS.ReadFile("static/index.html")
+	out := string(page)
+	for _, name := range []string{"app.css", "app.js", "favicon.svg"} {
+		b, err := staticFS.ReadFile("static/" + name)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(b)
+		ref := "/static/" + name
+		out = strings.ReplaceAll(out, `"`+ref+`"`, `"`+ref+"?v="+hex.EncodeToString(sum[:6])+`"`)
+	}
+	return []byte(out)
+})

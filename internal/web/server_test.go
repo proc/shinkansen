@@ -180,6 +180,45 @@ func TestTVPageServesApp(t *testing.T) {
 	}
 }
 
+// The page links app.css and app.js with a hash of their content, so a
+// browser never pairs files from different builds; the hashed files can be
+// cached for good, everything else must be checked.
+func TestStaticFilesVersioned(t *testing.T) {
+	srv, c := newTestServer(t, t.TempDir())
+	get := func(path string) (*http.Response, string) {
+		t.Helper()
+		resp, err := c.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, string(b)
+	}
+	resp, page := get("/")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("page Cache-Control = %q", cc)
+	}
+	for _, name := range []string{"app.css", "app.js"} {
+		i := strings.Index(page, "/static/"+name+"?v=")
+		if i < 0 {
+			t.Fatalf("page links %s without a version: %s", name, page)
+		}
+		ref := page[i:]
+		ref = ref[:strings.IndexByte(ref, '"')]
+		resp, body := get(ref)
+		if resp.StatusCode != 200 || body == "" {
+			t.Fatalf("%s: %d", ref, resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("%s Cache-Control = %q", ref, cc)
+		}
+	}
+	if resp, _ := get("/static/app.css"); resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Errorf("unversioned app.css Cache-Control = %q", resp.Header.Get("Cache-Control"))
+	}
+}
+
 func TestCloneBot(t *testing.T) {
 	dir := t.TempDir()
 	srv, c := newTestServer(t, dir)
