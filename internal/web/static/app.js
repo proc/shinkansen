@@ -1196,9 +1196,41 @@ function optControl(o, cur, id) {
     }
     case 'combo':
       return `<select id="${id}" data-eopt="${esc(o.name)}">${(o.vars || []).map((x) => `<option ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
-    default:
-      return `<input id="${id}" data-eopt="${esc(o.name)}" value="${esc(v)}" placeholder="${esc(o.default || '(empty)')}" spellcheck="false">`;
+    default: {
+      const input = `<input id="${id}" data-eopt="${esc(o.name)}" value="${esc(v)}" placeholder="${esc(o.default || '(empty)')}" spellcheck="false">`;
+      const kind = pathOptKind(o);
+      if (!kind) return input;
+      return `<div class="pathopt">${input}<button class="small" data-eopt-browse="${esc(o.name)}" data-kind="${kind}" title="Browse the server for a ${kind === 'dir' ? 'folder' : 'file'}">${ic('folder-open')}Browse…</button></div>`;
+    }
   }
+}
+
+// String options named like EvalFile or SyzygyDir hold a path on the server.
+function pathOptKind(o) {
+  if (o.type !== 'string') return null;
+  if (/File$/.test(o.name)) return 'file';
+  if (/Dir$/.test(o.name)) return 'dir';
+  return null;
+}
+
+// The folder the engine runs in; relative option paths resolve against it.
+function engineWorkDir() {
+  const e = S.draft.engine;
+  if (e.working_dir) return e.working_dir;
+  const p = enginePath(); const cut = p.lastIndexOf('/');
+  return cut > 0 ? p.slice(0, cut) : '';
+}
+
+function browseOptPath(name, kind, cur) {
+  let start = cur && cur !== '<empty>' ? cur : '';
+  const base = engineWorkDir();
+  if (start && !start.startsWith('/') && !start.startsWith('~') && base) start = `${base.replace(/\/+$/, '')}/${start}`;
+  if (!start) start = base;
+  filePicker(start, (path, close) => {
+    close(); setEngineOpt(name, path); drawEngineOptions();
+  }, kind === 'dir'
+    ? { title: `Choose folder for ${name}`, goLabel: 'Use this folder', dirs: true }
+    : { title: `Choose file for ${name}`, goLabel: 'Use this file' });
 }
 
 function drawEngineOptions() {
@@ -1293,6 +1325,10 @@ function bindEngineOptions() {
     r.oninput = () => { num.value = r.value; };
     r.onchange = () => { setEngineOpt(r.dataset.eoptRange, r.value); drawEngineOptions(); };
   });
+  $$('[data-eopt-browse]', card).forEach((n) => n.onclick = () => {
+    const inp = $(`[data-eopt="${CSS.escape(n.dataset.eoptBrowse)}"]`, card);
+    browseOptPath(n.dataset.eoptBrowse, n.dataset.kind, inp ? inp.value.trim() : '');
+  });
   $$('[data-eopt-reset]', card).forEach((n) => n.onclick = () => {
     const o = S.eopts.data.options.find((x) => x.name === n.dataset.eoptReset);
     setEngineOpt(o.name, o.default); drawEngineOptions();
@@ -1350,16 +1386,21 @@ function fmtSize(n) {
 }
 
 // filePicker browses the server's filesystem (not the browser's machine).
-function filePicker(start, onPick) {
+// With opts.dirs it picks a folder: the one being shown, or a highlighted one.
+function filePicker(start, onPick, opts = {}) {
+  const dirs = !!opts.dirs;
+  const title = opts.title || 'Choose engine binary';
+  const goLabel = opts.goLabel || 'Use this engine';
+  const busyLabel = opts.goLabel ? 'Checking…' : 'Checking engine…';
   const state = { path: start, hidden: false, selected: null, data: null };
-  modal(`<h2>Choose engine binary</h2>
-    <p class="subtle" style="margin-top:-8px">Browsing the machine running shinkansen. Executables are highlighted in green.</p>
+  modal(`<h2>${esc(title)}</h2>
+    <p class="subtle" style="margin-top:-8px">Browsing the machine running shinkansen. ${dirs ? 'Double-click to open a folder; the open folder is used unless you select one.' : opts.title ? '' : 'Executables are highlighted in green.'}</p>
     <div class="fp-places" id="fpPlaces"></div>
     <div class="fp-bar"><button class="small icon-only" id="fpUp" title="Parent folder" aria-label="Parent folder">${ic('parent-dir')}</button><input id="fpPath" class="mono" spellcheck="false" placeholder="/path/to/folder — press Enter"></div>
-    <div class="fp-list" id="fpList"><div class="empty" style="padding:10px">Loading…</div></div>
+    <div class="fp-list${dirs ? ' dirs' : ''}" id="fpList"><div class="empty" style="padding:10px">Loading…</div></div>
     <label class="subtle" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="fpHidden"> Show hidden files</label>
     <div class="buttons"><span class="subtle mono" id="fpSel" style="margin-right:auto;align-self:center"></span>
-      <button data-close>${ic('x')}Cancel</button><button class="primary" id="fpGo" disabled>${ic('check')}Use this engine</button></div>`, (m, close) => {
+      <button data-close>${ic('x')}Cancel</button><button class="primary" id="fpGo" disabled>${ic('check')}${esc(goLabel)}</button></div>`, (m, close) => {
     m.querySelector('.modal').classList.add('wide');
     const join = (dir, name) => `${dir === '/' ? '' : dir}/${name}`;
     const load = async (path) => {
@@ -1369,7 +1410,8 @@ function filePicker(start, onPick) {
         const req = d.requested || '';
         const cut = req.lastIndexOf('/');
         const reqDir = cut <= 0 ? '/' : req.slice(0, cut), base = req.slice(cut + 1);
-        state.selected = reqDir === d.path && d.entries.some((e) => !e.dir && e.name === base) ? join(d.path, base) : null;
+        state.selected = dirs ? null
+          : reqDir === d.path && d.entries.some((e) => !e.dir && e.name === base) ? join(d.path, base) : null;
         state.data = d; state.path = d.path;
         draw();
       } catch (e) {
@@ -1392,18 +1434,27 @@ function filePicker(start, onPick) {
       $$('.fp-row', m).forEach((row) => {
         const e = d.entries[+row.dataset.i];
         const full = join(d.path, e.name);
-        row.onclick = () => { if (e.dir) load(full); else { state.selected = full; draw(); } };
-        row.ondblclick = () => { if (!e.dir) { state.selected = full; go(); } };
+        if (dirs) {
+          // Click selects a folder, double-click opens it; files are only shown for context.
+          row.onclick = () => { if (e.dir) { state.selected = state.selected === full ? null : full; draw(); } };
+          row.ondblclick = () => { if (e.dir) load(full); };
+        } else {
+          row.onclick = () => { if (e.dir) load(full); else { state.selected = full; draw(); } };
+          row.ondblclick = () => { if (!e.dir) { state.selected = full; go(); } };
+        }
       });
       const sel = $('.fp-row.sel', m); if (sel) sel.scrollIntoView({ block: 'nearest' });
-      $('#fpSel', m).textContent = state.selected ? state.selected.split('/').pop() : '';
-      $('#fpGo', m).disabled = !state.selected;
+      const pick = picked();
+      $('#fpSel', m).textContent = pick ? (dirs ? pick : pick.split('/').pop()) : '';
+      $('#fpGo', m).disabled = !pick;
     };
+    const picked = () => state.selected || (dirs && state.data ? state.data.path : null);
     const go = async () => {
-      if (!state.selected) return;
-      const btn = $('#fpGo', m); btn.disabled = true; btn.innerHTML = `${spinner()}Checking engine…`;
-      await onPick(state.selected, close);
-      btn.disabled = false; btn.innerHTML = `${ic('check')}Use this engine`;
+      const pick = picked();
+      if (!pick) return;
+      const btn = $('#fpGo', m); btn.disabled = true; btn.innerHTML = `${spinner()}${esc(busyLabel)}`;
+      await onPick(pick, close);
+      btn.disabled = false; btn.innerHTML = `${ic('check')}${esc(goLabel)}`;
     };
     $('#fpUp', m).onclick = () => state.data && state.data.parent && load(state.data.parent);
     $('#fpPath', m).onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); load($('#fpPath', m).value.trim()); } };

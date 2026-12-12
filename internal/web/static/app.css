@@ -279,6 +279,11 @@ details.section > .body { padding: 0 16px 16px; }
 .eopt .dflt { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eopt .ctl input[type=number] { max-width: 140px; }
 .eopt .spin { display: flex; gap: 10px; align-items: center; }
+.eopt .pathopt { display: flex; gap: 6px; align-items: center; }
+.eopt .pathopt input { flex: 1; min-width: 0; }
+.eopt .pathopt button { flex: none; }
+.fp-list.dirs .fp-row:not(.dir) { opacity: .45; cursor: default; }
+.fp-list.dirs .fp-row:not(.dir):hover { background: none; }
 .eopt .spin input[type=range] { flex: 1; accent-color: var(--accent); padding: 0; border: none; background: none; }
 .switch { position: relative; display: inline-block; width: 38px; height: 22px; }
 .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
