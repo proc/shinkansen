@@ -188,7 +188,8 @@ type EngineStats struct {
 // TelemetryView is engine telemetry for display: moves are in SAN where the
 // position is known.
 type TelemetryView struct {
-	Book         *engine.BookMove   `json:"book,omitempty"` // last move came from this book
+	Enabled      bool               `json:"enabled,omitempty"` // the engine reports telemetry
+	Book         *engine.BookMove   `json:"book,omitempty"`    // last move came from this book
 	BookMoves    int                `json:"book_moves,omitempty"`
 	SyzygyPieces int                `json:"syzygy_pieces,omitempty"`
 	ThreadDepths []int              `json:"thread_depths,omitempty"`

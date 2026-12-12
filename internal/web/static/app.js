@@ -635,17 +635,22 @@ function fmtCount(n) {
 }
 // Hash table use (UCI hashfull, per mille) as a percentage with a fill bar.
 function hashHTML(hashfull) {
-  if (!hashfull) return '–';
+  // The bar is always there, empty without a figure, so the cell keeps its height.
+  if (!hashfull) return '–<div class="hashbar"><div style="width:0"></div></div>';
   const pct = Math.min(Math.max(hashfull / 10, 0), 100);
   return `${pct.toFixed(1)}%<div class="hashbar${pct >= 90 ? ' full' : ''}" role="meter" aria-label="hash table use" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct.toFixed(1)}"><div style="width:${pct}%"></div></div>`;
 }
 
+// The card keeps the same rows and cells whatever the search reports ("–"
+// when there is nothing), and every row stays on one line, so it never
+// changes height while a game is on.
 function engineStatsHTML(st) {
-  if (!st) return '';
+  st = st || { mode: 'idle' };
   const mode = st.mode === 'thinking' ? '<span class="estat-mode on">● thinking</span>'
     : st.mode === 'pondering' ? `<span class="estat-mode pon">● pondering${st.ponder_move ? ` on ${esc(st.ponder_move)}` : ''}</span>`
-      : '<span class="estat-mode">idle · last search</span>';
+      : `<span class="estat-mode">${st.depth || st.nodes ? 'idle · last search' : 'waiting for the first search'}</span>`;
   const cell = (label, v) => `<div><div class="l">${label}</div><div class="v">${v}</div></div>`;
+  const syz = st.telemetry?.syzygy_pieces;
   return `<div class="estats">
     <div class="estat-head">Engine ${mode}</div>
     <div class="estat-grid">
@@ -655,47 +660,46 @@ function engineStatsHTML(st) {
       ${cell('speed', st.nps ? `${fmtCount(st.nps)}/s` : '–')}
       ${cell('time', st.time ? `${(st.time / 1000).toFixed(1)}s` : '–')}
       ${cell('hash', hashHTML(st.hashfull))}
-      ${st.threads ? cell('threads', st.threads) : ''}
-      ${st.tbhits ? cell('tb hits', fmtCount(st.tbhits)) : ''}
-      ${st.telemetry?.syzygy_pieces ? cell('syzygy', `${st.telemetry.syzygy_pieces}-man${st.tbhits ? ' <span class="tb-on">●</span>' : ''}`) : ''}
+      ${cell('threads', st.threads || '–')}
+      ${cell('tb hits', fmtCount(st.tbhits))}
+      ${cell('syzygy', syz ? `${syz}-man${st.tbhits ? ' <span class="tb-on">●</span>' : ''}` : '–')}
     </div>
-    ${st.pv && st.pv.length ? `<div class="estat-pv"><span class="l">pv</span> ${esc(st.pv.join(' '))}</div>` : ''}
+    <div class="estat-pv"><span class="l">pv</span> ${st.pv && st.pv.length ? esc(st.pv.join(' ')) : '<span class="subtle">–</span>'}</div>
     ${telemetryHTML(st)}
   </div>`;
 }
 
 // Extra rows from engine telemetry (Esper's Telemetry option): the book the
 // last move came from, the time manager's budget, where the search is
-// spending its nodes and how deep each thread is.
+// spending its nodes and how deep each thread is. An engine with telemetry
+// always gets all four rows.
 const BOOK_SOURCES = { prep: 'own preparation', hand: 'hand-picked', book: 'book' };
 function fmtMs(ms) { return ms >= 10000 ? `${(ms / 1000).toFixed(0)}s` : `${(ms / 1000).toFixed(1)}s`; }
 function telemetryHTML(st) {
   const t = st.telemetry;
-  if (!t) return '';
-  const row = (label, body, title) => `<div class="estat-tel"${title ? ` title="${esc(title)}"` : ''}><span class="l">${label}</span> ${body}</div>`;
-  const rows = [];
-  if (t.book) {
-    rows.push(row('book', `<span class="tel-book">${esc(t.book.book || 'book')}</span> <span class="subtle">· ${esc(BOOK_SOURCES[t.book.source] || t.book.source || '')}${t.book_moves ? ` · ${t.book_moves} book move${t.book_moves === 1 ? '' : 's'} this game` : ''}</span>`,
-      'The last move was played from the engine\'s own book'));
-  } else if (t.book_moves) {
-    rows.push(row('book', `<span class="subtle">out of book · ${t.book_moves} book move${t.book_moves === 1 ? '' : 's'} this game</span>`));
-  }
+  if (!t || !t.enabled) return '';
+  const row = (label, body, title) => `<div class="estat-tel"${title ? ` title="${esc(title)}"` : ''}><span class="l">${label}</span><span class="tel-body">${body}</span></div>`;
+  const none = '<span class="subtle">–</span>';
+  const plural = (n) => `${n} book move${n === 1 ? '' : 's'} this game`;
+  const book = t.book
+    ? `<span class="tel-book">${esc(t.book.book || 'book')}</span> <span class="subtle">· ${esc(BOOK_SOURCES[t.book.source] || t.book.source || '')}${t.book_moves ? ` · ${plural(t.book_moves)}` : ''}</span>`
+    : t.book_moves ? `<span class="subtle">out of book · ${plural(t.book_moves)}</span>` : none;
+  let budget = none;
   if (t.time && t.time.hard) {
     const tm = t.time, hard = tm.hard, used = Math.min(st.time || 0, hard);
     const at = (ms) => `${Math.min(ms / hard * 100, 100).toFixed(1)}%`;
     const text = tm.fixed ? `fixed ${fmtMs(hard)}`
       : `${tm.target ? `target ${fmtMs(tm.target)} · ` : ''}soft ${fmtMs(tm.soft)} · hard ${fmtMs(hard)}`;
-    rows.push(row('budget', `${text}<div class="tmbar"><div class="used" style="width:${at(used)}"></div>${tm.fixed ? '' : `<i class="soft" style="left:${at(tm.soft)}"></i>`}${tm.target && !tm.fixed ? `<i class="target" style="left:${at(tm.target)}"></i>` : ''}</div>`,
-      'Time manager: the search aims for the target, stops after soft once an iteration completes, and never passes hard. The bar fills with time spent.'));
+    budget = `<span class="tel-text">${text}</span><span class="tmbar"><span class="used" style="width:${at(used)}"></span>${tm.fixed ? '' : `<i class="soft" style="left:${at(tm.soft)}"></i>`}${tm.target && !tm.fixed ? `<i class="target" style="left:${at(tm.target)}"></i>` : ''}</span>`;
   }
-  if (t.root && t.root.length) {
-    rows.push(row('effort', t.root.map((r) => `<span class="tel-move">${esc(r.move)} <b>${r.effort}%</b>${r.eval ? ` <span class="subtle">${esc(r.eval)}</span>` : ''}</span>`).join(''),
-      'Share of the search spent on each root move'));
-  }
-  if (t.thread_depths && t.thread_depths.length > 1) {
-    rows.push(row('depths', `<span class="tel-depths">${t.thread_depths.map((d) => esc(d)).join(' ')}</span>`, 'Completed depth of each search thread'));
-  }
-  return rows.join('');
+  const effort = t.root && t.root.length
+    ? t.root.map((r) => `<span class="tel-move">${esc(r.move)} <b>${r.effort}%</b>${r.eval ? ` <span class="subtle">${esc(r.eval)}</span>` : ''}</span>`).join('')
+    : none;
+  const depths = t.thread_depths && t.thread_depths.length ? `<span class="tel-depths">${t.thread_depths.map((d) => esc(d)).join(' ')}</span>` : none;
+  return row('book', book, 'The book the last move was played from')
+    + row('budget', budget, 'Time manager: the search aims for the target, stops after soft once an iteration completes, and never passes hard. The bar fills with time spent.')
+    + row('effort', effort, 'Share of the search spent on each root move')
+    + row('depths', depths, 'Completed depth of each search thread');
 }
 
 // Engine stats for every game in progress, for the history and activity tabs.
@@ -706,7 +710,7 @@ function liveEngineHTML(b) {
     <div class="live-engine">
       <div class="le-head"><a href="${esc(g.url)}" target="_blank" rel="noopener">vs ${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)}</a>
         <span class="subtle">${esc(g.color)} · ${esc(g.speed)} · move ${Math.floor((g.moves || []).length / 2) + 1} · ${g.my_turn ? 'our move' : 'their move'}</span></div>
-      ${g.live ? engineStatsHTML(g.live) : '<div class="subtle" style="margin-top:6px">No search yet</div>'}
+      ${engineStatsHTML(g.live)}
     </div>`).join('')}</div></div>`;
 }
 

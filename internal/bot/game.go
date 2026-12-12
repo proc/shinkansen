@@ -818,12 +818,13 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 		if mode == "idle" || (in.Depth == 0 && in.Nodes == 0) {
 			// Nothing new: keep the last numbers, just update the mode and
 			// the thread count.
+			// Before the first search there is nothing to keep: start an
+			// empty card, so it has its final layout from the start.
 			g.mu.Lock()
-			if g.view_.Live == nil {
-				g.mu.Unlock()
-				continue
+			var cp EngineStats
+			if g.view_.Live != nil {
+				cp = *g.view_.Live
 			}
-			cp := *g.view_.Live
 			g.mu.Unlock()
 			cp.Telemetry = telemetryView(tel, pos, prefix, cp.Telemetry)
 			if cp.Mode == mode && cp.Threads == threads && reflect.DeepEqual(cp.Telemetry, g.liveTelemetry()) {
@@ -894,7 +895,8 @@ func telemetryView(t *engine.Telemetry, pos *chess.Position, prefix []string, pr
 		return nil
 	}
 	v := &TelemetryView{
-		Book: t.Book, BookMoves: t.BookMoves, SyzygyPieces: t.SyzygyPieces,
+		Enabled: t.Enabled,
+		Book:    t.Book, BookMoves: t.BookMoves, SyzygyPieces: t.SyzygyPieces,
 		ThreadDepths: t.ThreadDepths, Time: t.Time,
 	}
 	for i, r := range t.Root {
@@ -912,7 +914,7 @@ func telemetryView(t *engine.Telemetry, pos *chess.Position, prefix []string, pr
 	if len(v.ThreadDepths) == 0 && len(v.Root) == 0 && v.Time == nil && prev != nil {
 		v.ThreadDepths, v.Root, v.Time = prev.ThreadDepths, prev.Root, prev.Time
 	}
-	if v.Book == nil && v.BookMoves == 0 && v.SyzygyPieces == 0 && len(v.ThreadDepths) == 0 && len(v.Root) == 0 && v.Time == nil {
+	if !v.Enabled && v.Book == nil && v.BookMoves == 0 && v.SyzygyPieces == 0 && len(v.ThreadDepths) == 0 && len(v.Root) == 0 && v.Time == nil {
 		return nil
 	}
 	return v
