@@ -324,9 +324,13 @@ tr.liverow td { background: #ffffff06; }
 .tel-move, .tel-depths { flex: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 .tel-move { padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; line-height: 16px; }
 .tb-on { color: var(--green); }
-.tmbar { position: relative; flex: 1; min-width: 30px; height: 4px; border-radius: 2px; background: var(--line); }
-.tmbar .used { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
-.tmbar i { position: absolute; top: -2px; width: 2px; height: 8px; }
+.estat-tel.two { height: 36px; align-items: flex-start; }
+.estat-tel.two .l { line-height: 18px; }
+.estat-tel.two .tel-body { flex-wrap: wrap; align-content: flex-start; row-gap: 6px; }
+.estat-tel.two .tel-text, .estat-tel.two .tel-body > .subtle { line-height: 18px; }
+.tmbar { position: relative; flex: 0 0 100%; height: 8px; border-radius: 4px; background: var(--line); }
+.tmbar .used { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.tmbar i { position: absolute; top: -2px; width: 3px; height: 12px; margin-left: -1px; border-radius: 1px; }
 .tmbar i.soft { background: var(--yellow); }
 .tmbar i.target { background: var(--green); }
 .estat-pv { margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

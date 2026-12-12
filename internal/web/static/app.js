@@ -686,13 +686,15 @@ function fmtMs(ms) { return ms >= 10000 ? `${(ms / 1000).toFixed(0)}s` : `${(ms 
 function telemetryHTML(st) {
   const t = st.telemetry;
   if (!t || !t.enabled) return '';
-  const row = (label, body, title) => `<div class="estat-tel"${title ? ` title="${esc(title)}"` : ''}><span class="l">${label}</span><span class="tel-body">${body}</span></div>`;
+  const row = (label, body, title, cls = '') => `<div class="estat-tel${cls}"${title ? ` title="${esc(title)}"` : ''}><span class="l">${label}</span><span class="tel-body">${body}</span></div>`;
   const none = '<span class="subtle">–</span>';
   const plural = (n) => `${n} book move${n === 1 ? '' : 's'} this game`;
   const book = t.book
     ? `<span class="tel-book">${esc(t.book.book || 'book')}</span> <span class="subtle">· ${esc(BOOK_SOURCES[t.book.source] || t.book.source || '')}${t.book_moves ? ` · ${plural(t.book_moves)}` : ''}</span>`
     : t.book_moves ? `<span class="subtle">out of book · ${plural(t.book_moves)}</span>` : none;
-  let budget = none;
+  // Two lines: the figures, then the bar across the card. The bar is there
+  // (empty) without figures too, so the row keeps its height.
+  let budget = `${none}<span class="tmbar"></span>`;
   if (t.time && t.time.hard) {
     const tm = t.time, hard = tm.hard, used = Math.min(st.time || 0, hard);
     const at = (ms) => `${Math.min(ms / hard * 100, 100).toFixed(1)}%`;
@@ -705,7 +707,7 @@ function telemetryHTML(st) {
     : none;
   const depths = t.thread_depths && t.thread_depths.length ? `<span class="tel-depths">${t.thread_depths.map((d) => esc(d)).join(' ')}</span>` : none;
   return row('book', book, 'The book the last move was played from')
-    + row('budget', budget, 'Time manager: the search aims for the target, stops after soft once an iteration completes, and never passes hard. The bar fills with time spent.')
+    + row('budget', budget, 'Time manager: the search aims for the target (green mark), stops after soft (yellow mark) once an iteration completes, and never passes hard (the end of the bar). The bar fills with time spent.', ' two')
     + row('effort', effort, 'Share of the search spent on each root move')
     + row('depths', depths, 'Completed depth of each search thread');
 }
