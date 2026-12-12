@@ -39,8 +39,17 @@ type tourneys struct {
 	rateUntil  time.Time       // lichess rate-limited us: wait
 	lastCheck  time.Time
 	lastDetail time.Time // last arena page read, for pacing
-	busy       bool
-	status     string
+	// From the last check, for the status line.
+	waiting  int      // running arenas held back for a free game slot
+	skips    int      // arenas skipped
+	nextSkip skipNote // soonest-starting skipped arena
+	busy     bool
+	status   string
+}
+
+type skipNote struct {
+	name, reason string
+	starts       time.Time
 }
 
 type joinedArena struct {
@@ -93,6 +102,9 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 		t.setStatus("waiting: rate limited by lichess")
 		return
 	}
+	t.mu.Lock()
+	t.waiting, t.skips, t.nextSkip = 0, 0, skipNote{}
+	t.mu.Unlock()
 	seen := map[string]bool{}
 	for _, team := range cfg.Tournaments.Teams {
 		arenas, err := b.client.TeamArenas(ctx, team, 50)
@@ -147,6 +159,10 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	}
 	skip := func(reason string) bool {
 		t.mu.Lock()
+		t.skips++
+		if t.nextSkip.name == "" || a.Starts().Before(t.nextSkip.starts) {
+			t.nextSkip = skipNote{name: a.FullName, reason: reason, starts: a.Starts()}
+		}
 		logIt := t.skipped[a.ID] != reason
 		t.skipped[a.ID] = reason
 		t.mu.Unlock()
@@ -206,7 +222,12 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	if quitting {
 		return false
 	}
-	if ownFull || b.slots.full() {
+	// An arena that has not started takes no game slot until lichess pairs
+	// the bot, so it is joined now; a running one would pair the bot at once.
+	if a.Status == lichess.ArenaStarted && (ownFull || b.slots.full()) {
+		t.mu.Lock()
+		t.waiting++
+		t.mu.Unlock()
 		return true
 	}
 	battleTeam := ""
@@ -360,10 +381,31 @@ func (t *tourneys) inPlay(now time.Time) bool {
 func (t *tourneys) summary() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.joined) == 0 {
-		return "no arenas to join"
+	var parts []string
+	if n := len(t.joined); n > 0 {
+		parts = append(parts, fmt.Sprintf("in %d arena%s", n, plural(n)))
 	}
-	return fmt.Sprintf("in %d arena%s", len(t.joined), map[bool]string{true: "", false: "s"}[len(t.joined) == 1])
+	if t.waiting > 0 {
+		parts = append(parts, fmt.Sprintf("%d running arena%s waiting for a free game slot", t.waiting, plural(t.waiting)))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no arenas to join")
+	}
+	if t.skips > 0 {
+		note := fmt.Sprintf("%d skipped", t.skips)
+		if t.nextSkip.name != "" {
+			note += fmt.Sprintf(", next: %s (%s)", t.nextSkip.name, t.nextSkip.reason)
+		}
+		parts = append(parts, note)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 // views lists joined arenas for the panel, soonest first.

@@ -269,18 +269,31 @@ func TestTournamentNeedsScope(t *testing.T) {
 	}
 }
 
-// No free slot: arenas wait for a later check.
+// No free slot: a running arena waits for a later check, an upcoming one
+// (no game until it starts) is joined, and the status says so.
 func TestTournamentWaitsForRoom(t *testing.T) {
-	f := &fakeArenas{arenas: []string{arenaJSON("a1", 10, true, "standard", 180, 2, true, time.Hour, "")}}
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("now", 20, true, "standard", 180, 2, true, -5*time.Minute, ""),
+		arenaJSON("later", 10, true, "standard", 180, 2, true, 3*24*time.Hour, ""),
+	}}
 	srv := f.server(t)
 	cfg := tournamentConfig()
 	b := tournamentBot(t, srv.URL, cfg)
 	b.games["g"] = &gameRunner{} // concurrency 1, in use
 	b.tourneys.check(context.Background(), cfg)
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.joins) != 0 {
-		t.Fatalf("joined with no free slot: %v", f.joins)
+	joins := strings.Join(f.joins, " | ")
+	f.mu.Unlock()
+	if joins != "soon" {
+		t.Fatalf("joins = %q", joins)
+	}
+	b.tourneys.mu.Lock()
+	status := b.tourneys.status
+	b.tourneys.mu.Unlock()
+	want := "in 1 arena; 1 running arena waiting for a free game slot; 1 skipped, next: Arena later (starts in more than 180 minutes"
+	if !strings.HasPrefix(status, want) {
+		t.Fatalf("status %q", status)
 	}
 }
 
