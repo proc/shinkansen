@@ -90,7 +90,7 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 	// Lichess limits challenges per account: after a 429 this bot sends none
 	// until it expires. Other bots have their own clients and carry on.
 	if until := b.client.ChallengeLimitedUntil(); !until.IsZero() {
-		m.setStatus("rate limited: next challenge after " + until.Format(time.TimeOnly))
+		m.setStatus("rate limited: next challenge in " + time.Until(until).Round(time.Second).String())
 		return
 	}
 	m.mu.Lock()
@@ -315,8 +315,8 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 		b.mu.Unlock()
 		if until := b.client.ChallengeLimitedUntil(); !until.IsZero() {
 			// Our own rate limit, not the opponent's doing: don't block them.
-			b.logf("warn", "Matchmaking: rate limited challenging %s; pausing challenges until %s", pick.u.Username, until.Format(time.TimeOnly))
-			m.setStatus("rate limited: next challenge after " + until.Format(time.TimeOnly))
+			b.logf("warn", "Matchmaking: rate limited challenging %s; pausing challenges for %s", pick.u.Username, time.Until(until).Round(time.Second))
+			m.setStatus("rate limited: next challenge in " + time.Until(until).Round(time.Second).String())
 			return nil
 		}
 		m.mu.Lock()

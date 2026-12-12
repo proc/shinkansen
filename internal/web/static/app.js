@@ -619,6 +619,7 @@ function gameHTML(b, g) {
     </form>
     <div class="actions">
       ${(g.moves || []).length < 2 ? `<button class="small" data-game-act="abort" data-g="${esc(g.id)}">${ic('ban')}Abort</button>` : ''}
+      <button class="small" data-game-act="reload-engine" data-g="${esc(g.id)}" title="Restart the engine with the current engine settings">${ic('refresh')}Reload engine</button>
       <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">${ic('flag')}Resign</button>
     </div>
   </div>`;
@@ -681,7 +682,8 @@ function sideToMove(g) {
 function bindOverview(b) {
   $$('[data-ch]').forEach((n) => n.onclick = () => act(() => api('POST', `/api/bots/${b.id}/challenges/${n.dataset.ch}/${n.dataset.act}`, {})));
   $$('[data-game-act]').forEach((n) => n.onclick = () => {
-    if (!confirm(`${n.dataset.gameAct} game ${n.dataset.g}?`)) return;
+    const what = n.dataset.gameAct === 'reload-engine' ? `Reload the engine in game ${n.dataset.g}? A search in progress starts over.` : `${n.dataset.gameAct} game ${n.dataset.g}?`;
+    if (!confirm(what)) return;
     act(() => api('POST', `/api/bots/${b.id}/games/${n.dataset.g}/${n.dataset.gameAct}`, {}));
   });
   $$('form.chatform').forEach((f) => f.onsubmit = async (ev) => {

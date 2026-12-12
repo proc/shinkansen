@@ -36,6 +36,14 @@ type gameRunner struct {
 	liveOurMove string          // our last move (UCI)
 	livePonder  string          // the reply the engine expects (UCI)
 
+	// Engine reload requests from the panel (reloadPending and
+	// searchCancel are guarded by mu). The run goroutine owns the engine,
+	// so a request only flags the reload, interrupts any search, and wakes
+	// the game loop, which swaps engines between messages.
+	reloadCh      chan struct{}
+	reloadPending bool
+	searchCancel  context.CancelFunc
+
 	// owned by the run goroutine
 	me             string // "white"|"black"
 	state          lichess.GameState
@@ -67,7 +75,7 @@ type gameRunner struct {
 }
 
 func newGameRunner(b *Bot, id string) *gameRunner {
-	return &gameRunner{b: b, id: id, done: make(chan struct{}), movedAt: -1, view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
+	return &gameRunner{b: b, id: id, done: make(chan struct{}), reloadCh: make(chan struct{}, 1), movedAt: -1, view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
 }
 
 func (g *gameRunner) logf(level, format string, args ...any) {
@@ -257,6 +265,12 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 			if over, err := g.onTick(ctx, cfg); over || err != nil {
 				return over, err
 			}
+		case <-g.reloadCh:
+			g.reloadEngine()
+			// A search the reload interrupted played nothing: move now.
+			if g.full != nil && !g.state.IsOver() && g.isMyTurn() && len(g.state.MoveList()) != g.movedAt {
+				g.playMove(ctx, g.b.cfgSnapshot())
+			}
 		}
 	}
 }
@@ -298,20 +312,9 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 	if g.eng == nil {
 		g.logf("info", "+++ %s vs %s (%d) — %s %s %s, playing %s", g.gameURL(), opp.DisplayName(), opp.Rating,
 			map[bool]string{true: "rated", false: "casual"}[gf.Rated], gf.Variant.Key, tc, g.me)
-		eng, err := engine.New(cfg.Engine, func(f string, a ...any) { g.logf("debug", f, a...) })
-		if err != nil {
-			return fmt.Errorf("starting engine: %w", err)
-		}
-		if err := eng.NewGame(gf.Variant.Key); err != nil {
-			eng.Quit()
+		if err := g.startEngine(cfg); err != nil {
 			return err
 		}
-		g.eng = eng
-		g.setLiveEngine(eng)
-		g.b.mu.Lock()
-		g.b.engineName = eng.Name()
-		g.b.mu.Unlock()
-		g.updateView(func(v *GameView) { v.Engine = eng.Name() })
 	}
 	g.lastChange = time.Now()
 	if !g.greeted {
@@ -321,6 +324,65 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 		}
 	}
 	return nil
+}
+
+// startEngine starts the engine cfg describes for this game. Any engine
+// already running must have been quit.
+func (g *gameRunner) startEngine(cfg *config.Config) error {
+	eng, err := engine.New(cfg.Engine, func(f string, a ...any) { g.logf("debug", f, a...) })
+	if err != nil {
+		return fmt.Errorf("starting engine: %w", err)
+	}
+	if err := eng.NewGame(g.full.Variant.Key); err != nil {
+		eng.Quit()
+		return err
+	}
+	g.eng = eng
+	g.setLiveEngine(eng)
+	g.b.mu.Lock()
+	g.b.engineName = eng.Name()
+	g.b.mu.Unlock()
+	g.updateView(func(v *GameView) { v.Engine = eng.Name() })
+	return nil
+}
+
+// requestReload asks the game loop to restart the engine with the bot's
+// current engine settings. Safe from any goroutine.
+func (g *gameRunner) requestReload() {
+	g.mu.Lock()
+	g.reloadPending = true
+	if g.searchCancel != nil {
+		g.searchCancel()
+	}
+	g.mu.Unlock()
+	select {
+	case g.reloadCh <- struct{}{}:
+	default: // one already queued
+	}
+}
+
+// reloadEngine quits the game's engine and starts a new one from the
+// current config. The old engine goes first: two big-hash engines at once
+// can exhaust memory. If the new one fails to start, the next move tries
+// again.
+func (g *gameRunner) reloadEngine() {
+	g.mu.Lock()
+	g.reloadPending = false
+	g.mu.Unlock()
+	if g.full == nil {
+		return // the engine is started with the game
+	}
+	g.logf("info", "Reloading engine")
+	if g.eng != nil {
+		g.setLiveEngine(nil)
+		g.eng.Quit()
+		g.eng = nil
+	}
+	if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
+		g.logf("error", "reloading engine: %v", err)
+		return
+	}
+	g.logf("info", "Engine reloaded: %s", g.eng.Name())
 }
 
 func (g *gameRunner) fmtGreeting(s string) string {
@@ -570,7 +632,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	res, err := g.chooseMove(ctx, cfg)
 	searched := time.Since(start)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, errReloading) {
 			g.logf("error", "choosing move: %v", err)
 		}
 		return
@@ -996,21 +1058,21 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 	}
 	// 3. Engine.
 	if g.eng == nil {
-		return nil, errors.New("no engine")
+		// A reload whose engine failed to start: try once more.
+		if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
+			return nil, err
+		}
 	}
-	res, err := g.eng.Search(ctx, req)
+	res, err := g.search(ctx, req)
 	if err != nil {
 		if errors.Is(err, engine.ErrEngineDied) {
 			g.logf("error", "engine died; restarting")
 			g.eng.Quit()
-			eng, err2 := engine.New(cfg.Engine, func(f string, a ...any) { g.logf("debug", f, a...) })
-			if err2 != nil {
-				return nil, err2
+			g.eng = nil
+			if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
+				return nil, err
 			}
-			_ = eng.NewGame(g.full.Variant.Key)
-			g.eng = eng
-			g.setLiveEngine(eng)
-			return eng.Search(ctx, req)
+			return g.search(ctx, req)
 		}
 		return nil, err
 	}
@@ -1023,6 +1085,32 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 		res.DrawOffer = true
 	}
 	return g.applyEGTBDrawResign(cfg, res), nil
+}
+
+var errReloading = errors.New("engine reload requested")
+
+// search runs the engine search so that an engine reload can interrupt it.
+// An interrupted search's move is dropped: the reloaded engine searches
+// again.
+func (g *gameRunner) search(ctx context.Context, req engine.SearchRequest) (*engine.Result, error) {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	g.mu.Lock()
+	if g.reloadPending {
+		g.mu.Unlock()
+		return nil, errReloading
+	}
+	g.searchCancel = cancel
+	g.mu.Unlock()
+	res, err := g.eng.Search(sctx, req)
+	g.mu.Lock()
+	g.searchCancel = nil
+	reloading := g.reloadPending
+	g.mu.Unlock()
+	if reloading && ctx.Err() == nil {
+		return nil, errReloading
+	}
+	return res, err
 }
 
 func (g *gameRunner) applyEGTBDrawResign(cfg *config.Config, res *engine.Result) *engine.Result {

@@ -931,6 +931,13 @@ func (b *Bot) GameAction(ctx context.Context, id, action, text string) error {
 		return client.Abort(ctx, id)
 	case "resign":
 		return client.Resign(ctx, id)
+	case "reload-engine":
+		g := b.game(id)
+		if g == nil {
+			return fmt.Errorf("game %s is not being played", id)
+		}
+		g.requestReload()
+		return nil
 	case "chat":
 		room := "player"
 		if strings.HasPrefix(text, "spectator:") {

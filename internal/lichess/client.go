@@ -76,7 +76,7 @@ func (c *Client) checkLimit(path string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if t, ok := c.limitedUntil[endpointKey(path)]; ok && time.Now().Before(t) {
-		return fmt.Errorf("%w until %s", ErrRateLimited, t.Format(time.TimeOnly))
+		return fmt.Errorf("%w for %s", ErrRateLimited, time.Until(t).Round(time.Second))
 	}
 	return nil
 }
