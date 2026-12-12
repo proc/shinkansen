@@ -29,7 +29,8 @@ type tourneys struct {
 	joined    map[string]joinedArena
 	retryAt   map[string]time.Time // arena id -> no join attempt before
 	skipped   map[string]string    // arena id -> reason last logged
-	authUntil time.Time            // token lacks tournament:write: wait
+	details   map[string]*lichess.ArenaDetails
+	authUntil time.Time // token lacks tournament:write: wait
 	lastCheck time.Time
 	busy      bool
 	status    string
@@ -41,7 +42,7 @@ type joinedArena struct {
 }
 
 func newTourneys(b *Bot) *tourneys {
-	return &tourneys{b: b, joined: map[string]joinedArena{}, retryAt: map[string]time.Time{}, skipped: map[string]string{}, status: "off"}
+	return &tourneys{b: b, joined: map[string]joinedArena{}, retryAt: map[string]time.Time{}, skipped: map[string]string{}, details: map[string]*lichess.ArenaDetails{}, status: "off"}
 }
 
 func (t *tourneys) setStatus(s string) {
@@ -102,6 +103,13 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 			}
 		}
 	}
+	t.mu.Lock()
+	for id := range t.details {
+		if !seen[id] {
+			delete(t.details, id)
+		}
+	}
+	t.mu.Unlock()
 	t.forgetFinished(now)
 	t.setStatus(t.summary())
 }
@@ -120,7 +128,7 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	if joined || retry || a.Status == lichess.ArenaFinished {
 		return true
 	}
-	if reason := arenaSkipReason(cfg, a, time.Now()); reason != "" {
+	skip := func(reason string) bool {
 		t.mu.Lock()
 		logIt := t.skipped[a.ID] != reason
 		t.skipped[a.ID] = reason
@@ -129,6 +137,41 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 			b.logf("debug", "tournaments: not joining %s (%s): %s", a.FullName, a.ID, reason)
 		}
 		return true
+	}
+	// The team arena list leaves out botsAllowed and the entry conditions:
+	// they come from the arena's own page, fetched once for arenas that
+	// pass every other rule.
+	t.mu.Lock()
+	d := t.details[a.ID]
+	t.mu.Unlock()
+	if d == nil {
+		probe := *a
+		probe.BotsAllowed = true
+		if reason := arenaSkipReason(cfg, &probe, time.Now()); reason != "" {
+			return skip(reason)
+		}
+		var err error
+		if d, err = b.client.ArenaInfo(ctx, a.ID); err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			t.mu.Lock()
+			t.retryAt[a.ID] = time.Now().Add(arenaRetry)
+			t.mu.Unlock()
+			b.logf("warn", "tournaments: reading %s: %v", arenaURL(b, a.ID), err)
+			return true
+		}
+		t.mu.Lock()
+		t.details[a.ID] = d
+		t.mu.Unlock()
+	}
+	a.BotsAllowed = d.BotsAllowed
+	a.Private = a.Private || d.Private
+	if reason := arenaSkipReason(cfg, a, time.Now()); reason != "" {
+		return skip(reason)
+	}
+	if refused := d.Refusals(); len(refused) > 0 {
+		return skip("entry conditions not met: " + strings.Join(refused, "; "))
 	}
 	// No free slot: leave it for a later check rather than overload.
 	b.mu.Lock()

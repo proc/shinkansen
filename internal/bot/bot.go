@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.1.7"
+const Version = "1.1.8"
 
 type Bot struct {
 	id  string

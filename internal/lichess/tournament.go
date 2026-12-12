@@ -39,6 +39,45 @@ type Arena struct {
 	} `json:"teamBattle,omitempty"`
 }
 
+// ArenaDetails is what only the single-tournament endpoint tells: the team
+// arena list leaves out botsAllowed and the entry conditions.
+type ArenaDetails struct {
+	BotsAllowed bool `json:"botsAllowed"`
+	Private     bool `json:"private"`
+	Verdicts    *struct {
+		Accepted bool `json:"accepted"`
+		List     []struct {
+			Condition string `json:"condition"`
+			Verdict   string `json:"verdict"`
+		} `json:"list"`
+	} `json:"verdicts,omitempty"`
+}
+
+// Refusals lists the entry conditions the requesting account fails.
+func (d *ArenaDetails) Refusals() []string {
+	var out []string
+	if d.Verdicts == nil {
+		return nil
+	}
+	for _, v := range d.Verdicts.List {
+		if v.Verdict != "ok" {
+			out = append(out, v.Condition)
+		}
+	}
+	return out
+}
+
+// ArenaInfo fetches an arena's details as the bot's account sees them.
+func (c *Client) ArenaInfo(ctx context.Context, id string) (*ArenaDetails, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var d ArenaDetails
+	if err := c.do(ctx, http.MethodGet, "api/tournament/"+url.PathEscape(id), nil, &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 func (a *Arena) Starts() time.Time   { return time.UnixMilli(a.StartsAt) }
 func (a *Arena) Finishes() time.Time { return time.UnixMilli(a.FinishesAt) }
 

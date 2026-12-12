@@ -75,7 +75,10 @@ type fakeArenas struct {
 	joins   []string // "id team pairMeAsap"
 	refuse  int      // HTTP status for joins, 0 = accept
 	listed  int
-	withdrw []string
+	details int
+	// arena ids whose entry conditions the bot fails
+	notMember map[string]bool
+	withdrw   []string
 }
 
 func (f *fakeArenas) server(t *testing.T) *httptest.Server {
@@ -89,10 +92,42 @@ func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 			return
 		}
 		for _, a := range f.arenas {
-			var buf strings.Builder
-			buf.WriteString(strings.Join(strings.Fields(a), " "))
-			_, _ = w.Write([]byte(buf.String() + "\n"))
+			// Like lichess, the list leaves out botsAllowed.
+			var m map[string]any
+			if err := json.Unmarshal([]byte(a), &m); err != nil {
+				t.Error(err)
+				return
+			}
+			delete(m, "botsAllowed")
+			line, _ := json.Marshal(m)
+			_, _ = w.Write(append(line, '\n'))
 		}
+	})
+	mux.HandleFunc("GET /api/tournament/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.details++
+		for _, a := range f.arenas {
+			var m map[string]any
+			_ = json.Unmarshal([]byte(a), &m)
+			if m["id"] != r.PathValue("id") {
+				continue
+			}
+			bots, _ := m["botsAllowed"].(bool)
+			verdict := "ok"
+			if f.notMember[r.PathValue("id")] {
+				verdict = "Must be in team X"
+			}
+			out, _ := json.Marshal(map[string]any{
+				"id": m["id"], "botsAllowed": bots, "variant": "standard",
+				"verdicts": map[string]any{"accepted": verdict == "ok", "list": []map[string]string{
+					{"condition": "Must be in team X", "verdict": verdict},
+				}},
+			})
+			_, _ = w.Write(out)
+			return
+		}
+		http.NotFound(w, r)
 	})
 	mux.HandleFunc("POST /api/tournament/{id}/join", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -134,7 +169,9 @@ func TestTournamentAutoJoin(t *testing.T) {
 		arenaJSON("nobots", 10, false, "standard", 180, 2, true, time.Hour, ""),
 		arenaJSON("battle", 10, true, "standard", 300, 3, true, 2*time.Hour, `,"teamBattle":{"teams":["bots","rivals"],"nbLeaders":5}`),
 		arenaJSON("old", 30, true, "standard", 180, 2, true, -3*time.Hour, ""),
-	}}
+		arenaJSON("atomic", 10, true, "atomic", 180, 2, true, time.Hour, ""),
+		arenaJSON("closed", 10, true, "standard", 180, 2, true, time.Hour, ""),
+	}, notMember: map[string]bool{"closed": true}}
 	srv := f.server(t)
 	cfg := tournamentConfig()
 	cfg.Tournaments.Teams = []string{"bots", "missing-team"}
@@ -155,13 +192,25 @@ func TestTournamentAutoJoin(t *testing.T) {
 		t.Error("a running joined arena should pause matchmaking")
 	}
 
+	// Details are read only for arenas passing the list's own filters
+	// (not "old" or "atomic"), and only once.
+	f.mu.Lock()
+	details := f.details
+	f.mu.Unlock()
+	if details != 5 {
+		t.Fatalf("read details of %d arenas, want 5", details)
+	}
+
 	// A second check does not join again.
 	b.tourneys.check(context.Background(), cfg)
 	f.mu.Lock()
-	n := len(f.joins)
+	n, details := len(f.joins), f.details
 	f.mu.Unlock()
 	if n != 3 {
 		t.Fatalf("rejoined: %d joins", n)
+	}
+	if details != 5 {
+		t.Fatalf("re-read details: %d", details)
 	}
 
 	// Stopping leaves every joined arena.
