@@ -552,7 +552,7 @@ function overviewHTML(b) {
       ${ratings.length ? `<div style="margin-top:12px" class="subtle">Ratings: ${ratings.map(([k, v]) => `${esc(k)} <b style="color:var(--text)">${v}</b>`).join(' · ')}</div>` : ''}
       <div style="margin-top:8px" class="subtle">Matchmaking: ${esc(b.matchmaking || 'n/a')}</div>
       ${b.tournaments && b.tournaments !== 'off' ? `<div style="margin-top:4px" class="subtle">Team arenas: ${esc(b.tournaments)}</div>` : ''}
-      ${(b.arenas || []).length ? `<ul class="arenas">${b.arenas.map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> <span class="subtle">· ${esc(a.team)} · ${new Date(a.starts_at) > new Date() ? `starts ${esc(new Date(a.starts_at).toLocaleString())}` : `until ${esc(new Date(a.finishes_at).toLocaleTimeString())}`}</span></li>`).join('')}</ul>` : ''}
+      ${(b.arenas || []).length ? `<ul class="arenas">${b.arenas.map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> <span class="subtle">· ${esc(a.team)} · ${new Date(a.starts_at) > new Date() ? `starts ${esc(new Date(a.starts_at).toLocaleString())}` : `until ${esc(new Date(a.finishes_at).toLocaleTimeString())}`}</span> <button class="small danger" data-arena="${esc(a.id)}" data-arena-name="${esc(a.name)}">${ic('x')}Leave</button></li>`).join('')}</ul>` : ''}
     </div>
     <h3>Games in progress</h3>
     ${b.games.length ? `<div class="games">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
@@ -680,6 +680,10 @@ function sideToMove(g) {
 }
 
 function bindOverview(b) {
+  $$('[data-arena]').forEach((n) => n.onclick = () => {
+    if (!confirm(`Leave ${n.dataset.arenaName}? Auto-join won't rejoin it.`)) return;
+    act(() => api('POST', `/api/bots/${b.id}/arenas/${encodeURIComponent(n.dataset.arena)}/leave`, {}), 'Left arena');
+  });
   $$('[data-ch]').forEach((n) => n.onclick = () => act(() => api('POST', `/api/bots/${b.id}/challenges/${n.dataset.ch}/${n.dataset.act}`, {})));
   $$('[data-game-act]').forEach((n) => n.onclick = () => {
     const what = n.dataset.gameAct === 'reload-engine' ? `Reload the engine in game ${n.dataset.g}? A search in progress starts over.` : `${n.dataset.gameAct} game ${n.dataset.g}?`;
@@ -957,6 +961,7 @@ const SCHEMA = {
     { title: 'Team tournaments', open: true, fields: [
       ['tournaments.auto_join', 'Join team arenas automatically', 'bool', null, 'Lichess only lets bots into arenas whose creator allowed bots. The API token needs the tournament:write scope.'],
       ['tournaments.teams', 'Teams', 'lines', null, 'Team ids or links, one per line (lichess.org/team/<id>)'],
+      ['tournaments.join_within', 'Join arenas starting within (min)', 'int', null, 'Arenas further ahead are joined on a later check. 0 = no limit'],
       ['tournaments.join_started', 'Also join arenas already in progress', 'bool'],
       ['tournaments.match_challenge_settings', 'Only arenas this bot would accept as a challenge', 'bool', null, 'Same variants, speeds, modes and base/increment limits as the Challenges tab'],
       ['tournaments.withdraw_on_stop', 'Withdraw from arenas when the bot stops', 'bool', null, 'So lichess does not pair the bot while it is away'],

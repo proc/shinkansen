@@ -19,6 +19,7 @@ const (
 	arenaRetry      = 30 * time.Minute
 	authRetry       = time.Hour
 	arenaMinTimeOut = 3 * time.Minute // don't join an arena ending sooner
+	arenaRateWait   = 5 * time.Minute // least pause after a 429
 )
 
 // tourneys joins the bot's teams' Arena tournaments (config: tournaments).
@@ -30,7 +31,9 @@ type tourneys struct {
 	retryAt   map[string]time.Time // arena id -> no join attempt before
 	skipped   map[string]string    // arena id -> reason last logged
 	details   map[string]*lichess.ArenaDetails
-	authUntil time.Time // token lacks tournament:write: wait
+	left      map[string]bool // arenas left from the panel: never rejoined
+	authUntil time.Time       // token lacks tournament:write: wait
+	rateUntil time.Time       // lichess rate-limited us: wait
 	lastCheck time.Time
 	busy      bool
 	status    string
@@ -42,7 +45,7 @@ type joinedArena struct {
 }
 
 func newTourneys(b *Bot) *tourneys {
-	return &tourneys{b: b, joined: map[string]joinedArena{}, retryAt: map[string]time.Time{}, skipped: map[string]string{}, details: map[string]*lichess.ArenaDetails{}, status: "off"}
+	return &tourneys{b: b, joined: map[string]joinedArena{}, retryAt: map[string]time.Time{}, skipped: map[string]string{}, details: map[string]*lichess.ArenaDetails{}, left: map[string]bool{}, status: "off"}
 }
 
 func (t *tourneys) setStatus(s string) {
@@ -76,17 +79,21 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 	b := t.b
 	now := time.Now()
 	t.mu.Lock()
-	authWait := now.Before(t.authUntil)
+	authWait, rateWait := now.Before(t.authUntil), now.Before(t.rateUntil)
 	t.mu.Unlock()
 	if authWait {
 		t.setStatus("waiting: the token lacks the tournament:write scope")
+		return
+	}
+	if rateWait {
+		t.setStatus("waiting: rate limited by lichess")
 		return
 	}
 	seen := map[string]bool{}
 	for _, team := range cfg.Tournaments.Teams {
 		arenas, err := b.client.TeamArenas(ctx, team, 50)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || t.rateLimited(err) {
 				return
 			}
 			b.logf("warn", "tournaments: listing team %s arenas: %v", team, err)
@@ -109,6 +116,11 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 			delete(t.details, id)
 		}
 	}
+	for id := range t.left {
+		if !seen[id] {
+			delete(t.left, id)
+		}
+	}
 	t.mu.Unlock()
 	t.forgetFinished(now)
 	t.setStatus(t.summary())
@@ -124,8 +136,9 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 		t.joined[a.ID] = joinedArena{a: *a, team: t.joined[a.ID].team}
 	}
 	retry := time.Now().Before(t.retryAt[a.ID])
+	left := t.left[a.ID]
 	t.mu.Unlock()
-	if joined || retry || a.Status == lichess.ArenaFinished {
+	if joined || retry || left || a.Status == lichess.ArenaFinished {
 		return true
 	}
 	skip := func(reason string) bool {
@@ -152,7 +165,7 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 		}
 		var err error
 		if d, err = b.client.ArenaInfo(ctx, a.ID); err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || t.rateLimited(err) {
 				return false
 			}
 			t.mu.Lock()
@@ -190,6 +203,9 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	}
 	err := b.client.JoinArena(ctx, a.ID, battleTeam, a.Status == lichess.ArenaStarted)
 	if err != nil {
+		if t.rateLimited(err) {
+			return false
+		}
 		var he *lichess.HTTPError
 		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
 			t.mu.Lock()
@@ -217,6 +233,27 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	return true
 }
 
+// rateLimited reports whether err is a lichess rate limit; if so every
+// tournament request waits out the back-off (at least arenaRateWait).
+func (t *tourneys) rateLimited(err error) bool {
+	var he *lichess.HTTPError
+	wait := time.Duration(0)
+	switch {
+	case errors.As(err, &he) && he.Status == 429:
+		wait = he.RetryAfter
+	case errors.Is(err, lichess.ErrRateLimited):
+	default:
+		return false
+	}
+	wait = max(wait, arenaRateWait)
+	t.mu.Lock()
+	t.rateUntil = time.Now().Add(wait)
+	t.mu.Unlock()
+	t.b.logf("warn", "tournaments: rate limited by lichess, checking again in %s", wait.Round(time.Second))
+	t.setStatus("waiting: rate limited by lichess")
+	return true
+}
+
 // arenaSkipReason says why the bot should not join a, or "".
 func arenaSkipReason(cfg *config.Config, a *lichess.Arena, now time.Time) string {
 	tc, cc := cfg.Tournaments, cfg.Challenge
@@ -229,6 +266,8 @@ func arenaSkipReason(cfg *config.Config, a *lichess.Arena, now time.Time) string
 		return "already started"
 	case a.FinishesAt > 0 && a.Finishes().Sub(now) < arenaMinTimeOut:
 		return "about to finish"
+	case tc.JoinWithin > 0 && a.Starts().Sub(now) > time.Duration(tc.JoinWithin)*time.Minute:
+		return fmt.Sprintf("starts in more than %d minutes (tournaments.join_within)", tc.JoinWithin)
 	}
 	if !tc.MatchChallengeSettings {
 		return ""
@@ -311,6 +350,36 @@ func (t *tourneys) views(b *Bot) []TournamentView {
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].StartsAt.Before(out[k].StartsAt) })
 	return out
+}
+
+// leave withdraws from one joined arena at the user's request; auto-join
+// will not join it again.
+func (t *tourneys) leave(ctx context.Context, client *lichess.Client, id string) error {
+	t.mu.Lock()
+	j, ok := t.joined[id]
+	wasLeft := t.left[id]
+	t.left[id] = true // before withdrawing, so a check running now won't rejoin
+	t.mu.Unlock()
+	if !ok {
+		if !wasLeft {
+			t.mu.Lock()
+			delete(t.left, id)
+			t.mu.Unlock()
+		}
+		return fmt.Errorf("the bot is not in arena %s", id)
+	}
+	if err := client.WithdrawArena(ctx, id); err != nil {
+		t.mu.Lock()
+		delete(t.left, id)
+		t.mu.Unlock()
+		return err
+	}
+	t.mu.Lock()
+	delete(t.joined, id)
+	t.mu.Unlock()
+	t.b.logf("info", "Left arena %s: %s", j.a.FullName, arenaURL(t.b, id))
+	t.setStatus(t.summary())
+	return nil
 }
 
 // withdrawAll leaves every joined arena (bot stopping).

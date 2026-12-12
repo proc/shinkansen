@@ -639,6 +639,19 @@ func (b *Bot) CancelChallenge(ctx context.Context, id string) error {
 	return client.CancelChallenge(ctx, id)
 }
 
+// LeaveArena withdraws from a joined arena; auto-join won't rejoin it.
+func (b *Bot) LeaveArena(ctx context.Context, id string) error {
+	client := b.runningClient()
+	if client == nil || b.tourneys == nil {
+		return errors.New("bot is not running")
+	}
+	if err := b.tourneys.leave(ctx, client, id); err != nil {
+		return err
+	}
+	b.publishState()
+	return nil
+}
+
 func (b *Bot) onChallengeDeclined(c *lichess.Challenge) {
 	b.mu.Lock()
 	og := b.outgoing[c.ID]

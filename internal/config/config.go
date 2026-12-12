@@ -46,6 +46,9 @@ type TournamentConfig struct {
 	CheckPeriod int      `yaml:"check_period" json:"check_period"` // seconds
 	// JoinStarted also joins arenas already under way.
 	JoinStarted bool `yaml:"join_started" json:"join_started"`
+	// JoinWithin joins only arenas starting within this many minutes, so
+	// the bot neither queries nor joins arenas days ahead. 0 = no limit.
+	JoinWithin int `yaml:"join_within" json:"join_within"`
 	// MatchChallengeSettings joins only arenas this bot would accept as a
 	// challenge: variant, speed, mode and the base/increment limits.
 	MatchChallengeSettings bool `yaml:"match_challenge_settings" json:"match_challenge_settings"`
@@ -277,7 +280,7 @@ func Default() *Config {
 			GoodbyeSpectators: "Thanks for watching!",
 		},
 		Tournaments: TournamentConfig{
-			CheckPeriod: 300, JoinStarted: true, MatchChallengeSettings: true, WithdrawOnStop: true,
+			CheckPeriod: 300, JoinStarted: true, JoinWithin: 720, MatchChallengeSettings: true, WithdrawOnStop: true,
 		},
 		Matchmaking: MatchmakingConfig{
 			ChallengeVariant:     "random",
@@ -334,6 +337,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Tournaments.CheckPeriod < 60 {
 		c.Tournaments.CheckPeriod = 60 // lichess asks API clients not to poll hard
+	}
+	if c.Tournaments.JoinWithin < 0 {
+		c.Tournaments.JoinWithin = 0
 	}
 	c.Tournaments.Teams = normalizeTeams(c.Tournaments.Teams)
 	if c.Tournaments.AutoJoin && len(c.Tournaments.Teams) == 0 {

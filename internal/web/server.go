@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bots/{id}/engine/probe", s.auth(s.withBot(s.handleProbe)))
 	mux.HandleFunc("POST /api/bots/{id}/challenges", s.auth(s.withBot(s.handleSendChallenge)))
 	mux.HandleFunc("POST /api/bots/{id}/challenges/{cid}/{action}", s.auth(s.withBot(s.handleChallengeAction)))
+	mux.HandleFunc("POST /api/bots/{id}/arenas/{aid}/leave", s.auth(s.withBot(s.handleLeaveArena)))
 	mux.HandleFunc("POST /api/bots/{id}/games/{gid}/{action}", s.auth(s.withBot(s.handleGameAction)))
 
 	return securityHeaders(mux)
@@ -775,6 +776,14 @@ func (s *Server) handleChallengeAction(w http.ResponseWriter, r *http.Request, b
 		err = fmt.Errorf("unknown action %q", action)
 	}
 	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleLeaveArena(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	if err := b.LeaveArena(r.Context(), r.PathValue("aid")); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

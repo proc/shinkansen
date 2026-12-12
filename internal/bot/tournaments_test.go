@@ -27,6 +27,7 @@ func tournamentConfig() *config.Config {
 	cfg := config.Default()
 	cfg.Tournaments.AutoJoin = true
 	cfg.Tournaments.Teams = []string{"bots"}
+	cfg.Tournaments.JoinWithin = 180
 	return cfg
 }
 
@@ -50,12 +51,17 @@ func TestArenaSkipReason(t *testing.T) {
 		{arenaJSON("slow", 10, true, "standard", 3600, 0, true, time.Hour, ""), "over challenge.max_base"},
 		{arenaJSON("ending", 20, true, "standard", 180, 2, true, -58*time.Minute, ""), "about to finish"},
 		{arenaJSON("running", 20, true, "standard", 180, 2, true, -10*time.Minute, ""), ""},
+		{arenaJSON("later", 10, true, "standard", 180, 2, true, 5*time.Hour, ""), "tournaments.join_within"},
 	}
 	for _, c := range cases {
 		got := arenaSkipReason(cfg, parse(c.arena), now)
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: reason %q, want %q", c.arena[:16], got, c.want)
 		}
+	}
+	cfg.Tournaments.JoinWithin = 0
+	if got := arenaSkipReason(cfg, parse(cases[7].arena), now); got != "" {
+		t.Errorf("join_within 0 should not limit: %q", got)
 	}
 	cfg.Tournaments.JoinStarted = false
 	if got := arenaSkipReason(cfg, parse(cases[6].arena), now); got != "already started" {
@@ -70,12 +76,13 @@ func TestArenaSkipReason(t *testing.T) {
 
 // fakeArenas serves a team's arenas and records joins.
 type fakeArenas struct {
-	mu      sync.Mutex
-	arenas  []string
-	joins   []string // "id team pairMeAsap"
-	refuse  int      // HTTP status for joins, 0 = accept
-	listed  int
-	details int
+	mu           sync.Mutex
+	arenas       []string
+	joins        []string // "id team pairMeAsap"
+	refuse       int      // HTTP status for joins, 0 = accept
+	limitDetails bool     // answer detail reads with 429
+	listed       int
+	details      int
 	// arena ids whose entry conditions the bot fails
 	notMember map[string]bool
 	withdrw   []string
@@ -107,6 +114,10 @@ func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.details++
+		if f.limitDetails {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		for _, a := range f.arenas {
 			var m map[string]any
 			_ = json.Unmarshal([]byte(a), &m)
@@ -262,5 +273,57 @@ func TestTournamentWaitsForRoom(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.joins) != 0 {
 		t.Fatalf("joined with no free slot: %v", f.joins)
+	}
+}
+
+// Far-off arenas are neither read nor joined; a 429 stops the whole check.
+func TestTournamentJoinWindowAndRateLimit(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("far", 10, true, "standard", 180, 2, true, 3*24*time.Hour, ""),
+		arenaJSON("a1", 10, true, "standard", 180, 2, true, 30*time.Minute, ""),
+		arenaJSON("a2", 10, true, "standard", 180, 2, true, 40*time.Minute, ""),
+	}, limitDetails: true}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	cfg.Tournaments.JoinWithin = 60
+	b := tournamentBot(t, srv.URL, cfg)
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	details, listed := f.details, f.listed
+	f.mu.Unlock()
+	if details != 1 {
+		t.Fatalf("read details %d times, want 1 (stop at the first 429, skip far)", details)
+	}
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listed != listed || f.details != details {
+		t.Fatal("kept calling lichess while rate limited")
+	}
+	b.tourneys.mu.Lock()
+	defer b.tourneys.mu.Unlock()
+	if time.Until(b.tourneys.rateUntil) < 4*time.Minute || !strings.Contains(b.tourneys.status, "rate limited") {
+		t.Fatalf("rateUntil %v, status %q", b.tourneys.rateUntil, b.tourneys.status)
+	}
+}
+
+// Leaving from the panel withdraws once and auto-join does not rejoin.
+func TestTournamentLeave(t *testing.T) {
+	f := &fakeArenas{arenas: []string{arenaJSON("a1", 10, true, "standard", 180, 2, true, time.Hour, "")}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	b := tournamentBot(t, srv.URL, cfg)
+	b.tourneys.check(context.Background(), cfg)
+	if err := b.tourneys.leave(context.Background(), b.client, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tourneys.leave(context.Background(), b.client, "nope"); err == nil {
+		t.Error("left an arena the bot is not in")
+	}
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.joins) != 1 || len(f.withdrw) != 1 || len(b.tourneys.views(b)) != 0 {
+		t.Fatalf("joins %v, withdrawals %v", f.joins, f.withdrw)
 	}
 }
