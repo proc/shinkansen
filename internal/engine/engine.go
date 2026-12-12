@@ -255,3 +255,10 @@ type PonderReporter interface {
 type ThreadSetter interface {
 	SetThreads(n int) bool
 }
+
+// ThreadReporter is implemented by engines that know how many threads they
+// are searching with (0: unknown). Threads is safe to call from any
+// goroutine.
+type ThreadReporter interface {
+	Threads() int
+}

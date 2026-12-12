@@ -774,6 +774,10 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 		if pr, ok := eng.(engine.PonderReporter); ok {
 			pondering = pr.Pondering()
 		}
+		threads := 0
+		if tr, ok := eng.(engine.ThreadReporter); ok {
+			threads = tr.Threads()
+		}
 		mode := "idle"
 		var prefix []string
 		switch {
@@ -805,9 +809,10 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 			return statsFrom(in, mode, pos, prefix)
 		}
 		if mode == "idle" || (in.Depth == 0 && in.Nodes == 0) {
-			// Nothing new: keep the last numbers, just update the mode.
+			// Nothing new: keep the last numbers, just update the mode and
+			// the thread count.
 			g.mu.Lock()
-			if g.view_.Live == nil || g.view_.Live.Mode == mode {
+			if g.view_.Live == nil || (g.view_.Live.Mode == mode && g.view_.Live.Threads == threads) {
 				g.mu.Unlock()
 				continue
 			}
@@ -821,6 +826,7 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 		} else if st = safeStats(mode, prefix); st == nil {
 			continue
 		}
+		st.Threads = threads
 		if last != nil && reflect.DeepEqual(last, st) {
 			continue
 		}

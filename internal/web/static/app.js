@@ -655,6 +655,7 @@ function engineStatsHTML(st) {
       ${cell('speed', st.nps ? `${fmtCount(st.nps)}/s` : '–')}
       ${cell('time', st.time ? `${(st.time / 1000).toFixed(1)}s` : '–')}
       ${cell('hash', hashHTML(st.hashfull))}
+      ${st.threads ? cell('threads', st.threads) : ''}
       ${st.tbhits ? cell('tb hits', fmtCount(st.tbhits)) : ''}
     </div>
     ${st.pv && st.pv.length ? `<div class="estat-pv"><span class="l">pv</span> ${esc(st.pv.join(' '))}</div>` : ''}

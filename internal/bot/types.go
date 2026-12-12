@@ -177,5 +177,6 @@ type EngineStats struct {
 	TimeMs     int64    `json:"time,omitempty"`
 	HashFull   int      `json:"hashfull,omitempty"`
 	TBHits     int64    `json:"tbhits,omitempty"`
+	Threads    int      `json:"threads,omitempty"` // threads the engine searches with now
 	PV         []string `json:"pv,omitempty"`
 }

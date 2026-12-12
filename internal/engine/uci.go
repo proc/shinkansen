@@ -70,6 +70,20 @@ func (e *uciEngine) SetThreads(n int) bool {
 	return true
 }
 
+// Threads is the thread count the engine is searching with now: the one it
+// was last told, which lags behind SetThreads while a search is in the way.
+// 0 means unknown (no Threads option). Safe from any goroutine.
+func (e *uciEngine) Threads() int {
+	if _, ok := e.opts["threads"]; !ok {
+		return 0
+	}
+	if n := e.threadsSet.Load(); n > 0 {
+		return int(n)
+	}
+	n, _ := strconv.Atoi(optionValue(e.configuredThreads()))
+	return n
+}
+
 // syncThreads applies a pending thread count unless a search is running;
 // that search applies it itself when it ends.
 func (e *uciEngine) syncThreads() {

@@ -79,13 +79,22 @@ func TestSetThreadsIdle(t *testing.T) {
 	if !e.SetThreads(6) {
 		t.Fatal("engine with a Threads option should accept SetThreads")
 	}
+	if e.Threads() != 2 {
+		t.Fatalf("Threads() = %d before any change, want the configured 2", e.Threads())
+	}
 	waitSent(t, sent, "setoption name Threads value 2", "setoption name Threads value 6")
+	if e.syncThreads(); e.Threads() != 6 {
+		t.Fatalf("Threads() = %d, want 6", e.Threads())
+	}
 	// Above the option's maximum: clamped.
 	e.SetThreads(64)
 	waitSent(t, sent, "setoption name Threads value 6", "setoption name Threads value 8")
 	// 0 restores the configured value.
 	e.SetThreads(0)
 	waitSent(t, sent, "setoption name Threads value 8", "setoption name Threads value 2")
+	if e.syncThreads(); e.Threads() != 2 {
+		t.Fatalf("Threads() = %d after restoring, want 2", e.Threads())
+	}
 }
 
 // While the engine ponders, a new thread count stops the ponder search, sets
