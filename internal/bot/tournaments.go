@@ -15,6 +15,9 @@ import (
 
 // Joining arenas is retried after a refusal no sooner than this; a token
 // without the tournament:write scope is retried after authRetry.
+// detailGap spaces arena page reads; a var so tests can shorten it.
+var detailGap = 2 * time.Second
+
 const (
 	arenaRetry      = 30 * time.Minute
 	authRetry       = time.Hour
@@ -26,17 +29,18 @@ const (
 type tourneys struct {
 	b *Bot
 
-	mu        sync.Mutex
-	joined    map[string]joinedArena
-	retryAt   map[string]time.Time // arena id -> no join attempt before
-	skipped   map[string]string    // arena id -> reason last logged
-	details   map[string]*lichess.ArenaDetails
-	left      map[string]bool // arenas left from the panel: never rejoined
-	authUntil time.Time       // token lacks tournament:write: wait
-	rateUntil time.Time       // lichess rate-limited us: wait
-	lastCheck time.Time
-	busy      bool
-	status    string
+	mu         sync.Mutex
+	joined     map[string]joinedArena
+	retryAt    map[string]time.Time // arena id -> no join attempt before
+	skipped    map[string]string    // arena id -> reason last logged
+	details    map[string]*lichess.ArenaDetails
+	left       map[string]bool // arenas left from the panel: never rejoined
+	authUntil  time.Time       // token lacks tournament:write: wait
+	rateUntil  time.Time       // lichess rate-limited us: wait
+	lastCheck  time.Time
+	lastDetail time.Time // last arena page read, for pacing
+	busy       bool
+	status     string
 }
 
 type joinedArena struct {
@@ -151,17 +155,15 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 		}
 		return true
 	}
-	// The team arena list leaves out botsAllowed and the entry conditions:
-	// they come from the arena's own page, fetched once for arenas that
-	// pass every other rule.
+	// The team arena list leaves out botsAllowed, the entry conditions and
+	// whether the bot is already in: they come from the arena's own page,
+	// read once per arena and paced so lichess doesn't rate-limit us.
 	t.mu.Lock()
 	d := t.details[a.ID]
 	t.mu.Unlock()
 	if d == nil {
-		probe := *a
-		probe.BotsAllowed = true
-		if reason := arenaSkipReason(cfg, &probe, time.Now()); reason != "" {
-			return skip(reason)
+		if !t.pace(ctx) {
+			return false
 		}
 		var err error
 		if d, err = b.client.ArenaInfo(ctx, a.ID); err != nil {
@@ -177,6 +179,16 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 		t.mu.Lock()
 		t.details[a.ID] = d
 		t.mu.Unlock()
+		if d.Joined(b.username()) {
+			// Joined earlier (another run, or by hand): track it so the
+			// panel lists it and it can be left.
+			t.mu.Lock()
+			t.joined[a.ID] = joinedArena{a: *a, team: team}
+			t.mu.Unlock()
+			b.logf("info", "Already in arena %s of team %s: %s", a.FullName, team, arenaURL(b, a.ID))
+			b.publishState()
+			return true
+		}
 	}
 	a.BotsAllowed = d.BotsAllowed
 	a.Private = a.Private || d.Private
@@ -231,6 +243,23 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	b.logf("info", "Joined arena %s of team %s, %s: %s", a.FullName, team, when, arenaURL(b, a.ID))
 	b.publishState()
 	return true
+}
+
+// pace spaces out arena page reads (detailGap apart); false if ctx ended.
+func (t *tourneys) pace(ctx context.Context) bool {
+	t.mu.Lock()
+	wait := time.Until(t.lastDetail.Add(detailGap))
+	t.lastDetail = time.Now().Add(max(wait, 0))
+	t.mu.Unlock()
+	if wait <= 0 {
+		return true
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	}
 }
 
 // rateLimited reports whether err is a lichess rate limit; if so every

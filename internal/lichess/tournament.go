@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -51,6 +52,31 @@ type ArenaDetails struct {
 			Verdict   string `json:"verdict"`
 		} `json:"list"`
 	} `json:"verdicts,omitempty"`
+	// Me is set when the requesting account is in the arena.
+	Me *struct {
+		Withdraw bool `json:"withdraw"`
+	} `json:"me,omitempty"`
+	Standing struct {
+		Players []struct {
+			Name     string `json:"name"`
+			Withdraw bool   `json:"withdraw"`
+		} `json:"players"`
+	} `json:"standing"`
+}
+
+// Joined reports whether username is in the arena (and not withdrawn):
+// from "me" when the token's account is asking, else the first standings
+// page.
+func (d *ArenaDetails) Joined(username string) bool {
+	if d.Me != nil {
+		return !d.Me.Withdraw
+	}
+	for _, p := range d.Standing.Players {
+		if username != "" && strings.EqualFold(p.Name, username) {
+			return !p.Withdraw
+		}
+	}
+	return false
 }
 
 // Refusals lists the entry conditions the requesting account fails.

@@ -85,7 +85,9 @@ type fakeArenas struct {
 	details      int
 	// arena ids whose entry conditions the bot fails
 	notMember map[string]bool
-	withdrw   []string
+	// arena ids the bot is already in
+	member  map[string]bool
+	withdrw []string
 }
 
 func (f *fakeArenas) server(t *testing.T) *httptest.Server {
@@ -129,12 +131,16 @@ func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 			if f.notMember[r.PathValue("id")] {
 				verdict = "Must be in team X"
 			}
-			out, _ := json.Marshal(map[string]any{
+			resp := map[string]any{
 				"id": m["id"], "botsAllowed": bots, "variant": "standard",
 				"verdicts": map[string]any{"accepted": verdict == "ok", "list": []map[string]string{
 					{"condition": "Must be in team X", "verdict": verdict},
 				}},
-			})
+			}
+			if f.member[r.PathValue("id")] {
+				resp["me"] = map[string]any{"rank": 1}
+			}
+			out, _ := json.Marshal(resp)
 			_, _ = w.Write(out)
 			return
 		}
@@ -164,6 +170,9 @@ func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 }
 
 func tournamentBot(t *testing.T, srvURL string, cfg *config.Config) *Bot {
+	gap := detailGap
+	detailGap = 0
+	t.Cleanup(func() { detailGap = gap })
 	b := New("t", cfg, NewHub())
 	b.client = lichess.New(srvURL, "tok")
 	b.games = map[string]*gameRunner{}
@@ -203,13 +212,12 @@ func TestTournamentAutoJoin(t *testing.T) {
 		t.Error("a running joined arena should pause matchmaking")
 	}
 
-	// Details are read only for arenas passing the list's own filters
-	// (not "old" or "atomic"), and only once.
+	// Details are read once for every arena not finished.
 	f.mu.Lock()
 	details := f.details
 	f.mu.Unlock()
-	if details != 5 {
-		t.Fatalf("read details of %d arenas, want 5", details)
+	if details != 6 {
+		t.Fatalf("read details of %d arenas, want 6", details)
 	}
 
 	// A second check does not join again.
@@ -220,7 +228,7 @@ func TestTournamentAutoJoin(t *testing.T) {
 	if n != 3 {
 		t.Fatalf("rejoined: %d joins", n)
 	}
-	if details != 5 {
+	if details != 6 {
 		t.Fatalf("re-read details: %d", details)
 	}
 
@@ -325,5 +333,44 @@ func TestTournamentLeave(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.joins) != 1 || len(f.withdrw) != 1 || len(b.tourneys.views(b)) != 0 {
 		t.Fatalf("joins %v, withdrawals %v", f.joins, f.withdrw)
+	}
+}
+
+// Arenas joined before (another run, by hand) are tracked, even far ones
+// auto-join would not pick, so the panel can leave them.
+func TestTournamentAdoptsJoined(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("far", 10, true, "standard", 180, 2, true, 5*24*time.Hour, ""),
+		arenaJSON("farOut", 10, true, "standard", 180, 2, true, 6*24*time.Hour, ""),
+	}, member: map[string]bool{"far": true}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	b := tournamentBot(t, srv.URL, cfg)
+	b.tourneys.check(context.Background(), cfg)
+	v := b.tourneys.views(b)
+	if len(v) != 1 || v[0].ID != "far" {
+		t.Fatalf("views = %+v", v)
+	}
+	if err := b.tourneys.leave(context.Background(), b.client, "far"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.joins) != 0 || len(f.withdrw) != 1 {
+		t.Fatalf("joins %v, withdrawals %v", f.joins, f.withdrw)
+	}
+}
+
+func TestTournamentPace(t *testing.T) {
+	tr := newTourneys(nil)
+	gap := detailGap
+	detailGap = 50 * time.Millisecond
+	defer func() { detailGap = gap }()
+	start := time.Now()
+	for range 3 {
+		tr.pace(context.Background())
+	}
+	if el := time.Since(start); el < 100*time.Millisecond {
+		t.Fatalf("3 paced reads took %v", el)
 	}
 }
