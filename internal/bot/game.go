@@ -728,7 +728,14 @@ func (g *gameRunner) recordMoveInfo(res *engine.Result) {
 		v.Depth, v.NPS = in.Depth, in.NPS
 		v.PV = in.PV
 		if in.Source == "" || in.Source == "engine" {
-			v.Live = statsFrom(in, "idle", pos, nil)
+			st := statsFrom(in, "idle", pos, nil)
+			// The move's info has only the search figures: keep what the
+			// poller adds (pollEngineStats), or the card loses them until
+			// its next change.
+			if v.Live != nil {
+				st.Threads, st.Telemetry = v.Live.Threads, v.Live.Telemetry
+			}
+			v.Live = st
 		}
 	})
 	// Search statistics go to the live engine panel, not the activity log.
@@ -756,7 +763,6 @@ func (g *gameRunner) setLiveEngine(e engine.Engine) {
 func (g *gameRunner) pollEngineStats(ctx context.Context) {
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
-	var last *EngineStats
 	for {
 		select {
 		case <-ctx.Done():
@@ -812,7 +818,9 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 				}
 			}()
 			st = statsFrom(in, mode, pos, prefix)
-			st.Telemetry = telemetryView(tel, pos, prefix, nil)
+			// A search's first telemetry comes a moment after its first
+			// info: until then the card keeps the last search's rows.
+			st.Telemetry = telemetryView(tel, pos, prefix, g.liveTelemetry())
 			return st
 		}
 		if mode == "idle" || (in.Depth == 0 && in.Nodes == 0) {
@@ -839,10 +847,14 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 			continue
 		}
 		st.Threads = threads
-		if last != nil && reflect.DeepEqual(last, st) {
+		// Compare with what the card shows, not with what this loop sent
+		// last: the view is also written after each move (recordMoveInfo).
+		g.mu.Lock()
+		same := reflect.DeepEqual(g.view_.Live, st)
+		g.mu.Unlock()
+		if same {
 			continue
 		}
-		last = st
 		g.updateView(func(v *GameView) {
 			v.Live = st
 			if st.Eval != "" {
