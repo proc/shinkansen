@@ -149,6 +149,31 @@ func (e *uciEngine) Options() []Option {
 	return out
 }
 
+// SetOpponent sends UCI_Opponent ("title rating computer|human name", each
+// "none" when unknown) and UCI_RatingAdv (our rating less theirs) to an engine
+// that has those options; engines use them to judge how welcome a draw is.
+func (e *uciEngine) SetOpponent(opp Opponent, ownRating int) {
+	if _, ok := e.opts["uci_opponent"]; ok {
+		title, rating, kind, name := "none", "none", "human", opp.Name
+		if opp.Title != "" {
+			title = opp.Title
+		}
+		if opp.Rating > 0 {
+			rating = fmt.Sprint(opp.Rating)
+		}
+		if opp.Bot {
+			kind = "computer"
+		}
+		if name == "" {
+			name = "none"
+		}
+		e.setOption("UCI_Opponent", strings.Join([]string{title, rating, kind, name}, " "))
+	}
+	if _, ok := e.opts["uci_ratingadv"]; ok && ownRating > 0 && opp.Rating > 0 {
+		e.setOption("UCI_RatingAdv", ownRating-opp.Rating)
+	}
+}
+
 func (e *uciEngine) NewGame(variant string) error {
 	e.StopPondering()
 	if _, ok := e.opts["uci_variant"]; ok {

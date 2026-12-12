@@ -68,6 +68,6 @@ func ListOptions(cfg config.EngineConfig) (*OptionList, error) {
 
 // ManagedOptions are set by the bot itself per game, so the editor shows
 // them as read-only. Ponder is driven by engine.ponder.
-var ManagedOptions = []string{"UCI_Chess960", "UCI_Variant", "UCI_AnalyseMode", "UCI_Opponent", "UCI_EngineAbout"}
+var ManagedOptions = []string{"UCI_Chess960", "UCI_Variant", "UCI_AnalyseMode", "UCI_Opponent", "UCI_RatingAdv", "UCI_EngineAbout"}
 
 func init() { sort.Strings(ManagedOptions) }

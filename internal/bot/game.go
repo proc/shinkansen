@@ -333,6 +333,17 @@ func (g *gameRunner) startEngine(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("starting engine: %w", err)
 	}
+	// Tell an engine that wants to know who it is playing, and the rating gap.
+	if s, ok := eng.(engine.OpponentSetter); ok {
+		opp, me := g.full.Black, g.full.White
+		if g.me != "white" {
+			opp, me = g.full.White, g.full.Black
+		}
+		s.SetOpponent(engine.Opponent{
+			Name: opp.PlainName(), Title: opp.Title, Rating: opp.Rating,
+			Bot: opp.Title == "BOT" || opp.AILevel > 0,
+		}, me.Rating)
+	}
 	if err := eng.NewGame(g.full.Variant.Key); err != nil {
 		eng.Quit()
 		return err

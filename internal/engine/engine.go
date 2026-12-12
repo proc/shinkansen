@@ -133,6 +133,20 @@ type Engine interface {
 	Quit()
 }
 
+// Opponent is the other player of a game, as told to the engine.
+type Opponent struct {
+	Name   string
+	Title  string
+	Rating int
+	Bot    bool
+}
+
+// OpponentSetter is implemented by engines that can be told who they are
+// playing. ownRating is the bot's rating in the game's speed (0: unknown).
+type OpponentSetter interface {
+	SetOpponent(opp Opponent, ownRating int)
+}
+
 // Logger receives engine diagnostics (stderr, info strings, protocol errors).
 type Logger func(format string, args ...any)
 
