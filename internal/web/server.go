@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -356,7 +357,11 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 // settingsView is the server-wide settings plus current usage.
 func (s *Server) settingsView() map[string]any {
 	used, _ := s.mgr.GameSlots()
-	return map[string]any{"max_games": s.mgr.Settings().MaxGames, "games_in_use": used}
+	set := s.mgr.Settings()
+	return map[string]any{
+		"max_games": set.MaxGames, "games_in_use": used,
+		"share_threads": set.ShareThreads, "threads": set.Threads, "cpu_cores": runtime.NumCPU(),
+	}
 }
 
 // handleLatency returns recent move lag samples across all bots.

@@ -51,6 +51,17 @@ shinkansen must run with `-behind-proxy` (the systemd unit already passes it). I
 address from `X-Forwarded-For` for login rate limiting and marks the login cookie `Secure`. Those headers are
 only trusted on connections from localhost, so keep `-listen 127.0.0.1:8080`.
 
+## Sharing threads between games
+
+On a machine with few cores, turn on **Share engine threads between games** (user menu → Server settings).
+The machine's threads are then split between all games being played, across every bot: one game searches
+with all of them, two games get half each, three a third each, and so on, never less than one. The split is
+redone whenever a game starts or ends, and each engine is sent a new `Threads` value mid-game: at once if it
+is idle or pondering (the ponder search is restarted), otherwise as soon as it has played its move. While
+sharing is on it replaces the `Threads` value in each bot's engine options. **Threads to share** defaults to
+every CPU core; set it lower to leave cores free. Only UCI engines with a `Threads` option take part; any
+other engine is counted as using one thread.
+
 ## Security
 
 Anyone who can log in can make the server run any executable, because the engine path is configurable.

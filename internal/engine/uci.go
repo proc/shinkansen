@@ -33,6 +33,90 @@ type uciEngine struct {
 	infoStrings sync.Map // "info string" lines already logged
 	// ponderNow mirrors pondering for readers outside the search lock.
 	ponderNow atomic.Bool
+	// ponderGo is the go command of the running ponder search, kept so the
+	// search can be restarted after a change of thread count.
+	ponderGo string
+
+	// Thread sharing (see SetThreads). threadsWant is the thread count asked
+	// for and threadsSet the one the engine was last told; 0 is the engine's
+	// configured count. They differ while a search is in the way.
+	threadsWant atomic.Int64
+	threadsSet  atomic.Int64
+}
+
+// SetThreads changes how many threads the engine searches with (0: back to
+// its configured count) and reports whether the engine has a Threads option.
+// UCI only allows setoption while the engine is not searching, so the change
+// takes effect at once if the engine is idle or pondering (the ponder search
+// is stopped and started again), and otherwise as soon as the running search
+// has produced its move. Safe from any goroutine; does not block.
+func (e *uciEngine) SetThreads(n int) bool {
+	o, ok := e.opts["threads"]
+	if !ok || o.Type != "spin" {
+		return false
+	}
+	if n > 0 {
+		if lo, err := strconv.Atoi(o.Min); err == nil && n < lo {
+			n = lo
+		}
+		if hi, err := strconv.Atoi(o.Max); err == nil && n > hi {
+			n = hi
+		}
+	}
+	e.threadsWant.Store(int64(n))
+	if int64(n) != e.threadsSet.Load() {
+		go e.syncThreads()
+	}
+	return true
+}
+
+// syncThreads applies a pending thread count unless a search is running;
+// that search applies it itself when it ends.
+func (e *uciEngine) syncThreads() {
+	if !e.smu.TryLock() {
+		return
+	}
+	defer e.smu.Unlock()
+	e.syncThreadsLocked()
+}
+
+// syncThreadsLocked tells the engine the thread count last asked for, if it
+// has not been told yet. The caller holds smu and no search other than a
+// ponder search is running.
+func (e *uciEngine) syncThreadsLocked() {
+	want := e.threadsWant.Load()
+	if want == e.threadsSet.Load() || !e.p.alive() {
+		return
+	}
+	var v any = want
+	if want == 0 {
+		v = e.configuredThreads()
+	}
+	repondering := e.pondering
+	if repondering {
+		e.stopPonderLocked()
+	}
+	e.setOption("Threads", v)
+	e.threadsSet.Store(want)
+	e.log("engine threads set to %v", v)
+	if repondering && e.p.alive() {
+		e.resetInfo()
+		_ = e.p.send(e.ponderKey)
+		_ = e.p.send(e.ponderGo)
+		e.pondering = true
+		e.ponderNow.Store(true)
+	}
+}
+
+// configuredThreads is the Threads value from the bot's engine options, or
+// the engine's own default.
+func (e *uciEngine) configuredThreads() any {
+	for k, v := range e.cfg.UCIOptions {
+		if strings.EqualFold(k, "threads") {
+			return v
+		}
+	}
+	return e.opts["threads"].Default
 }
 
 // Pondering reports whether the engine is searching on the opponent's time.
@@ -176,6 +260,7 @@ func (e *uciEngine) SetOpponent(opp Opponent, ownRating int) {
 
 func (e *uciEngine) NewGame(variant string) error {
 	e.StopPondering()
+	e.syncThreads()
 	if _, ok := e.opts["uci_variant"]; ok {
 		e.setOption("UCI_Variant", uciVariantName(variant))
 	} else if variant != "" && variant != "standard" && variant != "fromPosition" && variant != "chess960" {
@@ -242,7 +327,14 @@ func max64(a, b int64) int64 {
 
 func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, error) {
 	e.smu.Lock()
-	defer e.smu.Unlock()
+	defer func() {
+		e.smu.Unlock()
+		// A thread count asked for just after this search's last chance to
+		// apply it would otherwise wait for the next move.
+		if e.threadsWant.Load() != e.threadsSet.Load() {
+			go e.syncThreads()
+		}
+	}()
 	if !e.p.alive() {
 		return nil, ErrEngineDied
 	}
@@ -266,6 +358,7 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		if e.pondering {
 			e.stopPonderLocked()
 		}
+		e.syncThreadsLocked()
 		e.resetInfo()
 		_ = e.p.send(key)
 		_ = e.p.send(goCommand(liveLimits(req, time.Since(start).Milliseconds()), false, req.SearchMoves))
@@ -278,6 +371,9 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 	if res.Move == "" || res.Move == "(none)" || res.Move == "0000" {
 		return nil, errors.New("engine returned no move")
 	}
+	// The engine is idle between its move and the ponder search: the one
+	// moment in a run of ponder hits when its thread count can change.
+	e.syncThreadsLocked()
 
 	if req.Ponder && res.PonderMove != "" {
 		moves := append(append([]string{}, req.Moves...), res.Move, res.PonderMove)
@@ -287,8 +383,9 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		// Stats shown from here on belong to the ponder search.
 		e.resetInfo()
 		l := ponderLimits(req, time.Since(start).Milliseconds())
+		e.ponderGo = goCommand(l, true, nil)
 		_ = e.p.send(e.ponderKey)
-		_ = e.p.send(goCommand(l, true, nil))
+		_ = e.p.send(e.ponderGo)
 	}
 	return res, nil
 }

@@ -8,6 +8,13 @@ type Settings struct {
 	// being overloaded; 0 means no limit. A bot's own challenge.concurrency
 	// still applies within it.
 	MaxGames int `json:"max_games"`
+	// ShareThreads splits the machine's threads between the engines of all
+	// games being played: a lone game searches with every thread, two games
+	// with half each, and so on. It overrides each engine's own Threads
+	// option while on. Threads is how many to share; 0 means one per CPU
+	// core.
+	ShareThreads bool `json:"share_threads"`
+	Threads      int  `json:"threads"`
 }
 
 // slots enforces Settings.MaxGames. A bot taking on a game (accepting a

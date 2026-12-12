@@ -1695,11 +1695,16 @@ function settingsModal() {
     <div class="row"><label for="setMax">Max games at once, all bots together</label>
       <input id="setMax" type="number" min="0" step="1" value="${cur}">
       <div class="help">Keeps the machine from being overloaded: no bot accepts a challenge, sends a matchmaking challenge or picks up a correspondence game while this many are in use. 0 means no limit. Each bot's own concurrency setting still applies. Games already running are never stopped, and challenges you send or accept by hand are allowed through.</div></div>
+    <div class="row"><label><input id="setShare" type="checkbox" ${S.settings?.share_threads ? 'checked' : ''}> Share engine threads between games</label>
+      <div class="help">Splits the machine's threads between all games being played, across every bot: one game searches with all of them, two games get half each, three a third each, and so on (never less than one). The split is redone whenever a game starts or ends, and engines are told mid-game. While this is on it replaces each engine's own Threads option. Applies to UCI engines with a Threads option.</div></div>
+    <div class="row"><label for="setThreads">Threads to share</label>
+      <input id="setThreads" type="number" min="0" step="1" value="${S.settings?.threads || 0}">
+      <div class="help">0 uses every CPU core (this machine has ${S.settings?.cpu_cores || '?'}). Set a lower number to leave cores free.</div></div>
     <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="setGo">${ic('save')}Save</button></div>`, (m, close) => {
     $('#setGo', m).onclick = async () => {
-      const n = Number($('#setMax', m).value);
-      if (!Number.isInteger(n) || n < 0) { toast('Enter a whole number, 0 or more', 'err'); return; }
-      const res = await act(() => api('PUT', '/api/settings', { max_games: n }), 'Settings saved');
+      const n = Number($('#setMax', m).value), th = Number($('#setThreads', m).value);
+      if (!Number.isInteger(n) || n < 0 || !Number.isInteger(th) || th < 0) { toast('Enter a whole number, 0 or more', 'err'); return; }
+      const res = await act(() => api('PUT', '/api/settings', { max_games: n, share_threads: $('#setShare', m).checked, threads: th }), 'Settings saved');
       if (res) { S.settings = res; renderTopbar(); close(); }
     };
   });

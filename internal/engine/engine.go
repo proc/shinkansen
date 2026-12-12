@@ -248,3 +248,10 @@ const StartFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 type PonderReporter interface {
 	Pondering() bool
 }
+
+// ThreadSetter is implemented by engines whose number of search threads can
+// be changed while a game is on. SetThreads(0) restores the configured
+// count. It reports whether the engine can do it at all.
+type ThreadSetter interface {
+	SetThreads(n int) bool
+}

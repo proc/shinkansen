@@ -1,0 +1,115 @@
+package bot
+
+import (
+	"runtime"
+	"sync"
+
+	"shinkansen/internal/engine"
+)
+
+// threadPool shares the machine's cores between the engines of all games
+// being played, across every bot (Settings.ShareThreads). One game gets every
+// thread; two get half each; and so on, never less than one. The split is
+// redone whenever a game's engine starts or quits, and each engine is told
+// its new thread count, which it takes up as soon as its search allows (see
+// engine.ThreadSetter).
+//
+// An engine whose thread count cannot be set (XBoard, homemade, a UCI engine
+// with no Threads option) is counted as using one thread; the others share
+// the rest.
+//
+// A nil threadPool does nothing.
+type threadPool struct {
+	mu      sync.Mutex
+	share   bool
+	total   int // threads to share; 0: one per CPU core
+	members []*threadMember
+}
+
+type threadMember struct {
+	eng   engine.Engine
+	set   engine.ThreadSetter // nil: thread count cannot be set
+	given int                 // threads last given; 0: the engine's configured count
+}
+
+// join adds a game's engine, just started, to the pool.
+func (p *threadPool) join(eng engine.Engine) {
+	if p == nil {
+		return
+	}
+	m := &threadMember{eng: eng}
+	// SetThreads(0) changes nothing on a new engine; it only says whether
+	// the engine has a thread count to set.
+	if ts, ok := eng.(engine.ThreadSetter); ok && ts.SetThreads(0) {
+		m.set = ts
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.members = append(p.members, m)
+	p.rebalanceLocked()
+}
+
+// leave removes an engine that is about to quit.
+func (p *threadPool) leave(eng engine.Engine) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, m := range p.members {
+		if m.eng == eng {
+			p.members = append(p.members[:i], p.members[i+1:]...)
+			p.rebalanceLocked()
+			return
+		}
+	}
+}
+
+// configure turns sharing on or off and sets the threads to share.
+func (p *threadPool) configure(share bool, total int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.share, p.total = share, total
+	p.rebalanceLocked()
+}
+
+func (p *threadPool) rebalanceLocked() {
+	var settable []*threadMember
+	for _, m := range p.members {
+		if m.set != nil {
+			settable = append(settable, m)
+		}
+	}
+	var shares []int
+	if p.share {
+		total := p.total
+		if total <= 0 {
+			total = runtime.NumCPU()
+		}
+		shares = splitThreads(total-(len(p.members)-len(settable)), len(settable))
+	}
+	for i, m := range settable {
+		n := 0 // sharing off: back to the engine's configured count
+		if shares != nil {
+			n = shares[i]
+		}
+		if m.given != n {
+			m.given = n
+			m.set.SetThreads(n)
+		}
+	}
+}
+
+// splitThreads divides total threads between n engines as evenly as it can:
+// each gets at least one, and any remainder goes to the first ones (the
+// games that started earliest).
+func splitThreads(total, n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = max(total/n, 1)
+		if total/n >= 1 && i < total%n {
+			out[i]++
+		}
+	}
+	return out
+}

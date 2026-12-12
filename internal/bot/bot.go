@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.2.1"
+const Version = "1.3.0"
 
 type Bot struct {
 	id  string
@@ -64,6 +64,9 @@ type Bot struct {
 	// slots is the server-wide game limit shared with the other bots (nil:
 	// none). Set once by the manager.
 	slots *slots
+	// threads shares the machine's threads between all games' engines (nil:
+	// every engine keeps its configured count).
+	threads *threadPool
 }
 
 type queuedChallenge struct {

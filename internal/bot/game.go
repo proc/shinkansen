@@ -146,7 +146,7 @@ func (g *gameRunner) run(ctx context.Context) {
 	defer close(g.done)
 	defer func() {
 		if g.eng != nil {
-			g.eng.Quit()
+			g.quitEngine()
 		}
 	}()
 	defer func() {
@@ -333,6 +333,8 @@ func (g *gameRunner) startEngine(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("starting engine: %w", err)
 	}
+	// From here the engine has its share of the machine's threads.
+	g.b.threads.join(eng)
 	// Tell an engine that wants to know who it is playing, and the rating gap.
 	if s, ok := eng.(engine.OpponentSetter); ok {
 		opp, me := g.full.Black, g.full.White
@@ -345,6 +347,7 @@ func (g *gameRunner) startEngine(cfg *config.Config) error {
 		}, me.Rating)
 	}
 	if err := eng.NewGame(g.full.Variant.Key); err != nil {
+		g.b.threads.leave(eng)
 		eng.Quit()
 		return err
 	}
@@ -355,6 +358,14 @@ func (g *gameRunner) startEngine(cfg *config.Config) error {
 	g.b.mu.Unlock()
 	g.updateView(func(v *GameView) { v.Engine = eng.Name() })
 	return nil
+}
+
+// quitEngine quits the game's engine and hands its threads back to the
+// other games.
+func (g *gameRunner) quitEngine() {
+	g.b.threads.leave(g.eng)
+	g.eng.Quit()
+	g.eng = nil
 }
 
 // requestReload asks the game loop to restart the engine with the bot's
@@ -386,8 +397,7 @@ func (g *gameRunner) reloadEngine() {
 	g.logf("info", "Reloading engine")
 	if g.eng != nil {
 		g.setLiveEngine(nil)
-		g.eng.Quit()
-		g.eng = nil
+		g.quitEngine()
 	}
 	if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
 		g.logf("error", "reloading engine: %v", err)
@@ -1078,8 +1088,7 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 	if err != nil {
 		if errors.Is(err, engine.ErrEngineDied) {
 			g.logf("error", "engine died; restarting")
-			g.eng.Quit()
-			g.eng = nil
+			g.quitEngine()
 			if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
 				return nil, err
 			}

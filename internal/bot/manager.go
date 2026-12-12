@@ -27,38 +27,54 @@ type Manager struct {
 	mu   sync.Mutex
 	bots map[string]*Bot
 
-	slots *slots
+	slots   *slots
+	threads *threadPool
+
+	settingsMu sync.Mutex
+	settings   Settings
 }
 
 func NewManager(store Persister) *Manager {
 	m := &Manager{Hub: NewHub(), store: store, bots: map[string]*Bot{}}
 	m.slots = &slots{bots: m.List}
+	m.threads = &threadPool{}
 	if s, err := store.LoadSettings(); err == nil {
-		m.slots.max = max(s.MaxGames, 0)
+		s.MaxGames, s.Threads = max(s.MaxGames, 0), max(s.Threads, 0)
+		m.settings = s
+		m.slots.max = s.MaxGames
+		m.threads.configure(s.ShareThreads, s.Threads)
 	}
 	return m
 }
 
 // Settings returns the server-wide settings.
 func (m *Manager) Settings() Settings {
-	m.slots.mu.Lock()
-	defer m.slots.mu.Unlock()
-	return Settings{MaxGames: m.slots.max}
+	m.settingsMu.Lock()
+	defer m.settingsMu.Unlock()
+	return m.settings
 }
 
 // SetSettings saves and applies server-wide settings. Lowering MaxGames
 // below the games now running ends none of them: no new ones start until
-// there is room.
+// there is room. A change to thread sharing reaches the games being played
+// too.
 func (m *Manager) SetSettings(s Settings) error {
 	if s.MaxGames < 0 {
 		return errors.New("max games must be 0 (no limit) or more")
 	}
+	if s.Threads < 0 {
+		return errors.New("threads must be 0 (one per CPU core) or more")
+	}
+	m.settingsMu.Lock()
+	defer m.settingsMu.Unlock()
 	if err := m.store.SaveSettings(s); err != nil {
 		return err
 	}
+	m.settings = s
 	m.slots.mu.Lock()
 	m.slots.max = s.MaxGames
 	m.slots.mu.Unlock()
+	m.threads.configure(s.ShareThreads, s.Threads)
 	m.Hub.Publish(Event{Kind: "settings", Time: time.Now()})
 	return nil
 }
@@ -96,6 +112,7 @@ func (m *Manager) Add(id string, cfg *config.Config, persist bool) (*Bot, error)
 	}
 	b := New(id, cfg, m.Hub)
 	b.slots = m.slots
+	b.threads = m.threads
 	b.OnGameFinished = func(r GameRecord) {
 		if err := m.store.AppendHistory(id, r); err != nil {
 			b.logf("warn", "saving history: %v", err)
