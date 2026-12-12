@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -84,7 +86,8 @@ func TestServerGameLimitAcrossBots(t *testing.T) {
 	}
 }
 
-// Bots racing for the last slots never take more than the limit.
+// Bots racing to start games never start more than one at a time, so they
+// cannot overshoot the limit before the games count.
 func TestServerGameLimitRace(t *testing.T) {
 	m := NewManager(&memStore{settings: Settings{MaxGames: 3}})
 	var bots []*Bot
@@ -92,22 +95,31 @@ func TestServerGameLimitRace(t *testing.T) {
 		bots = append(bots, runtimeBot(t, m, fmt.Sprintf("b%d", i), 10))
 	}
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	took := 0
 	for i := 0; i < 40; i++ {
 		b, id := bots[i%len(bots)], fmt.Sprintf("c%d", i)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			b.slots.take(func() bool {
+			if b.slots.take(func() bool {
 				b.mu.Lock()
 				defer b.mu.Unlock()
 				b.accepting[id] = true
 				return true
-			})
+			}) {
+				mu.Lock()
+				took++
+				mu.Unlock()
+			}
 		}()
 	}
 	wg.Wait()
-	if used, _ := m.GameSlots(); used != 3 {
-		t.Fatalf("%d slots taken, limit 3", used)
+	if took != 1 {
+		t.Fatalf("%d games set to start at once, want 1", took)
+	}
+	if used, _ := m.GameSlots(); used != 0 {
+		t.Fatalf("challenges took %d slots, want 0", used)
 	}
 }
 
@@ -130,5 +142,146 @@ func TestManagerLagSamples(t *testing.T) {
 	}
 	if s := a.LagSamples(); len(s) != lagHistory || s[len(s)-1].LagMs != lagHistory+9 {
 		t.Fatalf("history kept %d, last %d", len(s), s[len(s)-1].LagMs)
+	}
+}
+
+// A challenge being accepted holds back other accepts until its game starts;
+// if the accept fails or the challenger cancels, that must end at once.
+func TestAcceptInFlightReleased(t *testing.T) {
+	m := NewManager(&memStore{settings: Settings{MaxGames: 2}})
+	a := runtimeBot(t, m, "a", 2)
+	b := runtimeBot(t, m, "b", 2)
+	a.games["g1"] = &gameRunner{}
+	try := func() bool {
+		return b.slots.take(func() bool { return true })
+	}
+
+	a.accepting["c1"] = true
+	if used, _ := m.GameSlots(); used != 1 {
+		t.Fatalf("used %d, want 1: only the game counts", used)
+	}
+	if try() {
+		t.Fatal("another bot took on a game while one was about to start")
+	}
+	a.acceptDone("c1", fmt.Errorf("lichess said no"))
+	if !try() {
+		t.Fatal("a failed accept still holds back other games")
+	}
+
+	a.accepting["c2"] = true
+	a.handleEvent(context.Background(), &lichess.Event{Type: "challengeCanceled", Challenge: &lichess.Challenge{ID: "c2"}})
+	if !try() {
+		t.Fatal("a cancelled challenge still holds back other games")
+	}
+}
+
+// A matchmaking challenge waiting for an answer takes no slot, so it is
+// withdrawn once the slots fill up: accepted, it would go over the limit.
+func TestWaitingChallengeWithdrawnWhenFull(t *testing.T) {
+	var mu sync.Mutex
+	var cancelled []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cancelled = append(cancelled, r.URL.Path)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	m := NewManager(&memStore{settings: Settings{MaxGames: 1}})
+	a := runtimeBot(t, m, "a", 2)
+	b := runtimeBot(t, m, "b", 2)
+	b.client = lichess.New(srv.URL+"/", "t")
+	b.outgoing["mm1"] = &outgoingChallenge{c: &lichess.Challenge{ID: "mm1"}, sentAt: time.Now()}
+	b.outgoing["man"] = &outgoingChallenge{c: &lichess.Challenge{ID: "man"}, sentAt: time.Now(), manual: true}
+
+	b.expireOutgoing(context.Background())
+	if len(b.outgoing) != 2 {
+		t.Fatal("withdrew a challenge while there was room")
+	}
+	a.games["g1"] = &gameRunner{}
+	b.expireOutgoing(context.Background())
+	if _, ok := b.outgoing["mm1"]; ok {
+		t.Fatal("matchmaking challenge kept with the slots full")
+	}
+	if _, ok := b.outgoing["man"]; !ok {
+		t.Fatal("a challenge sent by hand was withdrawn")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cancelled) != 1 || cancelled[0] != "/api/challenge/mm1/cancel" {
+		t.Fatalf("lichess got %v", cancelled)
+	}
+}
+
+// Bots challenge independently. When one challenge's game takes the last
+// free slot, every other bot's waiting challenge is cancelled right away;
+// while a slot is still free they keep waiting.
+func TestFirstAcceptedChallengeCancelsTheRest(t *testing.T) {
+	var mu sync.Mutex
+	var cancelled []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cancelled = append(cancelled, r.URL.Path)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	got := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), cancelled...)
+	}
+
+	m := NewManager(&memStore{settings: Settings{MaxGames: 2}})
+	var bots []*Bot
+	for _, id := range []string{"a", "b", "c"} {
+		b := runtimeBot(t, m, id, 2)
+		b.client = lichess.New(srv.URL+"/", "t")
+		b.ctx = context.Background()
+		b.outgoing["mm-"+id] = &outgoingChallenge{c: &lichess.Challenge{ID: "mm-" + id}, sentAt: time.Now()}
+		bots = append(bots, b)
+	}
+	a, b, c := bots[0], bots[1], bots[2]
+	a.games["g0"] = &gameRunner{} // one slot of two taken already
+
+	// a's challenge is accepted while a slot is still free: nothing else
+	// would overshoot, but now the slots are full.
+	a.mu.Lock()
+	delete(a.outgoing, "mm-a")
+	a.games["mm-a"] = &gameRunner{}
+	a.mu.Unlock()
+	a.withdrawWaiting()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(got()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	want := map[string]bool{"/api/challenge/mm-b/cancel": true, "/api/challenge/mm-c/cancel": true}
+	if g := got(); len(g) != 2 || !want[g[0]] || !want[g[1]] {
+		t.Fatalf("lichess got %v, want b's and c's challenges cancelled", g)
+	}
+	for _, o := range []*Bot{b, c} {
+		o.mu.Lock()
+		n := len(o.outgoing)
+		o.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("bot %s still tracks %d challenges", o.id, n)
+		}
+	}
+}
+
+func TestChallengesKeptWhileSlotsFree(t *testing.T) {
+	m := NewManager(&memStore{settings: Settings{MaxGames: 3}})
+	a := runtimeBot(t, m, "a", 2)
+	b := runtimeBot(t, m, "b", 2)
+	a.ctx, b.ctx = context.Background(), context.Background()
+	b.outgoing["mm-b"] = &outgoingChallenge{c: &lichess.Challenge{ID: "mm-b"}, sentAt: time.Now()}
+	a.games["g1"] = &gameRunner{}
+	a.withdrawWaiting()
+	time.Sleep(100 * time.Millisecond)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.outgoing) != 1 {
+		t.Fatal("a challenge was withdrawn with a slot still free")
 	}
 }

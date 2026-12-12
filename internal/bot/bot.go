@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.3.5"
+const Version = "1.3.6"
 
 type Bot struct {
 	id  string
@@ -341,6 +341,7 @@ func (b *Bot) handleEvent(ctx context.Context, ev *lichess.Event) {
 			b.removeFromQueue(ev.Challenge.ID)
 			b.mu.Lock()
 			delete(b.outgoing, ev.Challenge.ID)
+			delete(b.accepting, ev.Challenge.ID)
 			b.mu.Unlock()
 			b.publishState()
 		}
@@ -578,7 +579,31 @@ func (b *Bot) AcceptChallenge(ctx context.Context, id string) error {
 	b.accepting[id] = true
 	b.mu.Unlock()
 	b.publishState()
-	return client.AcceptChallenge(ctx, id)
+	err := client.AcceptChallenge(ctx, id)
+	b.acceptDone(id, err)
+	return err
+}
+
+// acceptDone releases the slot an accepted challenge holds until its game
+// starts (startGame takes it over): now if accepting failed, or after a
+// while if the game never starts (the challenger cancelled in between).
+func (b *Bot) acceptDone(id string, err error) {
+	if err != nil {
+		b.mu.Lock()
+		delete(b.accepting, id)
+		b.mu.Unlock()
+		b.publishState()
+		return
+	}
+	time.AfterFunc(30*time.Second, func() {
+		b.mu.Lock()
+		_, held := b.accepting[id]
+		delete(b.accepting, id)
+		b.mu.Unlock()
+		if held {
+			b.publishState()
+		}
+	})
 }
 
 func (b *Bot) DeclineChallenge(ctx context.Context, id, reason string) error {
@@ -713,17 +738,21 @@ func (b *Bot) controlLoop(ctx context.Context) {
 	}
 }
 
-// activeCount is the number of game slots in use: games being played,
-// challenges we accepted that have not started yet, and matchmaking
-// challenges we sent that may still be accepted. Must hold b.mu.
+// activeCount is the number of game slots in use: games being played.
+// Challenges take none; see starting for how they are kept within the
+// limits. Must hold b.mu.
 func (b *Bot) activeCount() int {
-	n := len(b.games) + len(b.accepting) + b.mmReserving
-	for id, o := range b.outgoing {
-		if _, started := b.games[id]; !o.manual && !started {
-			n++
-		}
-	}
-	return n
+	return len(b.games)
+}
+
+// starting reports whether a challenge we accepted has not started its game
+// yet. No other incoming challenge is accepted until it does (about a
+// second), so accepted games start one at a time and cannot overshoot the
+// limits. Sending challenges is not held back: bots challenge independently,
+// and once a game takes the last slot the rest are withdrawn
+// (withdrawWaiting). Must hold b.mu.
+func (b *Bot) starting() bool {
+	return len(b.accepting) > 0
 }
 
 func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
@@ -732,7 +761,7 @@ func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 		b.slots.take(func() bool {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.quitting {
+			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.starting() || b.quitting {
 				return false
 			}
 			q = b.queue[0]
@@ -744,41 +773,77 @@ func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 			return
 		}
 		b.logf("info", "Accepting challenge %s from %s", q.c.ID, q.c.ChallengerName())
-		if err := b.client.AcceptChallenge(ctx, q.c.ID); err != nil {
+		err := b.client.AcceptChallenge(ctx, q.c.ID)
+		if err != nil {
 			b.logf("warn", "accept %s failed: %v", q.c.ID, err)
-			b.mu.Lock()
-			delete(b.accepting, q.c.ID)
-			b.mu.Unlock()
-		} else {
-			// If gameStart never arrives, free the slot eventually.
-			id := q.c.ID
-			time.AfterFunc(30*time.Second, func() {
-				b.mu.Lock()
-				delete(b.accepting, id)
-				b.mu.Unlock()
-			})
 		}
+		b.acceptDone(q.c.ID, err)
 		b.publishState()
 	}
 }
 
+// expireOutgoing cancels this bot's matchmaking challenges that have waited
+// too long for an answer, and all of them once the slots are full (see
+// withdrawWaiting). Safe to call from any goroutine at any time: each
+// challenge is claimed under b.mu before it is cancelled, so it is cancelled
+// once.
 func (b *Bot) expireOutgoing(ctx context.Context) {
+	// A matchmaking challenge holds no slot while it waits for an answer, so
+	// once the slots fill up it is withdrawn: accepted, it would start a game
+	// over the limit.
+	serverFull := b.slots.full()
+	cfg := b.cfgSnapshot()
 	b.mu.Lock()
-	var stale []string
+	client := b.client
+	full := serverFull || b.activeCount() >= cfg.Challenge.Concurrency
+	var withdraw, stale []string
 	for id, o := range b.outgoing {
-		if !o.manual && time.Since(o.sentAt) > 90*time.Second {
-			stale = append(stale, id)
+		if _, started := b.games[id]; started || o.manual {
+			continue
 		}
+		switch {
+		case full:
+			withdraw = append(withdraw, id)
+		case time.Since(o.sentAt) > 90*time.Second:
+			stale = append(stale, id)
+		default:
+			continue
+		}
+		delete(b.outgoing, id)
 	}
 	b.mu.Unlock()
+	if client == nil || len(withdraw)+len(stale) == 0 {
+		return
+	}
+	for _, id := range withdraw {
+		b.logf("info", "Matchmaking challenge %s withdrawn: another game took the last free slot", id)
+		_ = client.CancelChallenge(ctx, id)
+		b.mm.withdrawn(id)
+	}
 	for _, id := range stale {
 		b.logf("info", "Matchmaking challenge %s not accepted; cancelling", id)
-		_ = b.client.CancelChallenge(ctx, id)
-		b.mu.Lock()
-		delete(b.outgoing, id)
-		b.mu.Unlock()
+		_ = client.CancelChallenge(ctx, id)
 		b.mm.timedOut(id)
-		b.publishState()
+	}
+	b.publishState()
+}
+
+// withdrawWaiting runs when one of this bot's games starts. Bots challenge
+// independently, so several challenges can be out at once: the first to be
+// accepted takes the slot, and if that leaves no free slot every other
+// challenge still waiting for an answer, on every bot, is cancelled at once.
+func (b *Bot) withdrawWaiting() {
+	bots := []*Bot{b}
+	if b.slots != nil && b.slots.full() {
+		bots = b.slots.bots()
+	}
+	for _, o := range bots {
+		o.mu.Lock()
+		ctx := o.ctx
+		o.mu.Unlock()
+		if ctx != nil {
+			go o.expireOutgoing(ctx)
+		}
 	}
 }
 
@@ -845,6 +910,9 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
 	b.games[id] = g
 	b.mu.Unlock()
 	b.publishState()
+	// Not inline: a game can start while the slots lock is held
+	// (checkinCorrespondence), and withdrawWaiting takes it.
+	go b.withdrawWaiting()
 	go func() {
 		g.run(ctx)
 		b.mu.Lock()

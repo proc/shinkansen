@@ -17,10 +17,11 @@ type Settings struct {
 	Threads      int  `json:"threads"`
 }
 
-// slots enforces Settings.MaxGames. A bot taking on a game (accepting a
-// challenge, sending a matchmaking challenge, picking up a correspondence
-// game) checks for room and claims it in one step under mu, so two bots
-// cannot both take the last slot. Games lichess has already started (resumed
+// slots enforces Settings.MaxGames. Only games being played take a slot. A
+// bot taking on a game (accepting a challenge, sending a matchmaking
+// challenge, picking up a correspondence game) checks for room in one step
+// under mu, and none does while another bot's game may be about to start
+// (Bot.starting), so two bots cannot both take the last slot. Games lichess has already started (resumed
 // after a restart, or a challenge sent by hand that was accepted) are never
 // refused: they count toward the total, but are played.
 //
@@ -41,10 +42,23 @@ func (s *slots) take(claim func() bool) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fullLocked() {
+	if s.fullLocked() || s.startingLocked() {
 		return false
 	}
 	return claim()
+}
+
+// startingLocked reports whether any bot has a game about to start.
+func (s *slots) startingLocked() bool {
+	for _, b := range s.bots() {
+		b.mu.Lock()
+		st := b.starting()
+		b.mu.Unlock()
+		if st {
+			return true
+		}
+	}
+	return false
 }
 
 // full reports whether the server-wide limit is reached.
@@ -61,7 +75,7 @@ func (s *slots) fullLocked() bool {
 	return s.max > 0 && s.usedLocked() >= s.max
 }
 
-// usedLocked counts game slots in use across all bots (see activeCount).
+// usedLocked counts games being played across all bots (see activeCount).
 func (s *slots) usedLocked() int {
 	n := 0
 	for _, b := range s.bots() {

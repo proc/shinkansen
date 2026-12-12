@@ -55,7 +55,7 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 	serverFull := b.slots.full()
 	b.mu.Lock()
 	nGames := len(b.games)
-	busy := b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0
+	busy := b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.starting()
 	nOut := 0
 	for _, o := range b.outgoing {
 		if !o.manual {
@@ -298,7 +298,7 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 	reserved := b.slots.take(func() bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.quitting {
+		if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.starting() || b.quitting {
 			return false
 		}
 		b.mmReserving++
@@ -364,6 +364,17 @@ func (m *matchmaker) declined(c *lichess.Challenge) {
 		// Generic "later"-style declines: leave that bot alone for a while.
 		m.blocked[user] = time.Now().Add(30 * time.Minute)
 	}
+}
+
+// withdrawn forgets a challenge we cancelled ourselves (no free slot): the
+// opponent did nothing wrong, so unlike timedOut it blocks no one.
+func (m *matchmaker) withdrawn(id string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.pending, id)
+	m.mu.Unlock()
 }
 
 func (m *matchmaker) timedOut(id string) {

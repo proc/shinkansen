@@ -429,6 +429,14 @@ function buildTitle() {
   return t;
 }
 
+// Server-wide game slots: one per game being played.
+function slotsHTML() {
+  const set = S.settings;
+  if (!set?.max_games) return '';
+  const used = set.games_in_use || 0;
+  return ` <span class="${used >= set.max_games ? 'limit-hit' : ''}" title="Games being played across all bots, out of the server-wide limit">(${used}/${set.max_games} slots)</span>`;
+}
+
 function renderTopbar() {
   if (S.view === 'tv') { renderTVBar(); return; }
   const el = $('#topbar'); if (!el) return;
@@ -436,7 +444,7 @@ function renderTopbar() {
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
   el.innerHTML = `
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
-    <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${S.settings?.max_games ? ` <span class="${(S.settings.games_in_use || 0) >= S.settings.max_games ? 'limit-hit' : ''}" title="Game slots in use across all bots, including challenges being accepted or sent">(${S.settings.games_in_use || 0}/${S.settings.max_games} slots)</span>` : ''}</div>
+    <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${slotsHTML()}</div>
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
