@@ -186,7 +186,13 @@ tr:last-child td { border-bottom: none; }
 .empty { color: var(--muted); padding: 10px 0; }
 
 /* games */
-.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
+.games { --g-cols: 1; --g-board: 330px; display: grid; grid-template-columns: repeat(var(--g-cols), minmax(0, 1fr)); gap: 16px; align-items: start; }
+.games .g-main { width: var(--g-board); max-width: 100%; margin: 0 auto; }
+.games.wide .game { display: grid; grid-template-columns: var(--g-board) minmax(0, 1fr); column-gap: 16px; align-items: start; }
+.games.wide .g-main { margin: 0; }
+.games.wide .g-side .info { margin-top: 4px; }
+.games.wide .g-side .estats { margin-top: 10px; }
+.games.wide .g-side .chat { max-height: none; min-height: 60px; height: calc(var(--g-board) - 420px); }
 .game { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 .game .players { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; font-size: 13px; }
 .game .clock { font-family: ui-monospace, Menlo, monospace; background: var(--panel2); padding: 2px 8px; border-radius: 4px; }

@@ -569,7 +569,7 @@ function renderBody() {
   const b = cur();
   if (!b) { el.innerHTML = ''; return; }
   switch (S.tab) {
-    case 'overview': el.innerHTML = overviewHTML(b); bindOverview(b); break;
+    case 'overview': el.innerHTML = overviewHTML(b); bindOverview(b); relayoutGames(); break;
     case 'games': renderHistory(el, b); break;
     case 'activity': renderActivity(el, b); break;
     case 'yaml': renderYAML(el, b); break;
@@ -599,7 +599,7 @@ function overviewHTML(b) {
       ${(b.arenas || []).length ? `<ul class="arenas">${b.arenas.map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> <span class="subtle">· ${esc(a.team)} · ${new Date(a.starts_at) > new Date() ? `starts ${esc(new Date(a.starts_at).toLocaleString())}` : `until ${esc(new Date(a.finishes_at).toLocaleTimeString())}`}</span> <button class="small danger" data-arena="${esc(a.id)}" data-arena-name="${esc(a.name)}">${ic('x')}Leave</button></li>`).join('')}</ul>` : ''}
     </div>
     <h3>Games in progress</h3>
-    ${b.games.length ? `<div class="games">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
+    ${b.games.length ? `<div class="games${gamesLayout(b.games.length).wide ? ' wide' : ''}" style="${gamesLayoutStyle(b.games.length)}">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
     <div class="grid cols2" style="margin-top:16px">
       <div class="card"><h3>Challenge queue</h3>${challengeTable(b.queue, 'in')}</div>
       <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b.outgoing, 'out')}</div>
@@ -646,9 +646,12 @@ function gameHTML(b, g) {
   const clock = (side) => g.correspondence ? '' : `<span class="clock ${(side === 'w') === whiteToMove && g.status === 'started' && g.moves.length >= 2 ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(side === 'w' ? g.wtime : g.btime)}</span>`;
   const chat = (g.chat || []).slice(-30);
   return `<div class="game">
+    <div class="g-main">
     <div class="players"><span>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
     ${board}
     <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">(${esc(g.color)})</span></span>${clock(myClock)}</div>
+    </div>
+    <div class="g-side">
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${esc(g.speed)}</a>
       <span>${g.my_turn ? 'my move' : 'their move'}</span>
@@ -666,8 +669,53 @@ function gameHTML(b, g) {
       <button class="small" data-game-act="reload-engine" data-g="${esc(g.id)}" title="Restart the engine with the current engine settings">${ic('refresh')}Reload engine</button>
       <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">${ic('flag')}Resign</button>
     </div>
+    </div>
   </div>`;
 }
+
+// Overview game cards fill the space like the TV page. Cards with room for
+// a 300px+ board and the engine stats, chat and buttons beside it ("wide")
+// are laid out to fit the screen, biggest boards first: one game gets the
+// whole pane. Otherwise the cards stack their details under the board, in
+// as many columns as keep boards at 300px or more, all in one row when they
+// fit, scrolling for the rest.
+const GAME_PAD_X = 26; // card padding and border
+const GAME_PLAYERS_Y = 84; // the two player rows and card padding around the board
+const GAME_SIDE_W = 360; // the details column beside the board
+const GAME_GAP = 16;
+const GAME_MIN_BOARD = 300;
+function gamesLayout(n) {
+  const main = $('.main');
+  const W = main ? main.clientWidth - 48 : 900;
+  const H = Math.max((main ? main.clientHeight : 800) - 90, 300);
+  n = Math.max(n, 1);
+  let best = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const colW = (W - GAME_GAP * (cols - 1)) / cols;
+    const rowH = (H - GAME_GAP * (rows - 1)) / rows;
+    const board = Math.floor(Math.min(colW - GAME_PAD_X - GAME_SIDE_W - GAME_GAP, rowH - GAME_PLAYERS_Y));
+    if (board >= GAME_MIN_BOARD && (!best || board > best.board)) best = { cols, board, wide: true };
+  }
+  if (best) return best;
+  const fits = (cols) => (W - GAME_GAP * (cols - 1)) / cols - GAME_PAD_X >= GAME_MIN_BOARD;
+  let cols = 1;
+  while (cols < n && fits(cols + 1)) cols++;
+  const board = Math.floor(Math.min((W - GAME_GAP * (cols - 1)) / cols - GAME_PAD_X, Math.max(H - GAME_PLAYERS_Y, GAME_MIN_BOARD)));
+  return { cols, board, wide: false };
+}
+function gamesLayoutStyle(n) {
+  const l = gamesLayout(n);
+  return `--g-cols:${l.cols};--g-board:${l.board}px`;
+}
+function relayoutGames() {
+  const el = $('.games'); const b = cur();
+  if (!el || !b || !b.games.length) return;
+  const l = gamesLayout(b.games.length);
+  el.classList.toggle('wide', l.wide);
+  el.style.cssText = gamesLayoutStyle(b.games.length);
+}
+window.addEventListener('resize', relayoutGames);
 
 // Live engine search statistics for a game card.
 function fmtCount(n) {
