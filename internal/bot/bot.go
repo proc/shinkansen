@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.4.0"
+const Version = "1.4.2"
 
 type Bot struct {
 	id  string
@@ -140,6 +140,15 @@ func (b *Bot) publishGame(id string) {
 
 func (b *Bot) Start() error {
 	b.mu.Lock()
+	// Stopping after its games (a graceful stop): just carry on running.
+	if b.status == StatusStopping && b.quitting && b.ctx != nil && b.ctx.Err() == nil {
+		b.quitting = false
+		b.status = StatusRunning
+		b.mu.Unlock()
+		b.logf("info", "Stop cancelled: taking new games again")
+		b.publishState()
+		return nil
+	}
 	if b.status == StatusRunning || b.status == StatusStarting || b.status == StatusStopping {
 		b.mu.Unlock()
 		return fmt.Errorf("bot is %s", b.status)

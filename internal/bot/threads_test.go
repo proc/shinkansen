@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
@@ -259,5 +260,41 @@ func TestSoloHashRestore(t *testing.T) {
 	m.EndSolo("a")
 	if h := a.Config().Engine.UCIOptions["Hash"]; h != 64 {
 		t.Fatalf("hash %v, want the 64 set during solo", h)
+	}
+}
+
+// A bot stopping after its games can be told to carry on, and can go solo.
+func TestStartCancelsGracefulStop(t *testing.T) {
+	m := NewManager(&memStore{})
+	cfg := config.Default()
+	cfg.Token = "x"
+	a, _ := m.Add("a", cfg.Clone(), false)
+	fakeRunning(a)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.mu.Lock()
+	a.ctx = ctx
+	a.games["g1"] = &gameRunner{}
+	a.mu.Unlock()
+	a.Stop(true)
+	if a.Status() != StatusStopping {
+		t.Fatalf("status %s, want stopping", a.Status())
+	}
+	if err := m.Solo("a"); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	st, q, games := a.status, a.quitting, len(a.games)
+	a.mu.Unlock()
+	if st != StatusRunning || q || games != 1 {
+		t.Fatalf("after solo: %s quitting=%v games=%d; want running, not quitting, game kept", st, q, games)
+	}
+	// A forced stop cannot be cancelled.
+	cancel()
+	a.mu.Lock()
+	a.status = StatusStopping
+	a.mu.Unlock()
+	if err := a.Start(); err == nil {
+		t.Fatal("restarted a bot whose connection is closing")
 	}
 }

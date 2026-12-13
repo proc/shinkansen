@@ -226,7 +226,11 @@ func (m *Manager) Solo(id string) error {
 		return nil
 	}
 	if st := b.Status(); st == StatusStopping {
-		return errors.New("the bot is stopping; wait for it to stop, then try again")
+		// Finishing its games before stopping: cancel the stop. A forced stop
+		// cannot be.
+		if err := b.Start(); err != nil {
+			return errors.New("the bot is stopping; wait for it to stop, then try again")
+		}
 	}
 	cfg := b.Config()
 	if cfg.Token == "" {

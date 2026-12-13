@@ -481,11 +481,11 @@ function renderSidebar() {
       <div class="bi-text"><div class="bi-name">${esc(b.name)}</div>
       <div class="meta">${meta.join(' · ')}</div></div>
       <div class="bi-acts">
-        <button class="icon-only" data-bact="start" title="Start" aria-label="Start ${esc(b.name)}" ${on || b.status === 'stopping' ? 'disabled' : ''}>${ic('play')}</button>
+        <button class="icon-only" data-bact="start" title="${b.quitting ? 'Cancel the stop: keep running and take new games' : 'Start'}" aria-label="Start ${esc(b.name)}" ${on || (b.status === 'stopping' && !b.quitting) ? 'disabled' : ''}>${ic('play')}</button>
         <button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}" ${on && !b.quitting ? '' : 'disabled'}>${ic('square')}</button>
         <button class="icon-only ${isSolo ? 'on' : ''}" data-bact="solo" aria-pressed="${isSolo}" aria-label="Solo ${esc(b.name)}"
           title="${isSolo ? 'Playing solo. Click to end solo: the other bots take games again, the game limit and threads go back to the settings, and the hash goes back to what it was' : 'Solo: the other bots take no new games (games in progress play on), the server plays one game at a time, and this bot gets every thread and a 1–3 GB hash, depending on free memory'}"
-          ${b.status === 'stopping' && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
+          ${b.status === 'stopping' && !b.quitting && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
       </div>
     </div>`;
   }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`;
@@ -542,6 +542,7 @@ function renderHead() {
         <button id="cloneBtn" title="Create a new bot with the same settings">${ic('copy')}Clone</button>
         ${running || stopping ? `
           ${!stopping ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">${ic('stop')}Stop</button>` : ''}
+          ${stopping && b.quitting ? `<button id="startBtn" title="Cancel the stop: keep running and take new games">${ic('play')}Keep running</button>` : ''}
           <button class="danger" id="killBtn" title="Disconnect now; games continue on lichess and resume on next start">${ic('power')}Force stop</button>`
         : `<button class="primary" id="startBtn">${ic('play')}Start</button>`}
       </div>
@@ -643,7 +644,7 @@ function gameHTML(b, g) {
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
   const whiteToMove = sideToMove(g) === 'w';
-  const clock = (side) => g.correspondence ? '' : `<span class="clock ${(side === 'w') === whiteToMove && g.status === 'started' && g.moves.length >= 2 ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(side === 'w' ? g.wtime : g.btime)}</span>`;
+  const clock = (side) => { if (g.correspondence) return ''; const on = (side === 'w') === whiteToMove && g.status === 'started' && g.moves.length >= 2; return `<span class="clock ${on ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(clockLeft(g, side, on))}</span>`; };
   const chat = (g.chat || []).slice(-30);
   return `<div class="game">
     <div class="g-main">
@@ -1057,16 +1058,25 @@ function fmtClock(ms) {
 // Uptime and other "time since" values tick every second.
 setInterval(() => { $$('[data-since]').forEach((el) => { el.textContent = since(el.dataset.since); }); }, 1000);
 
+// A running clock: the time lichess last reported, less what the side to
+// move has used since (the report's age when fetched, plus the time since
+// the fetch). Counting from the fetch alone would snap the clock back on
+// every refresh, and the engine stats refresh several times a second.
+function clockLeft(g, side, active) {
+  const t = side === 'w' ? g.wtime : g.btime;
+  if (!active || t == null) return t;
+  return t - (g.clock_age || 0) - (Date.now() - S.fetchedAt);
+}
+
 setInterval(() => {
-  const elapsed = Date.now() - S.fetchedAt;
   $$('.clock.active').forEach((el) => {
     const [id, side] = el.dataset.clock.split(':');
     for (const b of S.bots) {
       const g = b.games.find((x) => x.id === id);
-      if (g) el.textContent = fmtClock((side === 'w' ? g.wtime : g.btime) - elapsed);
+      if (g) el.textContent = fmtClock(clockLeft(g, side, true));
     }
   });
-}, 200);
+}, 100);
 
 function since(t) {
   const s = Math.floor((Date.now() - new Date(t)) / 1000);
@@ -2118,7 +2128,7 @@ function tvTileHTML(b, g) {
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
   const whiteToMove = sideToMove(g) === 'w';
-  const clock = (side) => g.correspondence ? '' : `<span class="clock ${(side === 'w') === whiteToMove && g.status === 'started' && moves.length >= 2 ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(side === 'w' ? g.wtime : g.btime)}</span>`;
+  const clock = (side) => { if (g.correspondence) return ''; const on = (side === 'w') === whiteToMove && g.status === 'started' && moves.length >= 2; return `<span class="clock ${on ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(clockLeft(g, side, on))}</span>`; };
   const st = g.live;
   const frac = evalFraction(st, g.color);
   const bar = frac == null ? '<div class="tv-eval empty"></div>'

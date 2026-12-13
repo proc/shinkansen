@@ -25,19 +25,23 @@ type ChatMessage struct {
 }
 
 type GameView struct {
-	ID             string        `json:"id"`
-	URL            string        `json:"url"`
-	Color          string        `json:"color"`
-	Opponent       string        `json:"opponent"`
-	OpponentTitle  string        `json:"opponent_title,omitempty"`
-	OpponentRating int           `json:"opponent_rating,omitempty"`
-	Variant        string        `json:"variant"`
-	Speed          string        `json:"speed"`
-	Rated          bool          `json:"rated"`
-	FEN            string        `json:"fen,omitempty"`
-	Moves          []string      `json:"moves"`
-	WTime          int64         `json:"wtime"`
-	BTime          int64         `json:"btime"`
+	ID             string   `json:"id"`
+	URL            string   `json:"url"`
+	Color          string   `json:"color"`
+	Opponent       string   `json:"opponent"`
+	OpponentTitle  string   `json:"opponent_title,omitempty"`
+	OpponentRating int      `json:"opponent_rating,omitempty"`
+	Variant        string   `json:"variant"`
+	Speed          string   `json:"speed"`
+	Rated          bool     `json:"rated"`
+	FEN            string   `json:"fen,omitempty"`
+	Moves          []string `json:"moves"`
+	WTime          int64    `json:"wtime"`
+	BTime          int64    `json:"btime"`
+	// ClockAge is how long ago, in ms, lichess reported WTime and BTime:
+	// the side to move has used that much of its time since.
+	ClockAge       int64         `json:"clock_age"`
+	clockAt        time.Time     // when WTime and BTime were reported
 	MyTurn         bool          `json:"my_turn"`
 	Thinking       bool          `json:"thinking"`
 	Status         string        `json:"status"`

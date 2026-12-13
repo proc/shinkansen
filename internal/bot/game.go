@@ -86,6 +86,9 @@ func (g *gameRunner) view() GameView {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	v := g.view_
+	if !v.clockAt.IsZero() {
+		v.ClockAge = time.Since(v.clockAt).Milliseconds()
+	}
 	v.Moves = append([]string{}, v.Moves...)
 	v.Chat = append([]ChatMessage{}, g.chat...)
 	return v
@@ -538,6 +541,7 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	g.updateView(func(v *GameView) {
 		v.Moves = moves
 		v.WTime, v.BTime = s.WTime, s.BTime
+		v.clockAt = time.Now()
 		v.Status = s.Status
 		v.MyTurn = !s.IsOver() && g.isMyTurn()
 		if g.board != nil {

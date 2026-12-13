@@ -2,6 +2,7 @@ package bot
 
 import (
 	"testing"
+	"time"
 
 	"shinkansen/internal/engine"
 )
@@ -28,5 +29,19 @@ func TestTelemetryViewKeepsRowsBetweenSearches(t *testing.T) {
 	}
 	if v := telemetryView(&engine.Telemetry{}, nil, nil, nil); v != nil {
 		t.Fatalf("no telemetry gave %+v", v)
+	}
+}
+
+// The view says how old the clock times are, so the panel counts down from
+// when lichess reported them rather than from its last refresh.
+func TestGameViewClockAge(t *testing.T) {
+	g := &gameRunner{}
+	g.view_.WTime = 60000
+	g.view_.clockAt = time.Now().Add(-1500 * time.Millisecond)
+	if age := g.view().ClockAge; age < 1500 || age > 3000 {
+		t.Fatalf("clock age %d ms, want about 1500", age)
+	}
+	if (&gameRunner{}).view().ClockAge != 0 {
+		t.Fatal("clock age without a report")
 	}
 }
