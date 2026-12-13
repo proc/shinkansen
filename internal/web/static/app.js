@@ -701,13 +701,31 @@ function historyTable(list, b, live = []) {
     <tr class="liverow"><td><span class="pill playing">playing</span></td>
     <td>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
     <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span></td>
-    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
+    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
   const doneRows = list.map((r) => `
     <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
     <td>${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
     <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}</td>
-    <td>${Math.ceil(r.moves / 2)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
-  return `<table><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
+    <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
+  return `<table><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
+}
+
+// ratingCell is our rating before a finished game and what the game changed
+// it by. Lichess settles the change a moment after the game: until it is
+// known the cell says so.
+function ratingCell(r) {
+  if (!r.rated || r.result === 'aborted') return '<span class="subtle">casual</span>';
+  const d = r.rating_diff;
+  if (d === undefined || d === null) {
+    const fresh = Date.now() - new Date(r.ended_at).getTime() < 120000;
+    return `<span class="subtle" title="${fresh ? 'Waiting for lichess to settle the rating change' : 'Rating change unknown'}">${r.rating || ''} ${fresh ? '…' : ''}</span>`;
+  }
+  return `<span class="subtle">${r.rating || ''}</span> ${ratingDiffHTML(d)}`;
+}
+
+function ratingDiffHTML(d) {
+  const cls = d > 0 ? 'up' : d < 0 ? 'down' : '';
+  return `<span class="rdiff ${cls}">${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}</span>`;
 }
 
 function gameHTML(b, g) {
@@ -1171,12 +1189,16 @@ function renderHistory(el, b) {
   const h = S.history;
   const live = b.games || [];
   const by = {};
-  const row = (k) => (by[k] = by[k] || { playing: 0, win: 0, loss: 0, draw: 0, aborted: 0 });
+  const row = (k) => (by[k] = by[k] || { playing: 0, win: 0, loss: 0, draw: 0, aborted: 0, diff: 0, rated: 0 });
   for (const g of live) row(g.speed).playing++;
-  for (const r of h) row(r.speed)[r.result] = (row(r.speed)[r.result] || 0) + 1;
+  for (const r of h) {
+    const x = row(r.speed);
+    x[r.result] = (x[r.result] || 0) + 1;
+    if (r.rating_diff != null) { x.diff += r.rating_diff; x.rated++; }
+  }
   el.innerHTML = `${liveEngineHTML(b)}
-    <div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th></tr>
-      ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
+    <div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th><th title="Net rating change over the rated games whose change is known">Rating</th></tr>
+      ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td><td>${v.rated ? `${ratingDiffHTML(v.diff)} <span class="subtle">over ${v.rated}</span>` : '<span class="subtle">—</span>'}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
     <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
 }
 

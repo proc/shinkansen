@@ -673,6 +673,10 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 		result = "loss"
 	}
 	opp := g.opponent()
+	us := g.full.White
+	if g.me == "black" {
+		us = g.full.Black
+	}
 	g.logf("info", "--- Game over: %s (%s) %s", result, s.Status, g.gameURL())
 	if n := g.lag.count(); n > 0 {
 		g.logf("info", "Move lag over the last %d moves: %d ms a move", n, g.lag.estimate())
@@ -683,7 +687,7 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 	g.b.recordFinished(GameRecord{
 		ID: g.id, Opponent: opp.DisplayName(), OpponentRating: opp.Rating, Color: g.me,
 		Result: result, Status: s.Status, Variant: g.full.Variant.Key, Speed: g.full.Speed,
-		Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(),
+		Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(), Rating: us.Rating,
 	})
 	if cfg.PGNDirectory != "" && result != "aborted" {
 		go g.savePGN(cfg)

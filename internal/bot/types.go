@@ -69,6 +69,11 @@ type GameRecord struct {
 	Rated          bool      `json:"rated"`
 	Moves          int       `json:"moves"`
 	EndedAt        time.Time `json:"ended_at"`
+	// Rating is ours when the game started; RatingDiff, what the game
+	// changed it by (rated games, from lichess's export once it has
+	// settled; nil until then).
+	Rating     int  `json:"rating,omitempty"`
+	RatingDiff *int `json:"rating_diff,omitempty"`
 }
 
 type ChallengeView struct {

@@ -170,7 +170,7 @@ func (s *Store) AppendHistory(id string, r bot.GameRecord) error {
 	return err
 }
 
-// LoadHistory returns records newest first.
+// LoadHistory returns records newest first, one per game.
 func (s *Store) LoadHistory(id string) ([]bot.GameRecord, error) {
 	f, err := os.Open(s.histPath(id))
 	if errors.Is(err, os.ErrNotExist) {
@@ -180,13 +180,23 @@ func (s *Store) LoadHistory(id string) ([]bot.GameRecord, error) {
 		return nil, err
 	}
 	defer f.Close()
+	// A game's record can be appended again with more to it (its rating
+	// change, known a moment after the game): the latest wins, in the
+	// place of the first.
 	var out []bot.GameRecord
+	at := map[string]int{}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		var r bot.GameRecord
-		if json.Unmarshal(sc.Bytes(), &r) == nil {
-			out = append(out, r)
+		if json.Unmarshal(sc.Bytes(), &r) != nil {
+			continue
 		}
+		if i, ok := at[r.ID]; ok && r.ID != "" {
+			out[i] = r
+			continue
+		}
+		at[r.ID] = len(out)
+		out = append(out, r)
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]

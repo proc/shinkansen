@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.5.1"
+const Version = "1.5.2"
 
 type Bot struct {
 	id  string
@@ -30,8 +30,10 @@ type Bot struct {
 	// For loss reports (set by the manager): where they are saved (a
 	// LossSaver), the server settings and the bot in solo mode.
 	lossSaver any
-	settings  func() Settings
-	soloBot   func() string
+	// ratingDiffWaits overrides the package's (tests).
+	ratingDiffWaits []time.Duration
+	settings        func() Settings
+	soloBot         func() string
 
 	logs *ring
 
@@ -998,7 +1000,69 @@ func (b *Bot) recordFinished(r GameRecord) {
 	b.publishState()
 	if r.Rated && r.Result != "aborted" && client != nil && ctx != nil {
 		go b.refreshRatings(ctx, client)
+		go b.fetchRatingDiff(ctx, client, r)
 	}
+}
+
+// ratingDiffWaits are the pauses before each look at a game's export.
+var ratingDiffWaits = []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second}
+
+// fetchRatingDiff reads what a rated game changed our rating by from
+// lichess's export, once lichess has settled it, and saves the record again
+// with it (the stored history keeps the latest record of each game).
+func (b *Bot) fetchRatingDiff(ctx context.Context, client *lichess.Client, r GameRecord) {
+	waits := b.ratingDiffWaits
+	if waits == nil {
+		waits = ratingDiffWaits
+	}
+	for _, wait := range waits {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		raw, err := client.ExportGameJSON(ctx, r.ID)
+		if err != nil {
+			b.logf("debug", "rating change of %s: %v", r.ID, err)
+			continue
+		}
+		var exp struct {
+			Players map[string]struct {
+				Rating     int  `json:"rating"`
+				RatingDiff *int `json:"ratingDiff"`
+			} `json:"players"`
+		}
+		if json.Unmarshal(raw, &exp) != nil {
+			return
+		}
+		p, ok := exp.Players[r.Color]
+		if !ok || p.RatingDiff == nil {
+			continue // not settled yet
+		}
+		r.RatingDiff = p.RatingDiff
+		if p.Rating > 0 {
+			r.Rating = p.Rating
+		}
+		b.updateFinished(r)
+		return
+	}
+}
+
+// updateFinished replaces a finished game's record (stats are unchanged).
+func (b *Bot) updateFinished(r GameRecord) {
+	b.mu.Lock()
+	for i := range b.recent {
+		if b.recent[i].ID == r.ID {
+			b.recent[i] = r
+		}
+	}
+	fn := b.OnGameFinished
+	b.mu.Unlock()
+	if fn != nil {
+		fn(r)
+	}
+	b.hub.Publish(Event{Bot: b.id, Kind: "history", Time: time.Now(), GameID: r.ID})
+	b.publishState()
 }
 
 // refreshRatings re-reads the account after a rated game so the ratings

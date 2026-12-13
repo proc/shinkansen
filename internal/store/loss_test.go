@@ -45,3 +45,29 @@ func TestLossReportRoundTrip(t *testing.T) {
 		t.Error("bad game id accepted")
 	}
 }
+
+// A game recorded again (with its rating change) appears once, updated, in
+// its original place.
+func TestHistoryKeepsLatestRecordPerGame(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := -7
+	for _, r := range []bot.GameRecord{
+		{ID: "g1", Result: "loss", Rated: true},
+		{ID: "g2", Result: "win"},
+		{ID: "g1", Result: "loss", Rated: true, Rating: 1500, RatingDiff: &diff},
+	} {
+		if err := s.AppendHistory("b", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := s.LoadHistory("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h) != 2 || h[0].ID != "g2" || h[1].ID != "g1" || h[1].RatingDiff == nil || *h[1].RatingDiff != -7 || h[1].Rating != 1500 {
+		t.Errorf("history %+v", h)
+	}
+}

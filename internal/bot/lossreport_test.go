@@ -271,3 +271,57 @@ func TestLostGameReportEsper(t *testing.T) {
 	}
 	t.Log(strings.Join(r.Diagnosis.Summary, "\n"))
 }
+
+// After a rated game, the rating change lichess settles is added to the
+// game's record.
+func TestRatingDiffRecorded(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/game/export/rg000001" {
+			w.WriteHeader(404)
+			return
+		}
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 { // not settled yet
+			_, _ = w.Write([]byte(`{"id":"rg000001","players":{"white":{"rating":1500},"black":{"rating":1600}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"rg000001","players":{"white":{"rating":1500,"ratingDiff":-6},"black":{"rating":1600,"ratingDiff":5}}}`))
+	}))
+	defer srv.Close()
+	b := New("test", config.Default(), NewHub())
+	b.ratingDiffWaits = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	got := make(chan GameRecord, 2)
+	b.OnGameFinished = func(r GameRecord) { got <- r }
+	r := GameRecord{ID: "rg000001", Color: "white", Result: "loss", Rated: true, Rating: 1500}
+	b.recent = []GameRecord{r}
+	b.stats.Losses = 1
+	sub, unsub := b.hub.Subscribe()
+	defer unsub()
+	go b.fetchRatingDiff(t.Context(), lichess.New(srv.URL+"/", ""), r)
+	select {
+	case u := <-got:
+		if u.RatingDiff == nil || *u.RatingDiff != -6 || u.Rating != 1500 {
+			t.Errorf("record %+v", u)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("no updated record")
+	}
+	if s := b.Snapshot(); s.Recent[0].RatingDiff == nil || s.Stats.Losses != 1 {
+		t.Errorf("snapshot recent %+v stats %+v", s.Recent[0], s.Stats)
+	}
+	for {
+		select {
+		case e := <-sub:
+			if e.Kind == "history" && e.GameID == "rg000001" {
+				return
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no history event for the update")
+		}
+	}
+}
