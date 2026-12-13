@@ -469,7 +469,10 @@ function renderSidebar() {
   el.innerHTML = S.bots.map((b) => {
     const on = b.status === 'running' || b.status === 'starting';
     const isSolo = b.id === solo;
-    const meta = [esc(b.username || b.id), b.games.length ? `${b.games.length} playing` : esc(b.quitting ? 'finishing' : b.paused ? 'paused' : b.status)];
+    // The lichess account only when it differs from the bot's name.
+    const acct = b.username || b.id;
+    const meta = acct.toLowerCase() === String(b.name).toLowerCase() ? [] : [esc(acct)];
+    meta.push(b.games.length ? `${b.games.length} playing` : esc(b.quitting ? 'finishing' : b.paused ? 'paused' : b.status));
     if (b.paused && b.games.length) meta.push('paused');
     if (isSolo) meta.unshift('<span class="solo-tag">solo</span>');
     return `
