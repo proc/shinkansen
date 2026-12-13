@@ -16,7 +16,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bots/{id}/solo", s.auth(s.withBot(s.handleSolo)))
 	mux.HandleFunc("GET /api/bots/{id}/logs", s.auth(s.withBot(s.handleLogs)))
 	mux.HandleFunc("GET /api/bots/{id}/history", s.auth(s.withBot(s.handleHistory)))
+	mux.HandleFunc("GET /api/losses", s.auth(s.handleAllLosses))
 	mux.HandleFunc("GET /api/bots/{id}/losses", s.auth(s.withBot(s.handleLosses)))
 	mux.HandleFunc("GET /api/bots/{id}/losses/{gid}", s.auth(s.withBot(s.handleLossReport)))
 	mux.HandleFunc("GET /api/bots/{id}/account", s.auth(s.withBot(s.handleAccount)))
@@ -702,13 +705,44 @@ func (s *Server) handleLosses(w http.ResponseWriter, r *http.Request, b *bot.Bot
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dir": s.store.LossDir(b.ID()), "reports": l})
+	dir := s.store.LossDir(b.ID())
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dir": dir, "reports": l})
 }
 
-// handleLossReport serves one game's loss report; ?download=1 saves it.
+// handleAllLosses lists every bot's loss reports, newest first.
+func (s *Server) handleAllLosses(w http.ResponseWriter, r *http.Request) {
+	all := []bot.LossSummary{}
+	for _, b := range s.mgr.List() {
+		l, err := s.store.LossSummaries(b.ID(), 1000)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		all = append(all, l...)
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].EndedAt.After(all[j].EndedAt) })
+	dir := filepath.Join(s.store.Dir(), "losses")
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dir": dir, "reports": all})
+}
+
+// handleLossReport serves one loss report: the game's final report, or the
+// file ?file= names (incomplete reports). ?compact=1 trims it for pasting
+// into an agent (bot.LossReport.Compact); ?download=1 saves it.
 func (s *Server) handleLossReport(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
 	gid := r.PathValue("gid")
-	data, err := s.store.LoadLossReport(b.ID(), gid)
+	var data []byte
+	var err error
+	if f := r.URL.Query().Get("file"); f != "" {
+		data, err = s.store.LoadLossReportFile(b.ID(), f)
+	} else {
+		data, err = s.store.LoadLossReport(b.ID(), gid)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		writeErr(w, http.StatusNotFound, errors.New("no loss report for that game"))
 		return
@@ -716,6 +750,15 @@ func (s *Server) handleLossReport(w http.ResponseWriter, r *http.Request, b *bot
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	if r.URL.Query().Get("compact") != "" {
+		var rep bot.LossReport
+		if err := json.Unmarshal(data, &rep); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		rep.Compact()
+		data, _ = json.MarshalIndent(&rep, "", "  ")
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.URL.Query().Get("download") != "" {

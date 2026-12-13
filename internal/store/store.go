@@ -228,11 +228,9 @@ func (s *Store) SaveLossReport(id string, r *bot.LossReport) (string, error) {
 	if statErr == nil {
 		return path, nil // rewritten (lichess export added): already indexed
 	}
-	type indexLine struct {
-		bot.LossSummary
-		File string `json:"file"`
-	}
-	line, _ := json.Marshal(indexLine{r.Summarize(), name})
+	sum := r.Summarize()
+	sum.File = name
+	line, _ := json.Marshal(sum)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.OpenFile(filepath.Join(dir, "index.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -319,6 +317,16 @@ func (s *Store) LossReportFiles(id string) ([]string, error) {
 	return out, nil
 }
 
+var lossFileRe = regexp.MustCompile(`^\d{8}-\d{6}_[A-Za-z0-9]{1,16}(_incomplete)?\.json$`)
+
+// LoadLossReportFile returns a report by its file name (as listed).
+func (s *Store) LoadLossReportFile(id, file string) ([]byte, error) {
+	if !ValidID(id) || !lossFileRe.MatchString(file) {
+		return nil, os.ErrNotExist
+	}
+	return os.ReadFile(filepath.Join(s.lossDir(id), file))
+}
+
 // LoadLossReport returns the raw report for a game.
 func (s *Store) LoadLossReport(id, gameID string) ([]byte, error) {
 	if !gameIDRe.MatchString(gameID) {
@@ -339,25 +347,52 @@ func (s *Store) LoadLossReport(id, gameID string) ([]byte, error) {
 	return nil, os.ErrNotExist
 }
 
-// LossSummaries returns a summary of each report, newest first.
+// LossSummaries returns a summary of each report, newest first, from the
+// index (reports can be megabytes; the index is a line each). Reports the
+// index does not know are read in full.
 func (s *Store) LossSummaries(id string, limit int) ([]bot.LossSummary, error) {
 	files, err := s.LossReportFiles(id)
 	if err != nil {
 		return nil, err
+	}
+	dir := s.lossDir(id)
+	indexed := map[string]bot.LossSummary{}
+	if f, err := os.Open(filepath.Join(dir, "index.jsonl")); err == nil {
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64<<10), 4<<20)
+		for sc.Scan() {
+			var l bot.LossSummary
+			if json.Unmarshal(sc.Bytes(), &l) == nil && l.File != "" {
+				indexed[l.File] = l
+			}
+		}
+		f.Close()
 	}
 	out := []bot.LossSummary{}
 	for _, f := range files {
 		if len(out) >= limit {
 			break
 		}
-		b, err := os.ReadFile(filepath.Join(s.lossDir(id), f))
-		if err != nil {
-			continue
+		l, ok := indexed[f]
+		if !ok {
+			b, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil {
+				continue
+			}
+			var r bot.LossReport
+			if json.Unmarshal(b, &r) != nil {
+				continue
+			}
+			l = r.Summarize()
 		}
-		var r bot.LossReport
-		if json.Unmarshal(b, &r) == nil {
-			out = append(out, r.Summarize())
+		l.Bot, l.File, l.Path = id, f, filepath.Join(dir, f)
+		if abs, err := filepath.Abs(l.Path); err == nil {
+			l.Path = abs
 		}
+		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			l.Bytes = fi.Size()
+		}
+		out = append(out, l)
 	}
 	return out, nil
 }

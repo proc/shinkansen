@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"shinkansen/internal/bot"
+	"shinkansen/internal/engine"
 	"shinkansen/internal/store"
 )
 
@@ -296,5 +299,60 @@ func TestEventsHelloCarriesUIVersion(t *testing.T) {
 	want := fmt.Sprintf("event: hello\ndata: {\"ui\":%q}\n\n", uiVersion())
 	if got := string(buf[:n]); got != want {
 		t.Fatalf("first event = %q, want %q", got, want)
+	}
+}
+
+// Loss reports are listed per bot and for all bots, served by file, and
+// trimmed on request for pasting into an agent.
+func TestLossReportEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &bot.LossReport{GameID: "abcd1234", Result: "loss", Status: "outoftime", EndedAt: time.Now(),
+		Plies:  []bot.PlyTrace{{Ply: 0, Side: "us", Move: "e2e4", TelemetryLast: json.RawMessage(`{"kind":"tick"}`)}},
+		Log:    []bot.GameLogLine{{Level: "debug", Message: "engine: noise"}, {Level: "info", Message: "kept"}},
+		Engine: bot.EngineReport{Options: []engine.Option{{Name: "Hash"}}}}
+	if _, err := st.SaveLossReport("b1", rep); err != nil {
+		t.Fatal(err)
+	}
+	srv, c := newTestServer(t, dir)
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	if code, out := call(t, c, "POST", srv.URL+"/api/bots", `{"name":"B1"}`, true); code != 201 || out["id"] != "b1" {
+		t.Fatalf("create bot: %d %v", code, out)
+	}
+	for _, path := range []string{"/api/bots/b1/losses", "/api/losses"} {
+		code, out := call(t, c, "GET", srv.URL+path, "", false)
+		list, _ := out["reports"].([]any)
+		if code != 200 || len(list) != 1 {
+			t.Fatalf("%s: %d %v", path, code, out)
+		}
+		r := list[0].(map[string]any)
+		if r["bot"] != "b1" || r["game_id"] != "abcd1234" || !strings.HasSuffix(r["file"].(string), "_abcd1234.json") || r["bytes"].(float64) == 0 || !filepath.IsAbs(r["path"].(string)) {
+			t.Errorf("%s summary: %v", path, r)
+		}
+	}
+	get := func(q string) (int, string) {
+		resp, err := c.Get(srv.URL + "/api/bots/b1/losses/abcd1234" + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, full := get("")
+	if code != 200 || !strings.Contains(full, "telemetry_last") || !strings.Contains(full, "engine: noise") {
+		t.Errorf("full report: %d", code)
+	}
+	code, compact := get("?compact=1")
+	if code != 200 || strings.Contains(compact, "telemetry_last") || strings.Contains(compact, "engine: noise") || !strings.Contains(compact, "kept") || !strings.Contains(compact, "compact copy") {
+		t.Errorf("compact report: %d %s", code, compact)
+	}
+	if code, _ := get("?file=../../auth.json"); code != 404 {
+		t.Errorf("path traversal: %d", code)
 	}
 }

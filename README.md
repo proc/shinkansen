@@ -65,8 +65,16 @@ other engine is counted as using one thread.
 ## Loss reports
 
 Every lost game leaves a JSON report in `data/losses/<bot>/` (`<ended>_<game>.json`, with one summary line per
-report in `index.jsonl`), made to be handed to a person or an agent to work out why the game was lost. In the
-panel, lost games in **Game history** have a **report** link (and ⤓ to download it). A report holds:
+report in `index.jsonl`), made to be handed to a person or an agent to work out why the game was lost.
+
+The **Loss reports** tab lists them (one bot's, or **All bots**) with their diagnosis. For each report:
+**Copy for agent** puts a prompt and the whole report on the clipboard to paste into Claude, ChatGPT or another
+agent; **Copy compact** does the same with the bulkiest parts trimmed (raw telemetry lines, engine options, chat,
+debug log; the last 6 iterations per search), for smaller context windows; **Copy file prompt** copies a prompt
+naming the report's file, for an agent that can read the server's disk (Claude Code). Select several reports to
+copy them together, compact, or **Copy summaries** to have an agent look for patterns across many losses. The
+size of each report is shown in KB and approximate tokens. Lost games in **Game history** also link to their
+report. A report holds:
 
 - **diagnosis**: a first reading (termination, lowest clock, lag, slowest moves, eval drops and whether the
   reply was expected, engine book use, searches past the engine's hard time limit, shallow searches);

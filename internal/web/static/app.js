@@ -55,6 +55,9 @@ const ICONS = {
   bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
   maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
   minimize: '<path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/>',
 };
 const ic = (name, cls = '') => `<svg class="i${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name] || ''}</svg>`;
@@ -154,6 +157,9 @@ function connectEvents() {
       // A game finished: reload the full history now if it is on screen,
       // otherwise the next visit to the tab fetches it fresh.
       if (e.bot === S.sel) { if (S.tab === 'games') loadHistory(); else S.history = null; }
+      // A lost game's report is written just after the history event.
+      S.losses = null;
+      if (S.tab === 'losses') setTimeout(() => { if (S.tab === 'losses' && !S.losses) loadLosses(); }, 1500);
       scheduleRefresh();
     } else {
       scheduleRefresh();
@@ -190,13 +196,13 @@ setInterval(() => {
 
 // resync reloads everything the page shows after a reconnect.
 async function resync() {
-  S.logsLoaded = false; S.history = null; S.account = null;
+  S.logsLoaded = false; S.history = null; S.account = null; S.losses = null;
   try {
     S.meta = await api('GET', '/api/meta');
     await refreshBots();
   } catch { return; }
   renderLive();
-  if (S.tab === 'activity' || S.tab === 'games') renderBody();
+  if (S.tab === 'activity' || S.tab === 'games' || S.tab === 'losses') renderBody();
 }
 
 let refreshTimer = null;
@@ -574,11 +580,12 @@ function selectBot(id) {
   if (isDirty() && !confirm('Discard unsaved changes?')) return;
   S.sel = id; localStorage.setItem('sel', id);
   S.logs = []; S.logsLoaded = false; S.draft = null; S.orig = null; S.yaml = null; S.probe = null; S.history = null; S.account = null;
+  if (!S.lossAll) S.losses = null;
   renderSidebar(); renderHead(); renderBody();
 }
 
 const TABS = [
-  ['overview', 'Overview', 'dashboard'], ['games', 'Game history', 'history'], ['activity', 'Activity', 'activity'], ['engine', 'Engine', 'cpu'],
+  ['overview', 'Overview', 'dashboard'], ['games', 'Game history', 'history'], ['losses', 'Loss reports', 'flag'], ['activity', 'Activity', 'activity'], ['engine', 'Engine', 'cpu'],
   ['drawresign', 'Draw & resign', 'scale'], ['challenges', 'Challenges', 'swords'], ['matchmaking', 'Matchmaking', 'shuffle'], ['settings', 'Settings', 'settings'], ['yaml', 'YAML', 'file-code'],
 ];
 
@@ -638,6 +645,7 @@ function renderBody() {
     case 'overview': el.innerHTML = overviewHTML(b); bindOverview(b); relayoutGames(); break;
     case 'games': renderHistory(el, b); break;
     case 'activity': renderActivity(el, b); break;
+    case 'losses': renderLosses(el, b); break;
     case 'yaml': renderYAML(el, b); break;
     default: renderConfigTab(el, b, S.tab);
   }
@@ -1170,6 +1178,146 @@ function renderHistory(el, b) {
     <div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th></tr>
       ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
     <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
+}
+
+// ---------- loss reports ----------
+// Every lost game has a JSON report on the server (see LossReport in
+// internal/bot/lossreport.go). This tab lists them and hands them to an
+// agent: copied with a prompt, compact or in full, or as a prompt that
+// points at the file for an agent that can read the server's disk.
+
+const LOSS_PROMPT = `Below is a loss report from shinkansen, my Lichess bot: the bot recorded everything about a game it lost. Work out why it lost.
+Start with "about" (what every field means) and "diagnosis" (an automatic first reading), check "notes" and "runs" for gaps in the trace, then go through "plies": clocks and where the time went, evals and how each search developed, the engine's telemetry (book moves, time manager), and what lichess's own clocks say in "lichess_export".
+If you can run a chess engine, re-analyse the key positions from their "fen".
+Tell me the root cause (bad chess, time management, lag or infrastructure, the engine's book, the engine's settings, or a shinkansen bug), the evidence for it (plies and numbers), and what to change.`;
+
+const LOSS_PROMPT_MANY = `Below are several loss reports from shinkansen, my Lichess bot: for each game it lost, the bot recorded everything about it. Work out why each was lost and, above all, what they have in common.
+In each report, start with "about" (what every field means) and "diagnosis", check "notes" and "runs" for gaps in the trace, then go through "plies" (clocks, time use, evals, engine telemetry) and "lichess_export".
+Tell me the recurring causes (bad chess, time management, lag or infrastructure, the engine's book, the engine's settings, or a shinkansen bug) with evidence, and what to change first.`;
+
+const LOSS_PROMPT_SUMMARIES = `Below are the summaries of my Lichess bot's lost games, as shinkansen recorded them (one per game: how it ended, against whom, and an automatic diagnosis). Look for patterns: what kinds of losses recur (time, lag, eval collapses, specific openings or opponents, time controls), how often, and which games are worth a closer look. The full report of any game can be fetched afterwards.`;
+
+const lossKey = (r) => `${r.bot}/${r.file}`;
+const lossURL = (r, q = '') => `/api/bots/${encodeURIComponent(r.bot)}/losses/${encodeURIComponent(r.game_id)}?file=${encodeURIComponent(r.file)}${q ? '&' + q : ''}`;
+const fmtBytes = (n) => n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+// About four characters a token for JSON.
+const fmtTokens = (n) => `~${n >= 4000 ? Math.round(n / 4000) + 'k' : Math.round(n / 4)} tokens`;
+
+async function loadLosses() {
+  const b = cur(); if (!b && !S.lossAll) return;
+  try {
+    const r = await api('GET', S.lossAll ? '/api/losses' : `/api/bots/${b.id}/losses`);
+    S.losses = r.reports || []; S.lossDir = r.dir;
+  } catch (e) { S.losses = []; toast(e.message, 'err'); }
+  S.lossSel = new Set([...(S.lossSel || [])].filter((k) => S.losses.some((r) => lossKey(r) === k)));
+  if (S.tab === 'losses') renderBody();
+}
+
+function renderLosses(el, b) {
+  if (!S.losses) { el.innerHTML = '<div class="empty">Loading…</div>'; loadLosses(); return; }
+  S.lossSel = S.lossSel || new Set();
+  const list = S.losses;
+  const nSel = S.lossSel.size;
+  const rows = list.map((r) => {
+    const k = lossKey(r);
+    const incomplete = r.result === 'incomplete';
+    return `<div class="lossrep" data-k="${esc(k)}">
+      <div class="loss-head">
+        <input type="checkbox" class="loss-sel" ${S.lossSel.has(k) ? 'checked' : ''} title="Select for copying several reports at once">
+        <span class="pill ${incomplete ? 'aborted' : 'loss'}">${incomplete ? 'incomplete' : 'loss'}</span>
+        <b>${esc(r.termination || r.status)}</b>
+        <span>vs ${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
+        <span class="subtle">${esc(r.speed)} ${esc(r.variant)} · as ${esc(r.color)} · ${Math.ceil(r.plies / 2)} moves${S.lossAll ? ` · ${esc(r.bot)}` : ''}</span>
+        <span class="subtle loss-when">${esc(new Date(r.ended_at).toLocaleString())}</span>
+      </div>
+      <ul class="loss-sum">${(r.summary || []).slice(1).map((l) => `<li>${esc(l)}</li>`).join('') || '<li class="subtle">no further diagnosis</li>'}</ul>
+      <div class="loss-actions">
+        <button class="small primary" data-la="copy" title="Copy a prompt and the whole report, to paste into an agent">${ic('copy')}Copy for agent</button>
+        <button class="small" data-la="compact" title="Copy a prompt and a trimmed report: no raw telemetry lines, engine options, chat or debug log, and only the last iterations of each search">${ic('copy')}Copy compact</button>
+        <button class="small" data-la="path" title="Copy a prompt naming the report's file on the server, for an agent that can read files there (Claude Code)">${ic('copy')}Copy file prompt</button>
+        <a class="btn small" href="${esc(lossURL(r))}" target="_blank" rel="noopener">${ic('eye')}View</a>
+        <a class="btn small" href="${esc(lossURL(r, 'download=1'))}">${ic('download')}Download</a>
+        <a class="small" href="${esc((b?.url || 'https://lichess.org/').replace(/\/$/, ''))}/${esc(r.game_id)}/${esc(r.color)}" target="_blank" rel="noopener">game ↗</a>
+        <span class="subtle">${r.bytes ? `${fmtBytes(r.bytes)} · ${fmtTokens(r.bytes)}` : ''}</span>
+      </div>
+    </div>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="card">
+      <div class="toolbar">
+        <label><input type="checkbox" id="lossAll" ${S.lossAll ? 'checked' : ''}> All bots</label>
+        <span class="subtle">${list.length} report${list.length === 1 ? '' : 's'}${S.lossDir ? ` in <code>${esc(S.lossDir)}</code>` : ''}</span>
+        <span style="flex:1"></span>
+        <button class="small" id="lossSelAll">${nSel && nSel === list.length ? 'Select none' : 'Select all'}</button>
+        <button class="small" id="lossCopySel" ${nSel ? '' : 'disabled'} title="Copy a prompt and the selected reports, compact, to paste into an agent">${ic('copy')}Copy ${nSel || ''} selected</button>
+        <button class="small" id="lossCopySum" ${list.length ? '' : 'disabled'} title="Copy the summaries${nSel ? ' of the selected reports' : ''} with a prompt to look for patterns">${ic('copy')}Copy summaries</button>
+        <button class="small" id="lossReload">${ic('refresh')}Reload</button>
+      </div>
+      <p class="subtle" style="margin:8px 0 0">Every lost game is recorded in full: each move's clocks, where the time went, the engine's search and telemetry, the game's log and lichess's own record. Copy a report and paste it into an agent (Claude, ChatGPT…) to find out why the game was lost, or give an agent that runs on this server the file prompt.</p>
+    </div>
+    ${list.length ? rows : '<div class="card"><div class="empty">No lost games recorded yet</div></div>'}`;
+  const byKey = (k) => list.find((r) => lossKey(r) === k);
+  $('#lossAll').onchange = (e) => { S.lossAll = e.target.checked; S.losses = null; S.lossSel = new Set(); renderBody(); };
+  $('#lossReload').onclick = () => { S.losses = null; renderBody(); };
+  $('#lossSelAll').onclick = () => { S.lossSel = nSel === list.length ? new Set() : new Set(list.map(lossKey)); renderBody(); };
+  $$('.loss-sel', el).forEach((n) => n.onchange = () => {
+    const k = n.closest('.lossrep').dataset.k;
+    if (n.checked) S.lossSel.add(k); else S.lossSel.delete(k);
+    renderBody();
+  });
+  $$('[data-la]', el).forEach((n) => n.onclick = async () => {
+    const r = byKey(n.closest('.lossrep').dataset.k); if (!r) return;
+    const a = n.dataset.la;
+    if (a === 'path') {
+      copyText(`${LOSS_PROMPT.replace('Below is a loss report', 'The file named below is a loss report')}\n\nReport file (JSON) on the shinkansen server: ${r.path}\n`, 'File prompt copied');
+      return;
+    }
+    n.disabled = true;
+    try {
+      const rep = await fetchText(lossURL(r, a === 'compact' ? 'compact=1' : ''));
+      await copyText(`${LOSS_PROMPT}\n\n<loss_report game="${r.game_id}" bot="${r.bot}">\n${rep}\n</loss_report>\n`, a === 'compact' ? 'Compact report copied' : 'Report copied');
+    } catch (e) { toast(e.message, 'err'); } finally { n.disabled = false; }
+  });
+  $('#lossCopySel').onclick = async (ev) => {
+    const sel = list.filter((r) => S.lossSel.has(lossKey(r)));
+    ev.target.disabled = true;
+    try {
+      const reps = await Promise.all(sel.map((r) => fetchText(lossURL(r, 'compact=1'))));
+      const body = sel.map((r, i) => `<loss_report game="${r.game_id}" bot="${r.bot}">\n${reps[i]}\n</loss_report>`).join('\n\n');
+      await copyText(`${LOSS_PROMPT_MANY}\n\n${body}\n`, `${sel.length} compact report${sel.length === 1 ? '' : 's'} copied`);
+    } catch (e) { toast(e.message, 'err'); } finally { ev.target.disabled = false; }
+  };
+  $('#lossCopySum').onclick = () => {
+    const sel = nSel ? list.filter((r) => S.lossSel.has(lossKey(r))) : list;
+    const lines = sel.map((r) => JSON.stringify({ bot: r.bot, game: r.game_id, ended_at: r.ended_at, opponent: r.opponent, opponent_rating: r.opponent_rating, color: r.color, speed: r.speed, variant: r.variant, plies: r.plies, result: r.result, status: r.status, diagnosis: r.summary, file: r.path }));
+    copyText(`${LOSS_PROMPT_SUMMARIES}\n\n<loss_summaries>\n${lines.join('\n')}\n</loss_summaries>\n`, `${sel.length} summar${sel.length === 1 ? 'y' : 'ies'} copied`);
+  };
+}
+
+async function fetchText(path) {
+  const r = await fetch(path, { credentials: 'same-origin' });
+  if (r.status === 401) { S.me = null; render(); throw new Error('Not logged in'); }
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.text();
+}
+
+// copyText puts text on the clipboard. The clipboard API needs HTTPS or
+// localhost; elsewhere fall back to execCommand, and failing that show the
+// text to copy by hand.
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(`${okMsg} (${fmtTokens(text.length)})`, 'ok'); return; } catch { /* fall back */ }
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+  ta.remove();
+  if (ok) { toast(`${okMsg} (${fmtTokens(text.length)})`, 'ok'); return; }
+  modal(`<h2>Copy</h2><p class="subtle">The browser did not allow copying here (the panel is not on HTTPS or localhost). Select all and copy it by hand.</p>
+    <textarea class="mono" id="copyTa" rows="16" readonly></textarea>
+    <div class="buttons"><button data-close>${ic('x')}Close</button></div>`, (m) => {
+    m.querySelector('.modal')?.classList.add('wide');
+    const t = $('#copyTa', m); t.value = text; t.focus(); t.select();
+  });
 }
 
 // ---------- activity ----------

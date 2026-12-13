@@ -278,6 +278,12 @@ type LossSummary struct {
 	Plies          int       `json:"plies"`
 	EndedAt        time.Time `json:"ended_at"`
 	Summary        []string  `json:"summary"`
+	// Set by the store when listing: the bot, the report's file name and
+	// absolute path, and its size in bytes.
+	Bot   string `json:"bot,omitempty"`
+	File  string `json:"file,omitempty"`
+	Path  string `json:"path,omitempty"`
+	Bytes int64  `json:"bytes,omitempty"`
 }
 
 func (r *LossReport) Summarize() LossSummary {
@@ -286,6 +292,37 @@ func (r *LossReport) Summarize() LossSummary {
 		Opponent: r.Opponent.DisplayName(), OpponentRating: r.Opponent.Rating, Color: r.Color,
 		Variant: r.Variant, Speed: r.Speed, Plies: len(r.Moves), EndedAt: r.EndedAt, Summary: r.Diagnosis.Summary,
 	}
+}
+
+// Compact drops the bulkiest, least telling parts of the report, so it
+// fits an agent's context when pasted: raw telemetry lines, the engine's
+// option list, chat, engine debug output in the log, and most of each
+// search's iterations and time-manager history (the last few are kept).
+func (r *LossReport) Compact() {
+	const keep = 6
+	tail := func(n int) int { return max(n-keep, 0) }
+	for i := range r.Plies {
+		p := &r.Plies[i]
+		p.TelemetryLast = nil
+		p.Iterations = p.Iterations[tail(len(p.Iterations)):]
+		p.TimeManager = p.TimeManager[tail(len(p.TimeManager)):]
+	}
+	if u := r.UnsentMove; u != nil {
+		u.TelemetryLast = nil
+	}
+	r.Engine.Options = nil
+	r.Chat = nil
+	var log []GameLogLine
+	dropped := 0
+	for _, l := range r.Log {
+		if l.Level == "debug" {
+			dropped++
+			continue
+		}
+		log = append(log, l)
+	}
+	r.Log, r.LogTruncated = log, r.LogTruncated+dropped
+	r.Notes = append(r.Notes, "compact copy: raw telemetry lines, engine options, chat and debug log lines dropped; iterations and time_manager cut to the last 6 per move (the full report is on the server)")
 }
 
 // LossSaver is implemented by stores that keep loss reports.
