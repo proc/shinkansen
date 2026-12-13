@@ -13,7 +13,7 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
-  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  square: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -479,10 +479,10 @@ function renderSidebar() {
       <div class="meta">${meta.join(' · ')}</div></div>
       <div class="bi-acts">
         <button class="icon-only" data-bact="start" title="Start" aria-label="Start ${esc(b.name)}" ${on || b.status === 'stopping' ? 'disabled' : ''}>${ic('play')}</button>
-        <button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}" ${on && !b.quitting ? '' : 'disabled'}>${ic('stop')}</button>
+        <button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}" ${on && !b.quitting ? '' : 'disabled'}>${ic('square')}</button>
         <button class="icon-only ${isSolo ? 'on' : ''}" data-bact="solo" aria-pressed="${isSolo}" aria-label="Solo ${esc(b.name)}"
           title="${isSolo ? 'Playing solo. Click to end solo: the other bots take games again, the game limit and threads go back to the settings, and the hash goes back to what it was' : 'Solo: the other bots take no new games (games in progress play on), the server plays one game at a time, and this bot gets every thread and a 1–3 GB hash, depending on free memory'}"
-          ${b.status === 'stopping' && !isSolo ? 'disabled' : ''}>${ic('target')}</button>
+          ${b.status === 'stopping' && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
       </div>
     </div>`;
   }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`;

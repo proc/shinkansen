@@ -142,6 +142,7 @@ textarea { resize: vertical; }
 .sidebar .bi-acts button:not(:disabled):hover { color: var(--text); border-color: var(--line); background: var(--panel); }
 .sidebar .bi-acts button:disabled { opacity: .3; }
 .sidebar .bi-acts .i { width: 15px; height: 15px; }
+.sidebar .bi-acts .letter { display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; line-height: 1; }
 .sidebar .bi-acts button.on { color: var(--accent); border-color: var(--accent); }
 .solo-tag { color: var(--accent); font-weight: 600; }
 .main { overflow-y: auto; padding: 20px 24px 40px; }
