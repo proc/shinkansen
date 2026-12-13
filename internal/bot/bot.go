@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.4.2"
+const Version = "1.4.3"
 
 type Bot struct {
 	id  string
@@ -415,6 +415,16 @@ func (b *Bot) onChallenge(ctx context.Context, c *lichess.Challenge) {
 	b.publishState()
 }
 
+// challengePerf is the lichess perf key a challenge is rated in: the
+// variant for non-standard games, otherwise the speed.
+func challengePerf(c *lichess.Challenge) string {
+	switch c.Variant.Key {
+	case "", "standard", "fromPosition":
+		return c.Speed
+	}
+	return c.Variant.Key
+}
+
 func challengerRating(c *lichess.Challenge) int {
 	if c.Challenger == nil {
 		return 0
@@ -517,6 +527,20 @@ func (b *Bot) declineReason(cfg *config.Config, c *lichess.Challenge) string {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// An unknown rating (0) passes: lichess always sends one for real accounts.
+	if r := challengerRating(c); r > 0 {
+		if cc.MinRating > 0 && r < cc.MinRating {
+			return "generic"
+		}
+		if cc.MaxRating > 0 && r > cc.MaxRating {
+			return "generic"
+		}
+		if d := cc.RatingDifference; d > 0 && b.account != nil {
+			if p, ok := b.account.Perfs[challengePerf(c)]; ok && p.Rating > 0 && (r-p.Rating > d || p.Rating-r > d) {
+				return "generic"
+			}
+		}
+	}
 	if c.IsFromBot() && cc.MaxRecentBotChallenges > 0 {
 		key := strings.ToLower(name)
 		cutoff := time.Now().Add(-time.Duration(cc.RecentBotChallengeAge) * time.Second)

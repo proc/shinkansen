@@ -175,6 +175,11 @@ type ChallengeConfig struct {
 	MaxRecentBotChallenges      int      `yaml:"max_recent_bot_challenges" json:"max_recent_bot_challenges"`
 	BulletRequiresIncrement     bool     `yaml:"bullet_requires_increment" json:"bullet_requires_increment"`
 	MaxSimultaneousGamesPerUser int      `yaml:"max_simultaneous_games_per_user" json:"max_simultaneous_games_per_user"`
+	// Elo range for challengers, in the challenge's own perf (blitz, atomic,
+	// ...). 0 = no limit. Specific to this harness (not in lichess-bot).
+	MinRating        int `yaml:"min_rating" json:"min_rating"`
+	MaxRating        int `yaml:"max_rating" json:"max_rating"`
+	RatingDifference int `yaml:"rating_difference" json:"rating_difference"` // max distance from the bot's own rating
 }
 
 type GreetingConfig struct {
@@ -185,9 +190,13 @@ type GreetingConfig struct {
 }
 
 type MatchmakingConfig struct {
-	AllowMatchmaking          bool     `yaml:"allow_matchmaking" json:"allow_matchmaking"`
-	AllowDuringGames          bool     `yaml:"allow_during_games" json:"allow_during_games"`
-	ChallengeVariant          string   `yaml:"challenge_variant" json:"challenge_variant"`
+	AllowMatchmaking bool   `yaml:"allow_matchmaking" json:"allow_matchmaking"`
+	AllowDuringGames bool   `yaml:"allow_during_games" json:"allow_during_games"`
+	ChallengeVariant string `yaml:"challenge_variant" json:"challenge_variant"`
+	// RandomVariants limits challenge_variant "random" to these variants,
+	// e.g. [standard, chess960]. Empty = any variant the bot accepts.
+	// Specific to this harness (not in lichess-bot).
+	RandomVariants            []string `yaml:"random_variants" json:"random_variants"`
 	ChallengeTimeout          int      `yaml:"challenge_timeout" json:"challenge_timeout"` // minutes of idleness
 	ChallengeInitialTime      []int    `yaml:"challenge_initial_time" json:"challenge_initial_time"`
 	ChallengeIncrement        []int    `yaml:"challenge_increment" json:"challenge_increment"`
@@ -334,6 +343,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Challenge.Concurrency < 1 {
 		errs = append(errs, "challenge.concurrency must be >= 1")
+	}
+	if c.Challenge.MinRating < 0 || c.Challenge.MaxRating < 0 || c.Challenge.RatingDifference < 0 {
+		errs = append(errs, "challenge.min_rating, max_rating and rating_difference must be >= 0")
+	}
+	if c.Challenge.MinRating > 0 && c.Challenge.MaxRating > 0 && c.Challenge.MinRating > c.Challenge.MaxRating {
+		errs = append(errs, "challenge.min_rating must not exceed challenge.max_rating")
 	}
 	if c.Tournaments.CheckPeriod < 60 {
 		c.Tournaments.CheckPeriod = 60 // lichess asks API clients not to poll hard

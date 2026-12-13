@@ -167,8 +167,12 @@ func (m *matchmaker) chooseGameType(cfg *config.Config) gameType {
 	mc := cfg.Matchmaking
 	t := gameType{variant: mc.ChallengeVariant}
 	if t.variant == "" || t.variant == "random" {
+		pool := mc.RandomVariants
+		if len(pool) == 0 {
+			pool = cfg.Challenge.Variants
+		}
 		var vs []string
-		for _, v := range cfg.Challenge.Variants {
+		for _, v := range pool {
 			if v != "fromPosition" {
 				vs = append(vs, v)
 			}

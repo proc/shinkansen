@@ -305,6 +305,29 @@ func TestDeclineReasons(t *testing.T) {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
 		}
 	}
+	cfg.Challenge.MinRating = 1700
+	if got := parse(func(m map[string]any) {}); got != "generic" {
+		t.Errorf("min_rating: got %q", got)
+	}
+	cfg.Challenge.MinRating, cfg.Challenge.MaxRating = 1000, 1500
+	if got := parse(func(m map[string]any) {}); got != "generic" {
+		t.Errorf("max_rating: got %q", got)
+	}
+	cfg.Challenge.MaxRating = 2000
+	if got := parse(func(m map[string]any) {}); got != "" {
+		t.Errorf("in range: got %q", got)
+	}
+	cfg.Challenge.MinRating, cfg.Challenge.MaxRating = 0, 0
+	b.account = &lichess.User{Perfs: map[string]lichess.Perf{"blitz": {Rating: 2000}, "atomic": {Rating: 1650}}}
+	cfg.Challenge.RatingDifference = 200
+	if got := parse(func(m map[string]any) {}); got != "generic" {
+		t.Errorf("rating_difference blitz: got %q", got)
+	}
+	cfg.Challenge.Variants = append(cfg.Challenge.Variants, "atomic")
+	if got := parse(func(m map[string]any) { m["variant"] = map[string]any{"key": "atomic"} }); got != "" {
+		t.Errorf("rating_difference atomic: got %q", got)
+	}
+	cfg.Challenge.RatingDifference = 0
 	cfg.Challenge.AcceptBot = false
 	if got := parse(func(m map[string]any) { m["challenger"].(map[string]any)["title"] = "BOT" }); got != "noBot" {
 		t.Errorf("noBot: got %q", got)
@@ -350,5 +373,19 @@ func TestOnlyGamesTakeSlots(t *testing.T) {
 	b.acceptFromQueue(context.Background(), cfg)
 	if len(b.queue) != 1 || len(b.accepting) != 0 {
 		t.Fatal("accepted a challenge with no free slot")
+	}
+}
+
+func TestRandomVariantsPool(t *testing.T) {
+	cfg := config.Default()
+	cfg.Challenge.Variants = []string{"standard", "chess960", "atomic", "horde"}
+	cfg.Matchmaking.RandomVariants = []string{"standard", "chess960"}
+	m := &matchmaker{}
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		seen[m.chooseGameType(cfg).variant] = true
+	}
+	if len(seen) != 2 || !seen["standard"] || !seen["chess960"] {
+		t.Fatalf("picked %v, want only standard and chess960", seen)
 	}
 }
