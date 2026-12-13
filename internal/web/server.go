@@ -426,7 +426,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch, unsub := s.mgr.Hub.Subscribe()
 	defer unsub()
-	_, _ = fmt.Fprint(w, ": connected\n\n")
+	// hello tells the page which UI build is serving, so a page that
+	// reconnects after a restart reloads itself when the UI changed.
+	_, _ = fmt.Fprintf(w, "event: hello\ndata: {\"ui\":%q}\n\n", uiVersion())
 	fl.Flush()
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
@@ -851,4 +853,10 @@ var indexPage = sync.OnceValue(func() []byte {
 		out = strings.ReplaceAll(out, `"`+ref+`"`, `"`+ref+"?v="+hex.EncodeToString(sum[:6])+`"`)
 	}
 	return []byte(out)
+})
+
+// uiVersion fingerprints the page and every file it links.
+var uiVersion = sync.OnceValue(func() string {
+	sum := sha256.Sum256(indexPage())
+	return hex.EncodeToString(sum[:8])
 })

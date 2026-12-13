@@ -278,3 +278,23 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+// The event stream opens with the UI build, so pages can reload after a
+// restart that changed the UI.
+func TestEventsHelloCarriesUIVersion(t *testing.T) {
+	srv, c := newTestServer(t, t.TempDir())
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	resp, err := c.Get(srv.URL + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, 256)
+	n, _ := resp.Body.Read(buf)
+	want := fmt.Sprintf("event: hello\ndata: {\"ui\":%q}\n\n", uiVersion())
+	if got := string(buf[:n]); got != want {
+		t.Fatalf("first event = %q, want %q", got, want)
+	}
+}

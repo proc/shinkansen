@@ -116,6 +116,15 @@ function connectEvents() {
     if (reconnected) { S.logsLoaded = false; if (S.tab === 'activity') renderBody(); }
   };
   es.onerror = () => { S.connected = false; renderTopbar(); };
+  // The server names its UI build on every connect: after a restart with a
+  // new build, reload to pick it up (the unsaved-changes prompt still guards
+  // a dirty config).
+  es.addEventListener('hello', (m) => {
+    let ui; try { ui = JSON.parse(m.data).ui; } catch { return; }
+    if (!ui) return;
+    if (S.uiVersion && S.uiVersion !== ui) { location.reload(); return; }
+    S.uiVersion = ui;
+  });
   es.onmessage = (m) => {
     let e; try { e = JSON.parse(m.data); } catch { return; }
     if (e.kind === 'log') {
