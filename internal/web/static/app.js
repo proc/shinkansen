@@ -481,8 +481,9 @@ function renderSidebar() {
       <div class="bi-text"><div class="bi-name">${esc(b.name)}</div>
       <div class="meta">${meta.join(' · ')}</div></div>
       <div class="bi-acts">
-        <button class="icon-only" data-bact="start" title="${b.quitting ? 'Cancel the stop: keep running and take new games' : 'Start'}" aria-label="Start ${esc(b.name)}" ${on || (b.status === 'stopping' && !b.quitting) ? 'disabled' : ''}>${ic('play')}</button>
-        <button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}" ${on && !b.quitting ? '' : 'disabled'}>${ic('square')}</button>
+        ${on && !b.quitting
+          ? `<button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}">${ic('square')}</button>`
+          : `<button class="icon-only" data-bact="start" title="${b.quitting ? 'Cancel the stop: keep running and take new games' : 'Start'}" aria-label="Start ${esc(b.name)}" ${b.status === 'stopping' && !b.quitting ? 'disabled' : ''}>${ic('play')}</button>`}
         <button class="icon-only ${isSolo ? 'on' : ''}" data-bact="solo" aria-pressed="${isSolo}" aria-label="Solo ${esc(b.name)}"
           title="${isSolo ? 'Playing solo. Click to end solo: the other bots take games again, the game limit and threads go back to the settings, and the hash goes back to what it was' : 'Solo: the other bots take no new games (games in progress play on), the server plays one game at a time, and this bot gets every thread and a 1–3 GB hash, depending on free memory'}"
           ${b.status === 'stopping' && !b.quitting && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
