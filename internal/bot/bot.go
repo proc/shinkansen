@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.3.8"
+const Version = "1.4.0"
 
 type Bot struct {
 	id  string
@@ -39,6 +39,9 @@ type Bot struct {
 	ctx       context.Context // lives while the bot runs
 	done      chan struct{}
 	quitting  bool
+	// paused says why the bot takes no new games, while it stays connected
+	// and plays the ones it has ("": not paused). See SetPaused.
+	paused string
 
 	// runtime (valid while running)
 	client      *lichess.Client
@@ -155,6 +158,7 @@ func (b *Bot) Start() error {
 	b.status = StatusStarting
 	b.lastErr = ""
 	b.quitting = false
+	b.paused = ""
 	b.startedAt = time.Now()
 	b.client = lichess.New(b.cfg.URL, b.cfg.Token)
 	b.games = map[string]*gameRunner{}
@@ -373,7 +377,7 @@ func (b *Bot) onChallenge(ctx context.Context, c *lichess.Challenge) {
 	}
 	cfg := b.cfgSnapshot()
 	b.mu.Lock()
-	quitting := b.quitting
+	quitting := b.quitting || b.paused != ""
 	b.mu.Unlock()
 	reason := ""
 	if quitting {
@@ -761,7 +765,7 @@ func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 		b.slots.take(func() bool {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.starting() || b.quitting {
+			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.starting() || b.quitting || b.paused != "" {
 				return false
 			}
 			q = b.queue[0]
@@ -1042,7 +1046,7 @@ func (b *Bot) Snapshot() Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := Snapshot{
-		ID: b.id, Name: b.cfg.Name, Status: b.status, Error: b.lastErr, Quitting: b.quitting,
+		ID: b.id, Name: b.cfg.Name, Status: b.status, Error: b.lastErr, Quitting: b.quitting, Paused: b.paused,
 		Stats: b.stats, AutoStart: b.cfg.AutoStart, URL: b.cfg.URL,
 		Recent: append([]GameRecord{}, b.recent...),
 		Games:  []GameView{}, Queue: []ChallengeView{}, Outgoing: []ChallengeView{},

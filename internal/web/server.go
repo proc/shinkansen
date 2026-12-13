@@ -125,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/bots/{id}/token", s.auth(s.withBot(s.handlePutToken)))
 	mux.HandleFunc("POST /api/bots/{id}/start", s.auth(s.withBot(s.handleStart)))
 	mux.HandleFunc("POST /api/bots/{id}/stop", s.auth(s.withBot(s.handleStop)))
+	mux.HandleFunc("POST /api/bots/{id}/solo", s.auth(s.withBot(s.handleSolo)))
 	mux.HandleFunc("GET /api/bots/{id}/logs", s.auth(s.withBot(s.handleLogs)))
 	mux.HandleFunc("GET /api/bots/{id}/history", s.auth(s.withBot(s.handleHistory)))
 	mux.HandleFunc("GET /api/bots/{id}/account", s.auth(s.withBot(s.handleAccount)))
@@ -365,11 +366,12 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 
 // settingsView is the server-wide settings plus current usage.
 func (s *Server) settingsView() map[string]any {
-	used, _ := s.mgr.GameSlots()
+	used, limit := s.mgr.GameSlots()
 	set := s.mgr.Settings()
 	return map[string]any{
-		"max_games": set.MaxGames, "games_in_use": used,
+		"max_games": set.MaxGames, "games_in_use": used, "game_limit": limit,
 		"share_threads": set.ShareThreads, "threads": set.Threads, "cpu_cores": runtime.NumCPU(),
+		"solo": s.mgr.SoloBot(),
 	}
 }
 
@@ -652,7 +654,18 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, b *bot.Bot) 
 	}
 	_ = readJSON(r, &req)
 	b.Stop(!req.Force)
+	s.mgr.EndSolo(b.ID()) // a stopped bot is no longer solo
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleSolo gives the bot the whole machine, or ends solo mode if it
+// already has it (see bot.Manager.Solo).
+func (s *Server) handleSolo(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	if err := s.mgr.Solo(b.ID()); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "solo": s.mgr.SoloBot()})
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, b *bot.Bot) {

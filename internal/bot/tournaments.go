@@ -74,6 +74,13 @@ func (t *tourneys) tick(ctx context.Context, cfg *config.Config) {
 		t.setStatus("off")
 		return
 	}
+	t.b.mu.Lock()
+	paused := t.b.paused
+	t.b.mu.Unlock()
+	if paused != "" {
+		t.setStatus("paused: " + paused)
+		return
+	}
 	t.mu.Lock()
 	if t.busy || time.Since(t.lastCheck) < time.Duration(tc.CheckPeriod)*time.Second {
 		t.mu.Unlock()
@@ -216,7 +223,7 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	}
 	// No free slot: leave it for a later check rather than overload.
 	b.mu.Lock()
-	quitting := b.quitting
+	quitting := b.quitting || b.paused != ""
 	ownFull := b.activeCount() >= cfg.Challenge.Concurrency
 	b.mu.Unlock()
 	if quitting {

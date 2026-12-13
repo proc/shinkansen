@@ -31,6 +31,25 @@ type slots struct {
 	mu   sync.Mutex
 	max  int
 	bots func() []*Bot
+	// solo caps the server at one game while a bot plays solo (Manager.Solo),
+	// whatever max says. Games of paused bots, running from before, play on
+	// beside it and do not count: the usage can read 3/1.
+	solo bool
+}
+
+// limitLocked is the limit in force (0: none).
+func (s *slots) limitLocked() int {
+	if s.solo {
+		return 1
+	}
+	return s.max
+}
+
+// setSolo turns the one-game solo limit on or off.
+func (s *slots) setSolo(on bool) {
+	s.mu.Lock()
+	s.solo = on
+	s.mu.Unlock()
 }
 
 // take runs claim if the server has a free slot and reports what it
@@ -72,23 +91,36 @@ func (s *slots) full() bool {
 }
 
 func (s *slots) fullLocked() bool {
-	return s.max > 0 && s.usedLocked() >= s.max
+	limit := s.limitLocked()
+	if limit <= 0 {
+		return false
+	}
+	if s.solo {
+		return s.countLocked(false) >= limit
+	}
+	return s.usedLocked() >= limit
 }
 
 // usedLocked counts games being played across all bots (see activeCount).
-func (s *slots) usedLocked() int {
+func (s *slots) usedLocked() int { return s.countLocked(true) }
+
+// countLocked counts games being played, those of paused bots only if
+// withPaused.
+func (s *slots) countLocked(withPaused bool) int {
 	n := 0
 	for _, b := range s.bots() {
 		b.mu.Lock()
-		n += b.activeCount()
+		if withPaused || b.paused == "" {
+			n += b.activeCount()
+		}
 		b.mu.Unlock()
 	}
 	return n
 }
 
-// usage returns the slots in use and the limit (0: none).
+// usage returns the slots in use and the limit in force (0: none).
 func (s *slots) usage() (used, max int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.usedLocked(), s.max
+	return s.usedLocked(), s.limitLocked()
 }

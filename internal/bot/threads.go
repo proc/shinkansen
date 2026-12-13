@@ -18,26 +18,36 @@ import (
 // with no Threads option) is counted as using one thread; the others share
 // the rest.
 //
+// In solo mode (setSolo) one bot gets the machine once it plays: while it
+// has a game, every other bot's engines drop to one thread each and the solo
+// bot's engines share the rest, whatever the settings say. Until then
+// (it needs no threads to send challenges) nothing changes.
+//
 // A nil threadPool does nothing.
 type threadPool struct {
 	mu      sync.Mutex
 	share   bool
-	total   int // threads to share; 0: one per CPU core
+	total   int    // threads to share; 0: one per CPU core
+	solo    string // bot given every thread; "": none
 	members []*threadMember
 }
 
 type threadMember struct {
+	bot   string
 	eng   engine.Engine
 	set   engine.ThreadSetter // nil: thread count cannot be set
 	given int                 // threads last given; 0: the engine's configured count
 }
 
 // join adds a game's engine, just started, to the pool.
-func (p *threadPool) join(eng engine.Engine) {
+func (p *threadPool) join(eng engine.Engine) { p.joinBot("", eng) }
+
+// joinBot adds an engine playing for the given bot.
+func (p *threadPool) joinBot(bot string, eng engine.Engine) {
 	if p == nil {
 		return
 	}
-	m := &threadMember{eng: eng}
+	m := &threadMember{bot: bot, eng: eng}
 	// SetThreads(0) changes nothing on a new engine; it only says whether
 	// the engine has a thread count to set.
 	if ts, ok := eng.(engine.ThreadSetter); ok && ts.SetThreads(0) {
@@ -73,26 +83,52 @@ func (p *threadPool) configure(share bool, total int) {
 	p.rebalanceLocked()
 }
 
+// setSolo gives one bot every thread; "" ends solo mode.
+func (p *threadPool) setSolo(bot string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.solo = bot
+	p.rebalanceLocked()
+}
+
 func (p *threadPool) rebalanceLocked() {
-	var settable []*threadMember
+	var settable, soloEngines []*threadMember
 	for _, m := range p.members {
 		if m.set != nil {
 			settable = append(settable, m)
+			if p.solo != "" && m.bot == p.solo {
+				soloEngines = append(soloEngines, m)
+			}
 		}
 	}
-	var shares []int
-	if p.share {
-		total := p.total
-		if total <= 0 {
-			total = runtime.NumCPU()
-		}
-		shares = splitThreads(total-(len(p.members)-len(settable)), len(settable))
+	total := p.total
+	if total <= 0 {
+		total = runtime.NumCPU()
 	}
-	for i, m := range settable {
-		n := 0 // sharing off: back to the engine's configured count
-		if shares != nil {
-			n = shares[i]
+	give := map[*threadMember]int{}
+	switch {
+	case len(soloEngines) > 0:
+		// Everyone else gets one thread; the solo bot shares the rest.
+		shares := splitThreads(total-(len(p.members)-len(soloEngines)), len(soloEngines))
+		for i, m := range soloEngines {
+			give[m] = shares[i]
 		}
+		for _, m := range settable {
+			if _, ok := give[m]; !ok {
+				give[m] = 1
+			}
+		}
+	case p.share:
+		shares := splitThreads(total-(len(p.members)-len(settable)), len(settable))
+		for i, m := range settable {
+			give[m] = shares[i]
+		}
+	}
+	for _, m := range settable {
+		n := give[m] // 0 (sharing off): back to the engine's configured count
 		if m.given != n {
 			m.given = n
 			m.set.SetThreads(n)

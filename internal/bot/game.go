@@ -334,7 +334,7 @@ func (g *gameRunner) startEngine(cfg *config.Config) error {
 		return fmt.Errorf("starting engine: %w", err)
 	}
 	// From here the engine has its share of the machine's threads.
-	g.b.threads.join(eng)
+	g.b.threads.joinBot(g.b.id, eng)
 	// Tell an engine that wants to know who it is playing, and the rating gap.
 	if s, ok := eng.(engine.OpponentSetter); ok {
 		opp, me := g.full.Black, g.full.White

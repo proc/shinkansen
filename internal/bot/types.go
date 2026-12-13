@@ -97,6 +97,7 @@ type Snapshot struct {
 	Ratings          map[string]int  `json:"ratings,omitempty"`
 	StartedAt        *time.Time      `json:"started_at,omitempty"`
 	Quitting         bool            `json:"quitting"`
+	Paused           string          `json:"paused,omitempty"`
 	Games            []GameView      `json:"games"`
 	Queue            []ChallengeView `json:"queue"`
 	Outgoing         []ChallengeView `json:"outgoing"`

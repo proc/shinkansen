@@ -13,6 +13,7 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -432,9 +433,14 @@ function buildTitle() {
 // Server-wide game slots: one per game being played.
 function slotsHTML() {
   const set = S.settings;
-  if (!set?.max_games) return '';
+  const limit = set?.game_limit ?? set?.max_games;
+  if (!limit) return '';
   const used = set.games_in_use || 0;
-  return ` <span class="${used >= set.max_games ? 'limit-hit' : ''}" title="Games being played across all bots, out of the server-wide limit">(${used}/${set.max_games} slots)</span>`;
+  // Solo: games of paused bots, running from before, play on over the limit
+  // without taking the solo bot's slot.
+  const hit = set.solo ? (S.bots.find((b) => b.id === set.solo)?.games.length || 0) >= limit : used >= limit;
+  const tip = set.solo ? `Solo mode: one game at a time for ${set.solo}; games running from before play on beside it` : 'Games being played across all bots, out of the server-wide limit';
+  return ` <span class="${hit ? 'limit-hit' : ''}" title="${esc(tip)}">(${used}/${limit} slots${set.solo ? ', solo' : ''})</span>`;
 }
 
 function renderTopbar() {
@@ -459,13 +465,39 @@ function renderTopbar() {
 
 function renderSidebar() {
   const el = $('#sidebar'); if (!el) return;
-  el.innerHTML = S.bots.map((b) => `
+  const solo = S.settings?.solo || '';
+  el.innerHTML = S.bots.map((b) => {
+    const on = b.status === 'running' || b.status === 'starting';
+    const isSolo = b.id === solo;
+    const meta = [esc(b.username || b.id), b.games.length ? `${b.games.length} playing` : esc(b.quitting ? 'finishing' : b.paused ? 'paused' : b.status)];
+    if (b.paused && b.games.length) meta.push('paused');
+    if (isSolo) meta.unshift('<span class="solo-tag">solo</span>');
+    return `
     <div class="botitem ${b.id === S.sel ? 'active' : ''}" data-id="${esc(b.id)}">
       <span class="dot ${esc(b.status)}"></span>
-      <div><div>${esc(b.name)}</div>
-      <div class="meta">${esc(b.username || b.id)} · ${b.games.length ? `${b.games.length} playing` : esc(b.status)}</div></div>
-    </div>`).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`;
+      <div class="bi-text"><div class="bi-name">${esc(b.name)}</div>
+      <div class="meta">${meta.join(' · ')}</div></div>
+      <div class="bi-acts">
+        <button class="icon-only" data-bact="start" title="Start" aria-label="Start ${esc(b.name)}" ${on || b.status === 'stopping' ? 'disabled' : ''}>${ic('play')}</button>
+        <button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}" ${on && !b.quitting ? '' : 'disabled'}>${ic('stop')}</button>
+        <button class="icon-only ${isSolo ? 'on' : ''}" data-bact="solo" aria-pressed="${isSolo}" aria-label="Solo ${esc(b.name)}"
+          title="${isSolo ? 'Playing solo. Click to end solo: the other bots take games again, the game limit and threads go back to the settings, and the hash goes back to what it was' : 'Solo: the other bots take no new games (games in progress play on), the server plays one game at a time, and this bot gets every thread and a 1–3 GB hash, depending on free memory'}"
+          ${b.status === 'stopping' && !isSolo ? 'disabled' : ''}>${ic('target')}</button>
+      </div>
+    </div>`;
+  }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`;
   $$('.botitem', el).forEach((n) => n.onclick = () => selectBot(n.dataset.id));
+  $$('[data-bact]', el).forEach((btn) => btn.onclick = (ev) => {
+    ev.stopPropagation();
+    const id = btn.closest('.botitem').dataset.id;
+    const b = S.bots.find((x) => x.id === id); if (!b) return;
+    btn.disabled = true;
+    const a = btn.dataset.bact;
+    const done = () => scheduleRefresh();
+    if (a === 'start') act(() => api('POST', `/api/bots/${id}/start`, {}), `Starting ${b.name}…`).finally(done).catch(() => {});
+    else if (a === 'stop') act(() => api('POST', `/api/bots/${id}/stop`, { force: false }), b.games.length ? `${b.name} stops after its current games` : `Stopping ${b.name}`).finally(done).catch(() => {});
+    else act(() => api('POST', `/api/bots/${id}/solo`, {}), id === S.settings?.solo ? 'Solo ended; back to normal' : `${b.name} is playing solo`).finally(done).catch(() => {});
+  });
   $('#newBot').onclick = newBotModal;
 }
 
@@ -499,7 +531,8 @@ function renderHead() {
   el.innerHTML = `
     <div class="header">
       <h2>${esc(b.name)}</h2>
-      <span class="pill ${esc(b.status)}">${esc(b.status)}${b.quitting ? ' (finishing games)' : ''}</span>
+      <span class="pill ${esc(b.status)}">${esc(b.status)}${b.quitting ? ' (finishing games)' : ''}${b.paused ? ' (paused)' : ''}</span>
+      ${b.paused ? `<span class="subtle" title="Plays its games in progress, takes no new ones">${esc(b.paused)}</span>` : ''}
       ${b.username ? `<a href="${esc(base)}/@/${esc(b.username)}" target="_blank" rel="noopener">${esc(b.title ? b.title + ' ' : '')}${esc(b.username)}</a>` : ''}
       <span class="subtle">engine: ${esc(b.engine)}</span>
       <div class="actions">

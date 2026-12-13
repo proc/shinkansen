@@ -52,6 +52,13 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 		return
 	}
 	b := m.b
+	b.mu.Lock()
+	paused := b.paused
+	b.mu.Unlock()
+	if paused != "" {
+		m.setStatus("paused: " + paused)
+		return
+	}
 	serverFull := b.slots.full()
 	b.mu.Lock()
 	nGames := len(b.games)
@@ -298,7 +305,7 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 	reserved := b.slots.take(func() bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.starting() || b.quitting {
+		if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.starting() || b.quitting || b.paused != "" {
 			return false
 		}
 		b.mmReserving++

@@ -2,7 +2,9 @@ package bot
 
 import (
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,11 @@ type Manager struct {
 
 	settingsMu sync.Mutex
 	settings   Settings
+
+	// Solo mode: one bot gets the machine (see Solo).
+	soloMu sync.Mutex
+	solo   string
+	soloSt *soloState
 }
 
 func NewManager(store Persister) *Manager {
@@ -162,6 +169,7 @@ func (m *Manager) Delete(id string) error {
 	if s := b.Status(); s != StatusStopped && s != StatusError {
 		return errors.New("stop the bot before deleting it")
 	}
+	m.EndSolo(id)
 	m.mu.Lock()
 	delete(m.bots, id)
 	m.mu.Unlock()
@@ -176,4 +184,148 @@ func (m *Manager) StopAll(graceful bool) {
 	for _, b := range m.List() {
 		b.Wait()
 	}
+}
+
+// SoloBot returns the bot playing solo, or "".
+func (m *Manager) SoloBot() string {
+	m.soloMu.Lock()
+	defer m.soloMu.Unlock()
+	return m.solo
+}
+
+// soloState is what solo mode changed, to put back when it ends.
+type soloState struct {
+	paused  []*Bot // bots it paused
+	hashKey string // the solo bot's UCI hash option ("": left alone)
+	hashSet int    // the size solo mode set
+	hashWas any    // the value before (nil: none was set)
+}
+
+// Solo gives one bot the whole machine until EndSolo:
+//
+//   - every other running bot is paused (SetPaused): it takes no new games,
+//     and plays the ones it has to the end, untouched apart from its engine
+//     threads;
+//   - the server takes one game at a time, whatever max games says;
+//   - the solo bot's engines get every thread but one for each other game
+//     still being played;
+//   - its UCI hash is set to 1024, 2048 or 3072 MB, as much as the free
+//     memory allows, saved to its config (taking effect from its next
+//     game).
+//
+// The solo bot is started if it was stopped. Solo on the bot that already
+// has it ends solo mode; on another bot, moves it there.
+func (m *Manager) Solo(id string) error {
+	b := m.Get(id)
+	if b == nil {
+		return errors.New("no such bot")
+	}
+	prev := m.SoloBot()
+	if prev == id {
+		m.EndSolo(id)
+		return nil
+	}
+	if st := b.Status(); st == StatusStopping {
+		return errors.New("the bot is stopping; wait for it to stop, then try again")
+	}
+	cfg := b.Config()
+	if cfg.Token == "" {
+		return errors.New("no lichess API token configured")
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if prev != "" {
+		m.EndSolo(prev)
+	}
+
+	st := &soloState{}
+	if cfg.Engine.Protocol == "" || cfg.Engine.Protocol == "uci" {
+		avail, known := availableMemory()
+		hash := soloHashMB(avail, known, cfg.Challenge.Concurrency)
+		key := "Hash"
+		for k := range cfg.Engine.UCIOptions {
+			if strings.EqualFold(k, "hash") {
+				key = k
+			}
+		}
+		if cfg.Engine.UCIOptions == nil {
+			cfg.Engine.UCIOptions = map[string]any{}
+		}
+		st.hashKey, st.hashSet, st.hashWas = key, hash, cfg.Engine.UCIOptions[key]
+		cfg.Engine.UCIOptions[key] = hash
+		if err := m.Update(id, cfg); err != nil {
+			return fmt.Errorf("saving the hash size: %w", err)
+		}
+		free := "unknown"
+		if known {
+			free = fmt.Sprintf("%.1f GB", float64(avail)/(1<<30))
+		}
+		b.logf("info", "Playing solo: one game at a time, every thread, hash %d MB (memory free: %s; from the next game)", hash, free)
+	}
+
+	m.soloMu.Lock()
+	m.solo, m.soloSt = id, st
+	m.soloMu.Unlock()
+	m.slots.setSolo(true)
+	m.threads.setSolo(id)
+	for _, o := range m.List() {
+		if o.id != id {
+			if s := o.Status(); s == StatusRunning || s == StatusStarting {
+				st.paused = append(st.paused, o)
+				o.SetPaused(id + " is playing solo")
+			}
+		}
+	}
+	if s := b.Status(); s == StatusStopped || s == StatusError {
+		if err := b.Start(); err != nil {
+			m.EndSolo(id)
+			return err
+		}
+	}
+	m.Hub.Publish(Event{Kind: "settings", Time: time.Now()})
+	return nil
+}
+
+// EndSolo ends solo mode if bot id has it, and puts everything back: the
+// paused bots take games again, the server's game limit and thread sharing
+// are the settings' again, and the solo bot's hash is what it was (unless
+// it was changed meanwhile).
+func (m *Manager) EndSolo(id string) {
+	m.soloMu.Lock()
+	if m.solo == "" || m.solo != id {
+		m.soloMu.Unlock()
+		return
+	}
+	st := m.soloSt
+	m.solo, m.soloSt = "", nil
+	m.soloMu.Unlock()
+	m.slots.setSolo(false)
+	m.threads.setSolo("")
+	for _, o := range st.paused {
+		o.SetPaused("")
+	}
+	if b := m.Get(id); b != nil && st.hashKey != "" {
+		cfg := b.Config()
+		if cur, ok := cfg.Engine.UCIOptions[st.hashKey]; ok && fmt.Sprint(cur) == fmt.Sprint(st.hashSet) {
+			if st.hashWas == nil {
+				delete(cfg.Engine.UCIOptions, st.hashKey)
+			} else {
+				cfg.Engine.UCIOptions[st.hashKey] = st.hashWas
+			}
+			if err := m.Update(id, cfg); err != nil {
+				b.logf("warn", "Restoring the hash size after solo: %v", err)
+			} else {
+				b.logf("info", "Solo ended: hash back to %v", orDefault(st.hashWas))
+			}
+		}
+	}
+	m.Hub.Publish(Event{Kind: "settings", Time: time.Now()})
+}
+
+func orDefault(v any) any {
+	if v == nil {
+		return "the engine's default"
+	}
+	return fmt.Sprint(v, " MB")
 }

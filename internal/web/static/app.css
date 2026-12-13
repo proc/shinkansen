@@ -135,6 +135,15 @@ textarea { resize: vertical; }
 .sidebar .botitem.active { background: var(--panel2); box-shadow: inset 3px 0 0 var(--accent); }
 .sidebar .botitem .meta { font-size: 12px; color: var(--muted); }
 .sidebar .new { width: 100%; margin-top: 10px; }
+.sidebar .bi-text { flex: 1; min-width: 0; }
+.sidebar .bi-name, .sidebar .botitem .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sidebar .bi-acts { display: flex; gap: 2px; flex: none; }
+.sidebar .bi-acts button { padding: 4px; background: none; border-color: transparent; color: var(--muted); }
+.sidebar .bi-acts button:not(:disabled):hover { color: var(--text); border-color: var(--line); background: var(--panel); }
+.sidebar .bi-acts button:disabled { opacity: .3; }
+.sidebar .bi-acts .i { width: 15px; height: 15px; }
+.sidebar .bi-acts button.on { color: var(--accent); border-color: var(--accent); }
+.solo-tag { color: var(--accent); font-weight: 600; }
 .main { overflow-y: auto; padding: 20px 24px 40px; }
 
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
