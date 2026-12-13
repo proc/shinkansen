@@ -440,7 +440,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ping.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
+			// A named event, not a comment: the page sees it and knows the
+			// stream is alive (a stream a restart left half-open goes quiet).
+			_, _ = fmt.Fprint(w, "event: ping\ndata: {}\n\n")
 			fl.Flush()
 		case e, ok := <-ch:
 			if !ok {

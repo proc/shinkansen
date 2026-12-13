@@ -105,27 +105,44 @@ async function boot() {
   render();
 }
 
+// The event stream must survive server restarts. EventSource retries on its
+// own only after a dropped connection: an error response (a proxy's 502
+// while shinkansen is down) closes it for good, and a connection a restart
+// left half-open just goes quiet. So: retry a closed stream with back-off,
+// reconnect a stream that has been silent longer than the server's pings
+// allow, and on every reconnect reload all state, since what happened while
+// away (games started and ended, bots restarted) was never sent.
 let es = null;
+let esRetry = null;
+let esBackoff = 1000;
+let esLastMsg = 0;
+const ES_SILENT_MS = 40000; // the server pings every 15 s
+
 function connectEvents() {
+  clearTimeout(esRetry); esRetry = null;
   if (es) es.close();
   es = new EventSource('/api/events');
-  es.onopen = () => {
-    const reconnected = S.connected === false;
-    S.connected = true; renderTopbar();
-    // Entries logged while disconnected only exist on the server: reload them.
-    if (reconnected) { S.logsLoaded = false; if (S.tab === 'activity') renderBody(); }
+  esLastMsg = Date.now();
+  es.onopen = () => { esLastMsg = Date.now(); S.connected = true; renderTopbar(); };
+  es.onerror = () => {
+    S.connected = false; renderTopbar();
+    if (es.readyState === EventSource.CLOSED) retryEvents();
   };
-  es.onerror = () => { S.connected = false; renderTopbar(); };
   // The server names its UI build on every connect: after a restart with a
   // new build, reload to pick it up (the unsaved-changes prompt still guards
-  // a dirty config).
+  // a dirty config); with the same build, reload the state.
   es.addEventListener('hello', (m) => {
+    esLastMsg = Date.now(); esBackoff = 1000;
     let ui; try { ui = JSON.parse(m.data).ui; } catch { return; }
     if (!ui) return;
     if (S.uiVersion && S.uiVersion !== ui) { location.reload(); return; }
+    const reconnect = !!S.uiVersion;
     S.uiVersion = ui;
+    if (reconnect) resync();
   });
+  es.addEventListener('ping', () => { esLastMsg = Date.now(); });
   es.onmessage = (m) => {
+    esLastMsg = Date.now();
     let e; try { e = JSON.parse(m.data); } catch { return; }
     if (e.kind === 'log') {
       if (e.bot === S.sel) {
@@ -142,6 +159,44 @@ function connectEvents() {
       scheduleRefresh();
     }
   };
+}
+
+// retryEvents reconnects a closed stream once the server answers again. A
+// 401 (the session is gone) shows the login page instead (api does that).
+function retryEvents() {
+  if (esRetry || !S.me) return;
+  esRetry = setTimeout(async () => {
+    esRetry = null;
+    try {
+      await api('GET', '/api/me');
+    } catch {
+      if (!S.me) return; // logged out: the login page is up
+      esBackoff = Math.min(esBackoff * 2, 15000);
+      retryEvents();
+      return;
+    }
+    connectEvents();
+  }, esBackoff);
+}
+
+// Watchdog for a stream that went silent without an error.
+setInterval(() => {
+  if (!S.me || !es || esRetry) return;
+  if (Date.now() - esLastMsg > ES_SILENT_MS) {
+    S.connected = false; renderTopbar();
+    connectEvents();
+  }
+}, 5000);
+
+// resync reloads everything the page shows after a reconnect.
+async function resync() {
+  S.logsLoaded = false; S.history = null; S.account = null;
+  try {
+    S.meta = await api('GET', '/api/meta');
+    await refreshBots();
+  } catch { return; }
+  renderLive();
+  if (S.tab === 'activity' || S.tab === 'games') renderBody();
 }
 
 let refreshTimer = null;
