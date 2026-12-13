@@ -181,3 +181,53 @@ func (t Telemetry) copy() Telemetry {
 	t.Root = append([]RootMove(nil), t.Root...)
 	return t
 }
+
+// TMSample is the engine's time manager at one moment of a search, as the
+// engine reported it (Esper: soft, hard, target, falling, reduction,
+// instability, effort, bmc...).
+type TMSample struct {
+	T     int64           `json:"t"` // ms into the search, as the engine counts
+	Depth int             `json:"depth,omitempty"`
+	Best  string          `json:"best,omitempty"` // UCI
+	TM    json.RawMessage `json:"tm"`
+}
+
+// searchTelemetry is what a search's telemetry lines leave for its result.
+type searchTelemetry struct {
+	tm       []TMSample
+	lastTime *TimeBudget
+	last     json.RawMessage
+}
+
+const maxTMSamples = 200
+
+// recordTelemetryLocked keeps a telemetry line for the search's result.
+// e.mu held.
+func (e *uciEngine) recordTelemetryLocked(js string) {
+	var l struct {
+		Kind  string          `json:"kind"`
+		T     int64           `json:"t"`
+		Depth int             `json:"depth"`
+		Best  string          `json:"best"`
+		TM    json.RawMessage `json:"tm"`
+	}
+	if json.Unmarshal([]byte(js), &l) != nil || (l.Kind != "tick" && l.Kind != "iter") {
+		return
+	}
+	st := &e.searchTel
+	st.last = json.RawMessage(js)
+	if len(l.TM) == 0 || string(l.TM) == "null" {
+		return
+	}
+	if e.telem.Time != nil {
+		tb := *e.telem.Time
+		st.lastTime = &tb
+	}
+	// Only changes: Esper repeats an unchanged budget.
+	if n := len(st.tm); n > 0 && string(st.tm[n-1].TM) == string(l.TM) {
+		return
+	}
+	if len(st.tm) < maxTMSamples {
+		st.tm = append(st.tm, TMSample{T: l.T, Depth: l.Depth, Best: l.Best, TM: l.TM})
+	}
+}

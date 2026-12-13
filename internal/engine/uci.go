@@ -27,8 +27,10 @@ type uciEngine struct {
 
 	mu          sync.Mutex
 	info        Info
-	telem       Telemetry  // guarded by mu
-	smu         sync.Mutex // serialises searches
+	iters       []Iteration     // guarded by mu; since the last go (not ponderhit)
+	searchTel   searchTelemetry // guarded by mu; likewise
+	telem       Telemetry       // guarded by mu
+	smu         sync.Mutex      // serialises searches
 	pondering   bool
 	ponderKey   string
 	infoStrings sync.Map // "info string" lines already logged
@@ -161,6 +163,7 @@ func (e *uciEngine) handle(line string) {
 				if applyTelemetry(&e.telem, js) && !e.ponderNow.Load() {
 					e.telem.BookMoves++
 				}
+				e.recordTelemetryLocked(js)
 				e.mu.Unlock()
 				return
 			}
@@ -393,6 +396,7 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 
 	var line string
 	var err error
+	ponderHit := false
 	// Our clock runs from here: the ponder search below is given what is left of it.
 	start := req.ClockStart
 	if start.IsZero() || time.Since(start) < 0 {
@@ -402,7 +406,14 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		// Opponent played the expected move: convert the ponder search.
 		e.pondering = false
 		e.ponderNow.Store(false)
+		e.mu.Lock()
+		iters, st := e.iters, e.searchTel
+		e.mu.Unlock()
 		e.resetInfo()
+		e.mu.Lock()
+		e.iters, e.searchTel = iters, st
+		e.mu.Unlock()
+		ponderHit = true
 		_ = e.p.send("ponderhit")
 		line, err = e.waitBestmove(ctx)
 	} else {
@@ -422,6 +433,21 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 	if res.Move == "" || res.Move == "(none)" || res.Move == "0000" {
 		return nil, errors.New("engine returned no move")
 	}
+	res.PonderHit = ponderHit
+	e.mu.Lock()
+	res.Iterations = append([]Iteration(nil), e.iters...)
+	if e.telem.Enabled || e.telem.Book != nil || e.telem.Time != nil || len(e.telem.Root) > 0 {
+		t := e.telem.copy()
+		// Esper sends its time manager on some lines only: keep the last.
+		if t.Time == nil && e.searchTel.lastTime != nil {
+			tb := *e.searchTel.lastTime
+			t.Time = &tb
+		}
+		res.Telemetry = &t
+	}
+	res.TimeManager = append([]TMSample(nil), e.searchTel.tm...)
+	res.TelemetryLast = e.searchTel.last
+	e.mu.Unlock()
 	// The engine is idle between its move and the ponder search: the one
 	// moment in a run of ponder hits when its thread count can change.
 	e.syncThreadsLocked()
@@ -520,6 +546,8 @@ func (e *uciEngine) StopPondering() {
 func (e *uciEngine) resetInfo() {
 	e.mu.Lock()
 	e.info = Info{}
+	e.iters = nil
+	e.searchTel = searchTelemetry{}
 	e.telem.ThreadDepths, e.telem.Root, e.telem.Time = nil, nil, nil
 	e.mu.Unlock()
 }
@@ -624,6 +652,16 @@ func (e *uciEngine) parseInfo(line string) {
 	}
 	if len(in.PV) > 0 {
 		e.info.PV = in.PV
+	}
+	// Search history: the last line with a score and a PV at each depth.
+	if hasScore && len(in.PV) > 0 && in.Depth > 0 {
+		it := Iteration{Depth: in.Depth, SelDepth: in.SelDepth, Score: in.Score.String(), Bound: in.Score.Bound,
+			Nodes: in.Nodes, TimeMs: in.TimeMs, PV: in.PV[:min(len(in.PV), 8)]}
+		if n := len(e.iters); n > 0 && e.iters[n-1].Depth == in.Depth {
+			e.iters[n-1] = it
+		} else if n < 128 {
+			e.iters = append(e.iters, it)
+		}
 	}
 }
 

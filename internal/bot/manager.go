@@ -120,6 +120,7 @@ func (m *Manager) Add(id string, cfg *config.Config, persist bool) (*Bot, error)
 	b := New(id, cfg, m.Hub)
 	b.slots = m.slots
 	b.threads = m.threads
+	b.lossSaver, b.settings, b.soloBot = m.store, m.Settings, m.SoloBot
 	b.OnGameFinished = func(r GameRecord) {
 		if err := m.store.AppendHistory(id, r); err != nil {
 			b.logf("warn", "saving history: %v", err)

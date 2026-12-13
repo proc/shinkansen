@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -128,6 +129,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bots/{id}/solo", s.auth(s.withBot(s.handleSolo)))
 	mux.HandleFunc("GET /api/bots/{id}/logs", s.auth(s.withBot(s.handleLogs)))
 	mux.HandleFunc("GET /api/bots/{id}/history", s.auth(s.withBot(s.handleHistory)))
+	mux.HandleFunc("GET /api/bots/{id}/losses", s.auth(s.withBot(s.handleLosses)))
+	mux.HandleFunc("GET /api/bots/{id}/losses/{gid}", s.auth(s.withBot(s.handleLossReport)))
 	mux.HandleFunc("GET /api/bots/{id}/account", s.auth(s.withBot(s.handleAccount)))
 	mux.HandleFunc("POST /api/bots/{id}/upgrade", s.auth(s.withBot(s.handleUpgrade)))
 	mux.HandleFunc("POST /api/bots/{id}/engine/probe", s.auth(s.withBot(s.handleProbe)))
@@ -687,6 +690,36 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, b *bot.Bo
 		h = h[:500]
 	}
 	writeJSON(w, http.StatusOK, h)
+}
+
+// handleLosses lists the bot's loss reports, newest first, with where
+// they are on disk.
+func (s *Server) handleLosses(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	l, err := s.store.LossSummaries(b.ID(), 500)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dir": s.store.LossDir(b.ID()), "reports": l})
+}
+
+// handleLossReport serves one game's loss report; ?download=1 saves it.
+func (s *Server) handleLossReport(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	gid := r.PathValue("gid")
+	data, err := s.store.LoadLossReport(b.ID(), gid)
+	if errors.Is(err, os.ErrNotExist) {
+		writeErr(w, http.StatusNotFound, errors.New("no loss report for that game"))
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Query().Get("download") != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="loss-%s-%s.json"`, b.ID(), gid))
+	}
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, b *bot.Bot) {

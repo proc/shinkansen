@@ -8,9 +8,11 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/notnil/chess"
@@ -72,14 +74,26 @@ type gameRunner struct {
 	stateAt    time.Time // when the current state arrived
 	lagPending *lagProbe
 	lag        lagMeter
+
+	// trace records the game for a loss report (lossreport.go); over is set
+	// once the game has ended.
+	trace gameTrace
+	over  bool
+	// Checkpoint writes (checkpoint.go): ckMu orders them against the
+	// delete once the game is over; ckBusy skips one while one is running.
+	ckMu     sync.Mutex
+	ckClosed bool
+	ckBusy   atomic.Bool
 }
 
 func newGameRunner(b *Bot, id string) *gameRunner {
-	return &gameRunner{b: b, id: id, done: make(chan struct{}), reloadCh: make(chan struct{}, 1), movedAt: -1, view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
+	return &gameRunner{b: b, id: id, done: make(chan struct{}), reloadCh: make(chan struct{}, 1), movedAt: -1, trace: gameTrace{fromPly: -1, runStart: time.Now()}, view_: GameView{ID: id, StartedAt: time.Now(), Status: "connecting"}}
 }
 
 func (g *gameRunner) logf(level, format string, args ...any) {
-	g.b.log(level, g.id, fmt.Sprintf(format, args...))
+	msg := fmt.Sprintf(format, args...)
+	g.trace.addLog(level, msg)
+	g.b.log(level, g.id, msg)
 }
 
 func (g *gameRunner) view() GameView {
@@ -155,6 +169,11 @@ func (g *gameRunner) run(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
 			g.logf("error", "game crashed: %v", r)
+			if g.full != nil && !g.over {
+				stack := fmt.Sprintf("%v\n%s", r, debug.Stack())
+				g.endRun("the game runner crashed", stack)
+				g.writeLossReport(nil, "the game runner crashed", stack)
+			}
 		}
 	}()
 
@@ -165,17 +184,30 @@ func (g *gameRunner) run(ctx context.Context) {
 
 	for attempt := 0; ; attempt++ {
 		over, err := g.playStream(ctx, cfg)
-		if over || ctx.Err() != nil {
+		if over {
+			return
+		}
+		if ctx.Err() != nil {
+			if g.full != nil {
+				g.endRun("the bot stopped while the game was being played", "")
+				if !g.isCorrespondence() {
+					g.writeLossReport(nil, "the bot stopped while the game was being played", "")
+				}
+			}
 			return
 		}
 		if errors.Is(err, errDisconnectCorrespondence) {
 			g.logf("info", "Waiting for opponent; disconnecting from correspondence game")
+			g.endRun("correspondence: disconnected while waiting for the opponent", "")
 			return
 		}
 		if attempt >= 10 {
 			g.logf("error", "giving up on game after repeated stream failures: %v", err)
+			g.endRun(fmt.Sprintf("gave up after repeated game stream failures: %v", err), "")
+			g.writeLossReport(nil, fmt.Sprintf("gave up after repeated game stream failures: %v", err), "")
 			return
 		}
+		g.trace.ctr.StreamReconnects++
 		g.logf("warn", "game stream ended (%v); reconnecting", err)
 		select {
 		case <-ctx.Done():
@@ -398,6 +430,7 @@ func (g *gameRunner) reloadEngine() {
 		return // the engine is started with the game
 	}
 	g.logf("info", "Reloading engine")
+	g.trace.ctr.EngineReloads++
 	if g.eng != nil {
 		g.setLiveEngine(nil)
 		g.quitEngine()
@@ -510,10 +543,13 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	prevMoves := len(g.state.MoveList())
 	g.state = *s
 	moves := s.MoveList()
+	var lagPly = -1
+	var lagMs int64
 	if p := g.lagPending; p != nil && len(moves) >= p.plies {
 		g.lagPending = nil
 		if len(moves) == p.plies {
 			lag := p.expected - g.myTime()
+			lagPly, lagMs = p.plies-1, lag
 			g.lag.add(lag)
 			g.b.addLagSample(LagSample{Time: time.Now(), Bot: g.b.id, Game: g.id, LagMs: max(lag, 0), SendMs: p.send.Milliseconds()})
 			if msg := p.slowMoveReport(lag); msg != "" {
@@ -528,6 +564,13 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		g.movedAt = -1 // takeback: we may have to move in that position again
 	}
 	g.rebuildBoard()
+	g.traceState(prevMoves, s, g.stateAt)
+	if lagPly >= 0 {
+		if n := len(g.trace.plies); n > 0 && g.trace.plies[n-1].Ply == lagPly {
+			v := lagMs
+			g.trace.plies[n-1].LagMs = &v
+		}
+	}
 	g.mu.Lock()
 	g.livePos = nil
 	if g.board != nil {
@@ -553,6 +596,7 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		g.finish(ctx, s)
 		return true
 	}
+	defer g.checkpoint(false, nil)
 	cfg := g.b.cfgSnapshot()
 
 	// Opponent takeback requests.
@@ -561,6 +605,7 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		accept := g.takebacks < cfg.MaxTakebacksAccepted
 		if accept {
 			g.takebacks++
+			g.trace.ctr.Takebacks++
 			g.logf("info", "Accepting takeback (%d/%d)", g.takebacks, cfg.MaxTakebacksAccepted)
 			if g.eng != nil {
 				g.eng.StopPondering()
@@ -615,6 +660,7 @@ func (g *gameRunner) onTick(ctx context.Context, cfg *config.Config) (bool, erro
 }
 
 func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
+	g.over = true
 	g.abortDeadline = time.Time{}
 	cfg := g.b.cfgSnapshot()
 	result := "draw"
@@ -642,6 +688,21 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 	if cfg.PGNDirectory != "" && result != "aborted" {
 		go g.savePGN(cfg)
 	}
+	if result == "loss" {
+		g.writeLossReport(s, "", "")
+	}
+	g.dropCheckpoint()
+}
+
+// endRun saves the trace with how this runner stopped, for the runner that
+// resumes the game or the report written once it is over.
+func (g *gameRunner) endRun(why, panicMsg string) {
+	if g.full == nil || g.over {
+		return
+	}
+	r := g.currentRun()
+	r.EndedAt, r.End, r.Panic = time.Now(), why, panicMsg
+	g.checkpoint(true, &r)
 }
 
 // ---- move selection ----
@@ -654,13 +715,32 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	start := time.Now()
 	clockAt, clock := g.clockStart(), g.myTime()
 	plies := len(g.state.MoveList())
+	tp := g.tracePending(plies, clock)
+	tp.PrepMs = start.Sub(clockAt).Milliseconds()
 	res, err := g.chooseMove(ctx, cfg)
 	searched := time.Since(start)
+	tp.SearchMs = searched.Milliseconds()
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, errReloading) {
+			g.trace.ctr.MoveErrors++
+			tp.Error = "choosing move: " + err.Error()
 			g.logf("error", "choosing move: %v", err)
 		}
 		return
+	}
+	traceResult(tp, res)
+	if res.Info.Source == "" || res.Info.Source == "engine" {
+		tp.TimeManager, tp.TelemetryLast = res.TimeManager, res.TelemetryLast
+		if res.Telemetry != nil {
+			tp.Telemetry = res.Telemetry
+		} else if tr, ok := g.eng.(engine.TelemetryReporter); ok {
+			if t := tr.Telemetry(); t.Enabled || t.Book != nil || t.Time != nil || len(t.Root) > 0 || t.BookMoves > 0 {
+				tp.Telemetry = &t
+			}
+		}
+		if tr, ok := g.eng.(engine.ThreadReporter); ok {
+			tp.Threads = tr.Threads()
+		}
 	}
 	if res.Resign {
 		g.logf("info", "Resigning")
@@ -678,6 +758,8 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 			break
 		}
 		g.logf("warn", "move %s rejected: %v", res.Move, err)
+		g.trace.ctr.RejectedMoves++
+		tp.Rejected = append(tp.Rejected, res.Move+": "+err.Error())
 		var he *lichess.HTTPError
 		if !errors.As(err, &he) || he.Status != 400 || g.board == nil {
 			break
@@ -688,8 +770,12 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 			return
 		}
 		res.Move = chess.UCINotation{}.Encode(g.board.Position(), vm[rand.Intn(len(vm))])
+		tp.Move, tp.Source = res.Move, "fallback"
 	}
+	tp.OtherMs = sentAt.Sub(start).Milliseconds() - tp.SearchMs
+	tp.SendMs = time.Since(sentAt).Milliseconds()
 	if err != nil {
+		tp.Error = "sending move: " + err.Error()
 		return
 	}
 	g.movedAt = plies
@@ -1156,6 +1242,10 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 		return g.applyEGTBDrawResign(cfg, res), nil
 	}
 	// 3. Engine.
+	if p := g.trace.pending; p != nil {
+		l := req.Limits
+		p.Limits, p.Ponder = &l, req.Ponder
+	}
 	if g.eng == nil {
 		// A reload whose engine failed to start: try once more.
 		if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
@@ -1166,6 +1256,7 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 	if err != nil {
 		if errors.Is(err, engine.ErrEngineDied) {
 			g.logf("error", "engine died; restarting")
+			g.trace.ctr.EngineRestarts++
 			g.quitEngine()
 			if err := g.startEngine(g.b.cfgSnapshot()); err != nil {
 				return nil, err

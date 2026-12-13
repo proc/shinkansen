@@ -642,7 +642,7 @@ function historyTable(list, b, live = []) {
   const doneRows = list.map((r) => `
     <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
     <td>${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
-    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span></td>
+    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}</td>
     <td>${Math.ceil(r.moves / 2)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
   return `<table><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
 }

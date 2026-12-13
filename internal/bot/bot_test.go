@@ -33,6 +33,9 @@ type fakeLichess struct {
 	// then sends a second gameState for the same moves when the offer
 	// flags change, which must not make the bot move again.
 	drawOffers bool
+	// lose ends the game with the bot flagged instead of the opponent
+	// resigning.
+	lose bool
 }
 
 func challengeJSON(id, variant string, rated bool) string {
@@ -152,7 +155,7 @@ func (f *fakeLichess) handler() http.Handler {
 			case <-r.Context().Done():
 				return
 			case <-f.botMoves:
-			case <-time.After(15 * time.Second):
+			case <-time.After(fakeGameTimeout / 4):
 				f.t.Error("bot did not move")
 				return
 			}
@@ -165,6 +168,10 @@ func (f *fakeLichess) handler() http.Handler {
 				done = f.board.Outcome() != chess.NoOutcome
 			}
 			f.mu.Unlock()
+			if done && f.lose {
+				write(w, state("outoftime", "black"))
+				return
+			}
 			if done {
 				write(w, state("resign", "white"))
 				return
@@ -182,14 +189,21 @@ func (f *fakeLichess) handler() http.Handler {
 	return mux
 }
 
+// fakeGameTimeout is how long a fake game may take.
+var fakeGameTimeout = 60 * time.Second
+
 func runFakeGame(t *testing.T, engineCfg config.EngineConfig) {
 	runFakeGameWith(t, engineCfg, false)
 }
 
 func runFakeGameWith(t *testing.T, engineCfg config.EngineConfig, drawOffers bool) {
+	runFakeGameOpts(t, engineCfg, drawOffers, false, nil)
+}
+
+func runFakeGameOpts(t *testing.T, engineCfg config.EngineConfig, drawOffers, lose bool, saver LossSaver) {
 	f := &fakeLichess{
-		drawOffers: drawOffers,
-		t:          t, accepted: make(chan string, 1), declined: map[string]string{}, botMoves: make(chan string, 1),
+		drawOffers: drawOffers, lose: lose,
+		t: t, accepted: make(chan string, 1), declined: map[string]string{}, botMoves: make(chan string, 1),
 		board: chess.NewGame(chess.UseNotation(chess.UCINotation{})), plies: 16,
 	}
 	srv := httptest.NewServer(f.handler())
@@ -203,6 +217,9 @@ func runFakeGameWith(t *testing.T, engineCfg config.EngineConfig, drawOffers boo
 	cfg.MoveOverhead = 100
 
 	b := New("test", cfg, NewHub())
+	if saver != nil {
+		b.lossSaver = saver
+	}
 	finished := make(chan GameRecord, 1)
 	b.OnGameFinished = func(r GameRecord) { finished <- r }
 	if err := b.Start(); err != nil {
@@ -212,7 +229,11 @@ func runFakeGameWith(t *testing.T, engineCfg config.EngineConfig, drawOffers boo
 
 	select {
 	case r := <-finished:
-		if r.Result != "win" || r.Color != "white" || r.Opponent != "Human1" {
+		want := "win"
+		if lose {
+			want = "loss"
+		}
+		if r.Result != want || r.Color != "white" || r.Opponent != "Human1" {
 			t.Errorf("unexpected record %+v", r)
 		}
 		// The fake opponent plays its first legal move, so a lucky engine can
@@ -220,7 +241,7 @@ func runFakeGameWith(t *testing.T, engineCfg config.EngineConfig, drawOffers boo
 		if r.Moves < 8 {
 			t.Errorf("game too short: %d plies", r.Moves)
 		}
-	case <-time.After(60 * time.Second):
+	case <-time.After(fakeGameTimeout):
 		for _, e := range b.Logs() {
 			t.Log(e.Message)
 		}
@@ -238,7 +259,7 @@ func runFakeGameWith(t *testing.T, engineCfg config.EngineConfig, drawOffers boo
 			t.Errorf("chat missing %q; got:\n%s", want, joined)
 		}
 	}
-	if s := b.Snapshot(); s.Stats.Wins != 1 {
+	if s := b.Snapshot(); s.Stats.Wins+s.Stats.Losses != 1 {
 		t.Errorf("stats: %+v", s.Stats)
 	}
 }

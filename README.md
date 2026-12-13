@@ -62,7 +62,24 @@ sharing is on it replaces the `Threads` value in each bot's engine options. **Th
 every CPU core; set it lower to leave cores free. Only UCI engines with a `Threads` option take part; any
 other engine is counted as using one thread.
 
-## Security
+## Loss reports
+
+Every lost game leaves a JSON report in `data/losses/<bot>/` (`<ended>_<game>.json`, with one summary line per
+report in `index.jsonl`), made to be handed to a person or an agent to work out why the game was lost. In the
+panel, lost games in **Game history** have a **report** link (and ⤓ to download it). A report holds:
+
+- **diagnosis**: a first reading (termination, lowest clock, lag, slowest moves, eval drops and whether the
+  reply was expected, engine book use, searches past the engine's hard time limit, shallow searches);
+- **plies**: every move with the FEN it was played in, clocks before and after, where the time went (prep,
+  search, send, lag), the engine's limits, eval, depth, PV and depth-by-depth iterations, ponder hits, and the
+  engine's telemetry (Esper: own book move and book, time budget and how its time manager moved, root moves);
+- the move we were choosing when the game ended, if any; the game's log including engine output; the engine,
+  play and server settings; a PGN; and lichess's own export of the game (its clocks per move).
+
+The trace is checkpointed to `data/losses/<bot>/inprogress/` while a game is played, so a game shinkansen
+restarted or crashed in still gets a whole report, and a game that was lost while it was down is reported at
+the next start. A runner that crashes or gives up mid-game also writes an `_incomplete` report.
+
 
 Anyone who can log in can make the server run any executable, because the engine path is configurable.
 The panel binds to localhost by default. To reach it remotely, put it behind TLS (`-tls-cert`/`-tls-key`

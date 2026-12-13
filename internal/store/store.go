@@ -153,6 +153,7 @@ func (s *Store) SaveBot(id string, c *config.Config) error {
 
 func (s *Store) DeleteBot(id string) error {
 	_ = os.Remove(s.histPath(id))
+	_ = os.RemoveAll(s.lossDir(id))
 	return os.Remove(s.botPath(id))
 }
 
@@ -192,6 +193,177 @@ func (s *Store) LoadHistory(id string) ([]bot.GameRecord, error) {
 	}
 	return out, sc.Err()
 }
+
+// ---- loss reports ----
+//
+// Each lost game is written to losses/<bot>/<ended>_<game>.json, a file an
+// agent or a person can read on its own, and summarised as one line in
+// losses/<bot>/index.jsonl.
+
+func (s *Store) lossDir(id string) string { return filepath.Join(s.dir, "losses", id) }
+
+var gameIDRe = regexp.MustCompile(`^[A-Za-z0-9]{1,16}$`)
+
+func (s *Store) SaveLossReport(id string, r *bot.LossReport) (string, error) {
+	if !ValidID(id) || !gameIDRe.MatchString(r.GameID) {
+		return "", fmt.Errorf("bad bot or game id")
+	}
+	dir := s.lossDir(id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	name := r.EndedAt.UTC().Format("20060102-150405") + "_" + r.GameID + ".json"
+	if r.Result == "incomplete" {
+		name = r.EndedAt.UTC().Format("20060102-150405") + "_" + r.GameID + "_incomplete.json"
+	}
+	path := filepath.Join(dir, name)
+	_, statErr := os.Stat(path)
+	if err := writeFileAtomic(path, b, 0o600); err != nil {
+		return "", err
+	}
+	if statErr == nil {
+		return path, nil // rewritten (lichess export added): already indexed
+	}
+	type indexLine struct {
+		bot.LossSummary
+		File string `json:"file"`
+	}
+	line, _ := json.Marshal(indexLine{r.Summarize(), name})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.OpenFile(filepath.Join(dir, "index.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return path, err
+	}
+	defer f.Close()
+	_, err = f.Write(append(line, '\n'))
+	return path, err
+}
+
+// ---- game checkpoints (in-progress traces) ----
+
+func (s *Store) checkpointPath(id, gameID string) (string, error) {
+	if !ValidID(id) || !gameIDRe.MatchString(gameID) {
+		return "", fmt.Errorf("bad bot or game id")
+	}
+	return filepath.Join(s.lossDir(id), "inprogress", gameID+".json"), nil
+}
+
+func (s *Store) SaveCheckpoint(id, gameID string, data []byte) error {
+	p, err := s.checkpointPath(id, gameID)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(p, data, 0o600)
+}
+
+func (s *Store) LoadCheckpoint(id, gameID string) ([]byte, error) {
+	p, err := s.checkpointPath(id, gameID)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+}
+
+func (s *Store) DeleteCheckpoint(id, gameID string) error {
+	p, err := s.checkpointPath(id, gameID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ListCheckpoints(id string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(s.lossDir(id), "inprogress"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if n, ok := strings.CutSuffix(e.Name(), ".json"); ok && gameIDRe.MatchString(n) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// LossReportFiles returns the bot's report file names, newest first.
+func (s *Store) LossReportFiles(id string) ([]string, error) {
+	entries, err := os.ReadDir(s.lossDir(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if n := e.Name(); strings.HasSuffix(n, ".json") && !e.IsDir() {
+			out = append(out, n)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(out)))
+	return out, nil
+}
+
+// LoadLossReport returns the raw report for a game.
+func (s *Store) LoadLossReport(id, gameID string) ([]byte, error) {
+	if !gameIDRe.MatchString(gameID) {
+		return nil, os.ErrNotExist
+	}
+	files, err := s.LossReportFiles(id)
+	if err != nil {
+		return nil, err
+	}
+	// The final report covers the whole game; an incomplete one only a run.
+	for _, suffix := range []string{"_" + gameID + ".json", "_" + gameID + "_incomplete.json"} {
+		for _, f := range files {
+			if strings.HasSuffix(f, suffix) {
+				return os.ReadFile(filepath.Join(s.lossDir(id), f))
+			}
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+// LossSummaries returns a summary of each report, newest first.
+func (s *Store) LossSummaries(id string, limit int) ([]bot.LossSummary, error) {
+	files, err := s.LossReportFiles(id)
+	if err != nil {
+		return nil, err
+	}
+	out := []bot.LossSummary{}
+	for _, f := range files {
+		if len(out) >= limit {
+			break
+		}
+		b, err := os.ReadFile(filepath.Join(s.lossDir(id), f))
+		if err != nil {
+			continue
+		}
+		var r bot.LossReport
+		if json.Unmarshal(b, &r) == nil {
+			out = append(out, r.Summarize())
+		}
+	}
+	return out, nil
+}
+
+// LossDir is where a bot's loss reports are written.
+func (s *Store) LossDir(id string) string { return s.lossDir(id) }
 
 // Session is a logged-in browser session; tokens are stored hashed.
 type Session struct {

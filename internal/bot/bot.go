@@ -27,6 +27,11 @@ type Bot struct {
 	hub *Hub
 	// OnGameFinished persists finished games (set by the manager).
 	OnGameFinished func(GameRecord)
+	// For loss reports (set by the manager): where they are saved (a
+	// LossSaver), the server settings and the bot in solo mode.
+	lossSaver any
+	settings  func() Settings
+	soloBot   func() string
 
 	logs *ring
 
@@ -896,6 +901,12 @@ func (b *Bot) resumeOngoing(ctx context.Context) {
 		b.logf("warn", "listing ongoing games: %v", err)
 		return
 	}
+	playing := map[string]bool{}
+	for _, g := range games {
+		playing[g.GameIDOrID()] = true
+	}
+	// Games lost while shinkansen was down still get a loss report.
+	go b.sweepCheckpoints(ctx, playing)
 	for _, g := range games {
 		corr := g.Speed == "correspondence"
 		if corr && !g.IsMyTurn {

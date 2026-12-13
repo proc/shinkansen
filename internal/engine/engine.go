@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,12 +55,16 @@ type Info struct {
 }
 
 type Limits struct {
-	WTime, BTime, WInc, BInc int64 // ms
-	MoveTime                 int64 // ms
-	Depth                    int
-	Nodes                    int64
+	WTime    int64 `json:"wtime"` // ms
+	BTime    int64 `json:"btime"`
+	WInc     int64 `json:"winc"`
+	BInc     int64 `json:"binc"`
+	MoveTime int64 `json:"movetime,omitempty"` // ms
+	Depth    int   `json:"depth,omitempty"`
+	Nodes    int64 `json:"nodes,omitempty"`
 	// Initial clock and increment for XBoard's level command.
-	InitialMs, IncrementMs int64
+	InitialMs   int64 `json:"initial_ms,omitempty"`
+	IncrementMs int64 `json:"increment_ms,omitempty"`
 }
 
 type SearchRequest struct {
@@ -107,8 +112,21 @@ type Result struct {
 	Move       string `json:"move"`
 	PonderMove string `json:"ponder,omitempty"`
 	Info       Info   `json:"info"`
-	Resign     bool   `json:"resign,omitempty"`
-	DrawOffer  bool   `json:"draw_offer,omitempty"`
+	// Iterations is how the search developed, one entry per depth (UCI
+	// engines); PonderHit, that it came from a ponder search the opponent's
+	// move confirmed (its iterations include the pondering).
+	Iterations []Iteration `json:"iterations,omitempty"`
+	PonderHit  bool        `json:"ponderhit,omitempty"`
+	// Telemetry is the engine's telemetry as the search ended (book move,
+	// time budget, root moves), before a ponder search replaces it.
+	Telemetry *Telemetry `json:"telemetry,omitempty"`
+	// TimeManager is the engine's time manager as it changed during the
+	// search (telemetry lines carrying one, all its fields kept), and
+	// TelemetryLast the search's last telemetry line, raw.
+	TimeManager   []TMSample      `json:"time_manager,omitempty"`
+	TelemetryLast json.RawMessage `json:"telemetry_last,omitempty"`
+	Resign        bool            `json:"resign,omitempty"`
+	DrawOffer     bool            `json:"draw_offer,omitempty"`
 }
 
 type Option struct {
@@ -261,4 +279,16 @@ type ThreadSetter interface {
 // goroutine.
 type ThreadReporter interface {
 	Threads() int
+}
+
+// Iteration is the engine's main line once a depth is done (the last info
+// line it sent at that depth).
+type Iteration struct {
+	Depth    int      `json:"depth"`
+	SelDepth int      `json:"seldepth,omitempty"`
+	Score    string   `json:"score,omitempty"` // side to move's view
+	Bound    string   `json:"bound,omitempty"`
+	Nodes    int64    `json:"nodes,omitempty"`
+	TimeMs   int64    `json:"time,omitempty"`
+	PV       []string `json:"pv,omitempty"` // UCI, first moves only
 }

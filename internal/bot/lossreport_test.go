@@ -1,0 +1,273 @@
+package bot
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"shinkansen/internal/config"
+	"shinkansen/internal/engine"
+	"shinkansen/internal/lichess"
+)
+
+// memLossStore keeps loss reports and checkpoints in memory.
+type memLossStore struct {
+	mu          sync.Mutex
+	reports     []LossReport // copies, as saved
+	checkpoints map[string][]byte
+	ckSaves     int
+}
+
+func newMemLossStore() *memLossStore { return &memLossStore{checkpoints: map[string][]byte{}} }
+
+func (c *memLossStore) SaveLossReport(_ string, r *LossReport) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range c.reports {
+		if c.reports[i].GameID == r.GameID && c.reports[i].Result == r.Result {
+			c.reports[i] = *r
+			return "mem://" + r.GameID, nil
+		}
+	}
+	c.reports = append(c.reports, *r)
+	return "mem://" + r.GameID, nil
+}
+func (c *memLossStore) SaveCheckpoint(_, g string, d []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checkpoints[g] = d
+	c.ckSaves++
+	return nil
+}
+func (c *memLossStore) LoadCheckpoint(_, g string) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.checkpoints[g]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return d, nil
+}
+func (c *memLossStore) DeleteCheckpoint(_, g string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.checkpoints, g)
+	return nil
+}
+func (c *memLossStore) ListCheckpoints(string) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for k := range c.checkpoints {
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+func checkReport(t *testing.T, r *LossReport) {
+	t.Helper()
+	if r.Result != "loss" || r.Status != "outoftime" || r.GameID != "g1" || r.Color != "white" {
+		t.Errorf("report header: %+v", r.Summarize())
+	}
+	if r.Diagnosis.Termination != "lost on time" || len(r.Diagnosis.Summary) == 0 {
+		t.Errorf("diagnosis: %+v", r.Diagnosis)
+	}
+	if len(r.Plies) != len(r.Moves) || len(r.Moves) < 8 {
+		t.Fatalf("traced %d plies of %d", len(r.Plies), len(r.Moves))
+	}
+	for i, p := range r.Plies {
+		if p.Ply != i || p.Move != r.Moves[i] || p.SAN == "" || p.FEN == "" {
+			t.Errorf("ply %d: %+v", i, p)
+		}
+		wantSide := "them"
+		if i%2 == 0 {
+			wantSide = "us"
+		}
+		if p.Side != wantSide {
+			t.Errorf("ply %d side %s", i, p.Side)
+		}
+		if p.Side == "us" && (p.Source == "" || p.ClockAfter == 0 || p.ClockBefore == 0) {
+			t.Errorf("our ply %d lacks search info: %+v", i, p)
+		}
+	}
+	if r.Engine.Name == "" || len(r.Log) == 0 || r.SAN == "" || r.Server.CPUs == 0 || len(r.Runs) != 1 {
+		t.Errorf("missing context: engine %q, %d log lines, san %q, %d runs", r.Engine.Name, len(r.Log), r.SAN, len(r.Runs))
+	}
+	if !strings.Contains(r.PGN, `[Termination "lost on time"]`) || !strings.Contains(r.PGN, "1. ") {
+		t.Errorf("pgn:\n%s", r.PGN)
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := os.Getenv("LOSS_DUMP"); d != "" {
+		_ = os.WriteFile(d, b, 0o644)
+	}
+	if strings.Contains(string(b), "test-token") {
+		t.Error("report leaks the lichess token")
+	}
+}
+
+// A lost game leaves a report tracing every ply, and no checkpoint.
+func TestLostGameWritesReport(t *testing.T) {
+	st := newMemLossStore()
+	runFakeGameOpts(t, config.EngineConfig{Protocol: "homemade", Name: "MaterialSearch", HomemadeOptions: map[string]any{"depth": 2}}, false, true, st)
+	time.Sleep(100 * time.Millisecond) // the lichess export is added in the background
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.reports) != 1 {
+		t.Fatalf("want 1 report, got %d", len(st.reports))
+	}
+	checkReport(t, &st.reports[0])
+	if st.ckSaves == 0 || len(st.checkpoints) != 0 {
+		t.Errorf("checkpoints: %d saves, %d left", st.ckSaves, len(st.checkpoints))
+	}
+}
+
+// With a UCI engine each move records how the search deepened.
+func TestLostGameReportStockfish(t *testing.T) {
+	path, err := exec.LookPath("stockfish")
+	if err != nil {
+		t.Skip("stockfish not installed")
+	}
+	st := newMemLossStore()
+	runFakeGameOpts(t, config.EngineConfig{
+		Protocol: "uci", Name: path, Ponder: true,
+		UCIOptions:    map[string]any{"Threads": 1, "Hash": 16},
+		UCIGoCommands: config.GoCommands{MoveTime: 100},
+	}, false, true, st)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.reports) != 1 {
+		t.Fatalf("want 1 report, got %d", len(st.reports))
+	}
+	r := &st.reports[0]
+	checkReport(t, r)
+	withIters, expected := 0, 0
+	for _, p := range r.Plies {
+		if len(p.Iterations) > 1 && p.Iterations[len(p.Iterations)-1].Depth > 1 && p.Iterations[0].PV[0] != "" {
+			withIters++
+		}
+		if p.Expected != nil {
+			expected++
+		}
+	}
+	if withIters < 3 || expected == 0 {
+		t.Errorf("%d moves with iterations, %d replies checked against the ponder move", withIters, expected)
+	}
+}
+
+// A game that ended while no runner followed it is reported from its
+// checkpoint at the next start.
+func TestOrphanCheckpointReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/game/export/abc12345" || r.Header.Get("Accept") != "application/json" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"abc12345","status":"outoftime","winner":"black","moves":"e4 e5 Nf3","clocks":[18003,18003,17500]}`))
+	}))
+	defer srv.Close()
+	st := newMemLossStore()
+	full := &lichess.GameFull{ID: "abc12345", Variant: lichess.Variant{Key: "standard"}, Speed: "blitz",
+		White: lichess.Player{ID: "testbot", Name: "TestBot", Rating: 1500}, Black: lichess.Player{ID: "opp", Name: "Opp", Rating: 1700}}
+	cp := gameCheckpoint{GameID: "abc12345", Color: "white", Full: full, UpdatedAt: time.Now(),
+		Plies: []PlyTrace{{Ply: 0, Move: "e2e4", Side: "us", Source: "engine", ClockBefore: 180000, SearchMs: 900},
+			{Ply: 1, Move: "e7e5", Side: "them"}},
+		Pending: &PlyTrace{Ply: 2, Side: "us", ClockBefore: 1200},
+		Runs:    []RunInfo{{FromPly: 0, ToPly: 2, End: "the game runner crashed", Panic: "boom\nstack"}},
+		Log:     []GameLogLine{{Level: "error", Message: "game crashed: boom"}}}
+	data, _ := json.Marshal(cp)
+	st.checkpoints["abc12345"] = data
+	st.checkpoints["won12345"], _ = json.Marshal(gameCheckpoint{GameID: "won12345", Color: "black", Full: full})
+
+	b := New("test", config.Default(), NewHub())
+	b.lossSaver = st
+	b.games = map[string]*gameRunner{}
+	b.client = lichess.New(srv.URL+"/", "")
+	b.sweepCheckpoints(t.Context(), map[string]bool{})
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.reports) != 1 {
+		t.Fatalf("want 1 report, got %d", len(st.reports))
+	}
+	r := st.reports[0]
+	if r.Result != "loss" || r.Status != "outoftime" || len(r.Plies) != 3 || r.LichessExport == nil || r.Panic == "" || len(r.Runs) != 1 {
+		t.Errorf("orphan report: result %s status %s plies %d export %v panic %q runs %d", r.Result, r.Status, len(r.Plies), r.LichessExport != nil, r.Panic, len(r.Runs))
+	}
+	if r.Plies[0].SAN != "e4" || r.Plies[0].FEN == "" || len(r.Notes) == 0 {
+		t.Errorf("plies %+v notes %v", r.Plies[0], r.Notes)
+	}
+	if len(st.checkpoints) != 0 { // won12345 is not on lichess (404): dropped
+		t.Errorf("checkpoints left: %d", len(st.checkpoints))
+	}
+}
+
+// Esper telemetry feeds the book and time-budget diagnosis.
+func TestDiagnoseTelemetry(t *testing.T) {
+	g := &gameRunner{full: &lichess.GameFull{}, me: "white"}
+	g.trace.fromPly = 0
+	ev := func(v int) *int { return &v }
+	r := &LossReport{Status: "outoftime", Moves: make([]string, 6), Plies: []PlyTrace{
+		{Ply: 0, Side: "us", Move: "e2e4", Source: "engine", EvalCP: ev(20), Eval: "+0.20", Telemetry: &engine.Telemetry{Book: &engine.BookMove{Move: "e2e4", Source: "prep", Book: "esper.bin"}}},
+		{Ply: 1, Side: "them", Move: "e7e5"},
+		{Ply: 2, Side: "us", Move: "g1f3", Source: "engine", SearchMs: 5200, EngineMs: 4800, ClockBefore: 4000, EvalCP: ev(10), Eval: "+0.10",
+			Telemetry: &engine.Telemetry{Time: &engine.TimeBudget{Soft: 2000, Hard: 5000}}},
+		{Ply: 3, Side: "them", Move: "b8c6"},
+		{Ply: 4, Side: "us", Move: "f1c4", Source: "engine", SearchMs: 900, EngineMs: 100, ClockBefore: 3000, EvalCP: ev(-400), Eval: "-4.00"},
+	}}
+	d := diagnose(r, g)
+	if d.EngineBookMoves != 1 || d.EngineBooks[0] != "prep:esper.bin" || len(d.BudgetOverruns) != 1 || len(d.BudgetOverClock) != 1 ||
+		len(d.SearchOverhead) != 2 || len(d.EvalDrops) != 1 || d.Termination != "lost on time" {
+		t.Errorf("diagnosis %+v", d)
+	}
+	t.Log(strings.Join(d.Summary, "\n"))
+}
+
+// With Esper (SHINKANSEN_ESPER=path to the binary), each move keeps the
+// engine's telemetry: its book moves and its time manager's budget.
+func TestLostGameReportEsper(t *testing.T) {
+	path := os.Getenv("SHINKANSEN_ESPER")
+	if path == "" {
+		t.Skip("SHINKANSEN_ESPER not set")
+	}
+	st := newMemLossStore()
+	defer func(d time.Duration) { fakeGameTimeout = d }(fakeGameTimeout)
+	fakeGameTimeout = 5 * time.Minute // real clock-based searches
+	runFakeGameOpts(t, config.EngineConfig{
+		Protocol: "uci", Name: path, Ponder: true,
+		UCIOptions: map[string]any{"Threads": 1, "Hash": 16, "Telemetry": true},
+	}, false, true, st)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.reports) != 1 {
+		t.Fatalf("want 1 report, got %d", len(st.reports))
+	}
+	r := &st.reports[0]
+	checkReport(t, r)
+	budgets, ours := 0, 0
+	for _, p := range r.Plies {
+		if p.Side != "us" {
+			continue
+		}
+		ours++
+		if p.Telemetry != nil && p.Telemetry.Book != nil {
+			budgets++ // a book move has no search
+			continue
+		}
+		if p.Telemetry != nil && p.Telemetry.Time != nil && p.Telemetry.Time.Hard > 0 && len(p.TimeManager) > 0 && len(p.TelemetryLast) > 0 {
+			budgets++
+		}
+	}
+	if budgets != ours {
+		t.Errorf("telemetry with a time budget on %d of our %d moves", budgets, ours)
+	}
+	t.Log(strings.Join(r.Diagnosis.Summary, "\n"))
+}

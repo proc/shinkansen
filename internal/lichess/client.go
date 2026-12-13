@@ -365,6 +365,33 @@ func (c *Client) ExportPGN(ctx context.Context, gameID string) (string, error) {
 	return string(b), nil
 }
 
+// ExportGameJSON returns lichess's own record of a game as JSON: status,
+// winner, moves (SAN), clocks per move (centiseconds), opening, and the
+// server analysis when there is one.
+func (c *Client) ExportGameJSON(ctx context.Context, gameID string) (json.RawMessage, error) {
+	if err := c.checkLimit("game/export"); err != nil {
+		return nil, err
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, c.base+"game/export/"+url.PathEscape(gameID)+"?clocks=true&evals=true&opening=true&accuracy=true&division=true&literate=false", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(b), Path: "game/export"}
+	}
+	if !json.Valid(b) {
+		return nil, fmt.Errorf("game export: not JSON")
+	}
+	return json.RawMessage(b), nil
+}
+
 // ---- challenges ----
 
 func (c *Client) AcceptChallenge(ctx context.Context, id string) error {
