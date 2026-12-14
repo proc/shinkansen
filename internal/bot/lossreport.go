@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,10 @@ type LossReport struct {
 	SAN         string         `json:"san,omitempty"` // numbered movetext (standard/fromPosition)
 	// PGN is the game with headers, for analysis tools.
 	PGN string `json:"pgn,omitempty"`
+
+	// Setup is how the game was played at a glance: time control, engine,
+	// threads, hash, ponder, overhead, and what else ran on the machine.
+	Setup GameSetup `json:"setup"`
 
 	// Diagnosis is a first reading of the trace: what most likely lost the
 	// game and the plies to look at.
@@ -178,7 +183,44 @@ type EngineReport struct {
 	Name     string              `json:"name,omitempty"`
 	Protocol string              `json:"protocol,omitempty"`
 	Config   config.EngineConfig `json:"config"`
-	Options  []engine.Option     `json:"options,omitempty"`
+	// OptionValues is the value of every engine option when the game ended:
+	// the one set (config, thread sharing, solo) or the engine's default.
+	OptionValues map[string]string `json:"option_values,omitempty"`
+	Options      []engine.Option   `json:"options,omitempty"`
+}
+
+// GameSetup is the settings that shaped play, gathered in one place.
+type GameSetup struct {
+	// TimeControl is minutes+seconds of increment ("3+2", "0.25+0"), "N
+	// days" for correspondence, or "unlimited".
+	TimeControl string `json:"time_control"`
+	InitialMs   int64  `json:"initial_ms,omitempty"`
+	IncrementMs int64  `json:"increment_ms,omitempty"`
+	DaysPerTurn int    `json:"days_per_turn,omitempty"`
+	Engine      string `json:"engine,omitempty"`
+	// Threads the engine searched with on our moves (from the trace; with
+	// thread sharing it changes as other games start and end), and when the
+	// game ended.
+	Threads    int `json:"threads,omitempty"`
+	ThreadsMin int `json:"threads_min,omitempty"`
+	ThreadsMax int `json:"threads_max,omitempty"`
+	// HashMB is the engine's Hash option (MB).
+	HashMB         int    `json:"hash_mb,omitempty"`
+	Ponder         bool   `json:"ponder"`
+	MultiPV        int    `json:"multipv,omitempty"`
+	SyzygyPath     string `json:"syzygy_path,omitempty"`
+	MoveOverheadMs int    `json:"move_overhead_ms"`
+	FakeThinkTime  bool   `json:"fake_think_time,omitempty"`
+	// GoCommands are fixed nodes/depth/movetime limits replacing the clock.
+	GoCommands  *config.GoCommands `json:"go_commands,omitempty"`
+	OwnBook     bool               `json:"polyglot_book,omitempty"`
+	OnlineMoves bool               `json:"online_moves,omitempty"`
+	// The machine: thread sharing, solo mode, CPUs and the bot's games
+	// being played when this one ended (this one included).
+	ShareThreads bool `json:"share_threads,omitempty"`
+	Solo         bool `json:"solo,omitempty"`
+	CPUs         int  `json:"cpus"`
+	GamesPlaying int  `json:"games_playing"`
 }
 
 type PlaySettings struct {
@@ -280,6 +322,7 @@ type LossSummary struct {
 	Color          string    `json:"color"`
 	Variant        string    `json:"variant"`
 	Speed          string    `json:"speed"`
+	TimeControl    string    `json:"time_control,omitempty"`
 	Plies          int       `json:"plies"`
 	EndedAt        time.Time `json:"ended_at"`
 	Summary        []string  `json:"summary"`
@@ -295,7 +338,7 @@ func (r *LossReport) Summarize() LossSummary {
 	return LossSummary{
 		GameID: r.GameID, Result: r.Result, Status: r.Status, Termination: r.Diagnosis.Termination,
 		Opponent: r.Opponent.DisplayName(), OpponentRating: r.Opponent.Rating, Color: r.Color,
-		Variant: r.Variant, Speed: r.Speed, Plies: len(r.Moves), EndedAt: r.EndedAt, Summary: r.Diagnosis.Summary,
+		Variant: r.Variant, Speed: r.Speed, TimeControl: r.Setup.TimeControl, Plies: len(r.Moves), EndedAt: r.EndedAt, Summary: r.Diagnosis.Summary,
 	}
 }
 
@@ -336,6 +379,7 @@ type LossSaver interface {
 }
 
 const lossReportAbout = `Shinkansen loss report: one lost game of a Lichess bot, written by the bot itself so the loss can be explained afterwards.
+setup: the settings that shaped play in one place: time_control (minutes+increment seconds, or days), engine, threads (when the game ended; threads_min/max over our moves, which change with thread sharing), hash_mb, ponder, multipv, syzygy_path, move_overhead_ms, go_commands (fixed limits replacing the clock), share_threads/solo, cpus and games_playing (this bot's games when it ended, this one included). engine.option_values has every engine option's value.
 Read diagnosis first (an automatic first reading: summary lines, termination, clock, eval drops ranked by expected_loss = points of 100 of expected score lost, slowest moves, engine book use, time-budget problems; a drop shows where our engine noticed trouble, often a move or more after the mistake), then notes and runs (whether the trace is complete), then plies.
 plies: one entry per ply from traced_from_ply on; side us/them; fen is the position the move was played in (re-analyse it with an engine); san/move the move.
 Times are milliseconds unless noted. wtime/btime: clocks lichess reported after that ply. Our moves: clock_before = our clock when the position reached us; clock_after = our clock once lichess had our move (increment included); prep_ms (position in -> search start), search_ms (our wall time for the search), other_ms (fake think, delays), send_ms (move POST round trip); engine_ms = search time the engine itself reported; lag_ms = clock lost beyond what we timed (network/lichess); lag_estimate_ms = what the engine was told to allow for; limits = what the engine was given (wtime/btime already reduced by move_overhead; movetime for fixed-time moves).
@@ -610,7 +654,11 @@ func (g *gameRunner) buildLossReport(s *lichess.GameState, incomplete, panicMsg 
 		MoveOverhead: cfg.MoveOverhead, FakeThinkTime: cfg.FakeThinkTime, RateLimitingDelay: cfg.RateLimitingDelay,
 		AbortTime: cfg.AbortTime, Concurrency: cfg.Challenge.Concurrency, CorrespondenceMoveTime: cfg.Correspondence.MoveTime,
 	}
+	if or, ok := g.eng.(engine.OptionReporter); ok {
+		r.Engine.OptionValues = or.OptionValues()
+	}
 	r.Server = g.serverReport()
+	r.Setup = buildSetup(r, cfg, g.full.DaysPerTurn, g.eng)
 	r.Notes = append([]string(nil), g.trace.notes...)
 	r.LichessExport = g.trace.lichess
 	if r.Panic == "" {
@@ -634,6 +682,145 @@ func (g *gameRunner) buildLossReport(s *lichess.GameState, incomplete, panicMsg 
 	r.Diagnosis = diagnose(r, g)
 	r.PGN = g.lossPGN(r, st)
 	return r
+}
+
+// buildSetup gathers the settings that shaped play. eng may be nil.
+func buildSetup(r *LossReport, cfg *config.Config, days int, eng engine.Engine) GameSetup {
+	su := GameSetup{
+		TimeControl: timeControl(r.InitialMs, r.IncrementMs, days),
+		InitialMs:   r.InitialMs, IncrementMs: r.IncrementMs, DaysPerTurn: days,
+		Engine: r.Engine.Name, Ponder: cfg.Engine.Ponder,
+		MoveOverheadMs: cfg.MoveOverhead, FakeThinkTime: cfg.FakeThinkTime,
+		OwnBook: cfg.Engine.Polyglot.Enabled, OnlineMoves: onlineMovesOn(cfg.Engine.OnlineMoves),
+		ShareThreads: r.Server.Settings.ShareThreads, Solo: r.Server.Solo,
+		CPUs: r.Server.CPUs, GamesPlaying: r.Server.GamesPlaying,
+	}
+	if su.Engine == "" {
+		su.Engine = cfg.Engine.Name
+	}
+	gc := cfg.Engine.UCIGoCommands
+	if r.Engine.Protocol == "xboard" || cfg.Engine.Protocol == "xboard" {
+		gc = cfg.Engine.XBoardGoCommands
+	}
+	if gc != (config.GoCommands{}) {
+		su.GoCommands = &gc
+	}
+	// Options: what the engine reports, else the config.
+	opt := func(name string) (string, bool) {
+		for k, v := range r.Engine.OptionValues {
+			if strings.EqualFold(k, name) {
+				return v, true
+			}
+		}
+		for k, v := range cfg.Engine.UCIOptions {
+			if strings.EqualFold(k, name) {
+				return fmt.Sprint(v), true
+			}
+		}
+		return "", false
+	}
+	atoi := func(s string) int { n, _ := strconv.Atoi(strings.TrimSpace(s)); return n }
+	if v, ok := opt("Hash"); ok {
+		su.HashMB = atoi(v)
+	}
+	if v, ok := opt("MultiPV"); ok {
+		su.MultiPV = atoi(v)
+	}
+	if v, ok := opt("SyzygyPath"); ok && v != "<empty>" {
+		su.SyzygyPath = v
+	}
+	if v, ok := opt("Threads"); ok {
+		su.Threads = atoi(v)
+	}
+	if tr, ok := eng.(engine.ThreadReporter); ok {
+		if n := tr.Threads(); n > 0 {
+			su.Threads = n
+		}
+	}
+	for _, p := range append(append([]PlyTrace(nil), r.Plies...), r.TakenBack...) {
+		if p.Side != "us" || p.Threads <= 0 {
+			continue
+		}
+		if su.ThreadsMin == 0 || p.Threads < su.ThreadsMin {
+			su.ThreadsMin = p.Threads
+		}
+		su.ThreadsMax = max(su.ThreadsMax, p.Threads)
+	}
+	if su.ThreadsMin == su.ThreadsMax && su.ThreadsMin > 0 && su.Threads == 0 {
+		su.Threads = su.ThreadsMin
+	}
+	return su
+}
+
+func onlineMovesOn(o config.OnlineMovesConfig) bool {
+	return o.ChessDB.Enabled || o.LichessCloudAnalysis.Enabled || o.LichessOpeningExplorer.Enabled || o.OnlineEGTB.Enabled
+}
+
+// timeControl is lichess's notation: minutes+seconds.
+func timeControl(initialMs, incrementMs int64, days int) string {
+	switch {
+	case days > 0:
+		if days == 1 {
+			return "1 day"
+		}
+		return fmt.Sprintf("%d days", days)
+	case initialMs == 0 && incrementMs == 0:
+		return "unlimited"
+	}
+	min := strconv.FormatFloat(float64(initialMs)/60000, 'f', -1, 64)
+	inc := strconv.FormatFloat(float64(incrementMs)/1000, 'f', -1, 64)
+	return min + "+" + inc
+}
+
+// String is the setup in one line, for the diagnosis summary.
+func (su GameSetup) String() string {
+	plural := func(n int, what string) string {
+		if n == 1 {
+			return fmt.Sprintf("1 %s", what)
+		}
+		return fmt.Sprintf("%d %ss", n, what)
+	}
+	parts := []string{su.TimeControl}
+	if su.Engine != "" {
+		parts = append(parts, su.Engine)
+	}
+	switch {
+	case su.ThreadsMin > 0 && su.ThreadsMin != su.ThreadsMax:
+		parts = append(parts, fmt.Sprintf("%d-%d threads", su.ThreadsMin, su.ThreadsMax))
+	case su.ThreadsMax > 0:
+		parts = append(parts, plural(su.ThreadsMax, "thread"))
+	case su.Threads > 0:
+		parts = append(parts, plural(su.Threads, "thread"))
+	}
+	if su.HashMB > 0 {
+		parts = append(parts, fmt.Sprintf("hash %d MB", su.HashMB))
+	}
+	parts = append(parts, map[bool]string{true: "ponder on", false: "ponder off"}[su.Ponder])
+	if su.MultiPV > 1 {
+		parts = append(parts, fmt.Sprintf("multipv %d", su.MultiPV))
+	}
+	parts = append(parts, fmt.Sprintf("move overhead %d ms", su.MoveOverheadMs))
+	if gc := su.GoCommands; gc != nil {
+		var fixed []string
+		if gc.MoveTime > 0 {
+			fixed = append(fixed, fmt.Sprintf("movetime %d ms", gc.MoveTime))
+		}
+		if gc.Depth > 0 {
+			fixed = append(fixed, fmt.Sprintf("depth %d", gc.Depth))
+		}
+		if gc.Nodes > 0 {
+			fixed = append(fixed, fmt.Sprintf("nodes %d", gc.Nodes))
+		}
+		parts = append(parts, "fixed "+strings.Join(fixed, " "))
+	}
+	if su.ShareThreads {
+		parts = append(parts, "threads shared between games")
+	}
+	if su.Solo {
+		parts = append(parts, "solo")
+	}
+	parts = append(parts, plural(su.GamesPlaying, "game")+" playing", plural(su.CPUs, "CPU"))
+	return strings.Join(parts, ", ")
 }
 
 // sanTrace converts a traced move's PV and ponder move to SAN, from the
@@ -902,6 +1089,7 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 	// Summary lines, most telling first.
 	add := func(f string, a ...any) { d.Summary = append(d.Summary, fmt.Sprintf(f, a...)) }
 	add("%s after %d plies (%s %s, as %s vs %s %d)", d.Termination, len(r.Moves), r.Speed, r.Variant, r.Color, r.Opponent.DisplayName(), r.Opponent.Rating)
+	add("setup: %s", r.Setup)
 	if r.Panic != "" {
 		add("the game runner panicked: %s", firstLine(r.Panic))
 	}

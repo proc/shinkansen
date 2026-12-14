@@ -1249,7 +1249,7 @@ function renderLosses(el, b) {
         <span class="pill ${incomplete ? 'aborted' : 'loss'}">${incomplete ? 'incomplete' : 'loss'}</span>
         <b>${esc(r.termination || r.status)}</b>
         <span>vs ${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
-        <span class="subtle">${esc(r.speed)} ${esc(r.variant)} · as ${esc(r.color)} · ${Math.ceil(r.plies / 2)} moves${S.lossAll ? ` · ${esc(r.bot)}` : ''}</span>
+        <span class="subtle">${r.time_control ? esc(r.time_control) + ' ' : ''}${esc(r.speed)} ${esc(r.variant)} · as ${esc(r.color)} · ${Math.ceil(r.plies / 2)} moves${S.lossAll ? ` · ${esc(r.bot)}` : ''}</span>
         <span class="subtle loss-when">${esc(new Date(r.ended_at).toLocaleString())}</span>
       </div>
       <ul class="loss-sum">${(r.summary || []).slice(1).map((l) => `<li>${esc(l)}</li>`).join('') || '<li class="subtle">no further diagnosis</li>'}</ul>
@@ -1311,7 +1311,7 @@ function renderLosses(el, b) {
   };
   $('#lossCopySum').onclick = () => {
     const sel = nSel ? list.filter((r) => S.lossSel.has(lossKey(r))) : list;
-    const lines = sel.map((r) => JSON.stringify({ bot: r.bot, game: r.game_id, ended_at: r.ended_at, opponent: r.opponent, opponent_rating: r.opponent_rating, color: r.color, speed: r.speed, variant: r.variant, plies: r.plies, result: r.result, status: r.status, diagnosis: r.summary, file: r.path }));
+    const lines = sel.map((r) => JSON.stringify({ bot: r.bot, game: r.game_id, ended_at: r.ended_at, opponent: r.opponent, opponent_rating: r.opponent_rating, color: r.color, time_control: r.time_control, speed: r.speed, variant: r.variant, plies: r.plies, result: r.result, status: r.status, diagnosis: r.summary, file: r.path }));
     copyText(`${LOSS_PROMPT_SUMMARIES}\n\n<loss_summaries>\n${lines.join('\n')}\n</loss_summaries>\n`, `${sel.length} summar${sel.length === 1 ? 'y' : 'ies'} copied`);
   };
 }

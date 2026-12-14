@@ -99,6 +99,9 @@ func checkReport(t *testing.T, r *LossReport) {
 	if r.Engine.Name == "" || len(r.Log) == 0 || r.SAN == "" || r.Server.CPUs == 0 || len(r.Runs) != 1 {
 		t.Errorf("missing context: engine %q, %d log lines, san %q, %d runs", r.Engine.Name, len(r.Log), r.SAN, len(r.Runs))
 	}
+	if r.Setup.TimeControl == "" || r.Setup.CPUs == 0 || r.Setup.Engine == "" || !strings.HasPrefix(r.Diagnosis.Summary[1], "setup: "+r.Setup.TimeControl) {
+		t.Errorf("setup %+v, summary %q", r.Setup, r.Diagnosis.Summary)
+	}
 	if !strings.Contains(r.PGN, `[Termination "lost on time"]`) || !strings.Contains(r.PGN, "1. ") {
 		t.Errorf("pgn:\n%s", r.PGN)
 	}
@@ -149,6 +152,12 @@ func TestLostGameReportStockfish(t *testing.T) {
 	}
 	r := &st.reports[0]
 	checkReport(t, r)
+	if su := r.Setup; su.Threads != 1 || su.ThreadsMax != 1 || su.HashMB != 16 || !su.Ponder || su.GoCommands == nil || su.GoCommands.MoveTime != 100 {
+		t.Errorf("setup %+v", su)
+	}
+	if r.Engine.OptionValues["Hash"] != "16" || r.Engine.OptionValues["Ponder"] != "true" {
+		t.Errorf("option values %v", r.Engine.OptionValues)
+	}
 	withIters, expected := 0, 0
 	for _, p := range r.Plies {
 		if len(p.Iterations) > 1 && p.Iterations[len(p.Iterations)-1].Depth > 1 && p.Iterations[0].PV[0] != "" {
@@ -379,4 +388,16 @@ func TestDiagnoseDecisiveScores(t *testing.T) {
 		t.Errorf("mate score: %d", *v.EvalCP)
 	}
 	t.Log(strings.Join(d.Summary, "\n"))
+}
+
+func TestTimeControl(t *testing.T) {
+	for _, c := range []struct {
+		init, inc int64
+		days      int
+		want      string
+	}{{180000, 2000, 0, "3+2"}, {15000, 0, 0, "0.25+0"}, {90000, 1000, 0, "1.5+1"}, {0, 0, 3, "3 days"}, {0, 0, 0, "unlimited"}} {
+		if got := timeControl(c.init, c.inc, c.days); got != c.want {
+			t.Errorf("timeControl(%d, %d, %d) = %q, want %q", c.init, c.inc, c.days, got, c.want)
+		}
+	}
 }
