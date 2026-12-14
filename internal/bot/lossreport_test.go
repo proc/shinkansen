@@ -390,6 +390,49 @@ func TestDiagnoseDecisiveScores(t *testing.T) {
 	t.Log(strings.Join(d.Summary, "\n"))
 }
 
+func TestDiagnoseBookExit(t *testing.T) {
+	g := &gameRunner{full: &lichess.GameFull{}, me: "black"}
+	var plies []PlyTrace
+	book := func(ply int, move, san string) {
+		plies = append(plies, PlyTrace{Ply: ply, Side: "us", Move: move, SAN: san, Source: "engine",
+			Telemetry: &engine.Telemetry{Book: &engine.BookMove{Move: move, Source: "book", Book: "Esper book"}}})
+	}
+	us := func(ply, cp int) {
+		p := PlyTrace{Ply: ply, Side: "us", Move: "a7a6", Source: "engine"}
+		s := engine.Score{CP: cp}
+		traceResult(&p, &engine.Result{Move: "a7a6", Info: engine.Info{Score: &s, Depth: 23}})
+		plies = append(plies, p)
+	}
+	them := func(ply int) { plies = append(plies, PlyTrace{Ply: ply, Side: "them", Move: "a2a3", SAN: "a3"}) }
+	book(25, "e8c8", "O-O-O")
+	them(26)
+	book(27, "d7e5", "Ne5")
+	them(28)
+	us(29, -109)
+	them(30)
+	us(31, -99)
+	r := &LossReport{Status: "mate", Moves: make([]string, 32), Plies: plies}
+	d := diagnose(r, g)
+	x := d.BookExit
+	if x == nil || x.LastBookPly != 27 || x.Ply != 29 || x.EvalCP != -109 || !strings.HasSuffix(x.LastBookLabel, "Ne5") {
+		t.Fatalf("book exit %+v", x)
+	}
+	if !strings.Contains(strings.Join(d.Summary, "\n"), "left the book already behind") {
+		t.Errorf("no book-exit summary line:\n%s", strings.Join(d.Summary, "\n"))
+	}
+
+	// A fine book exit is recorded but not flagged.
+	plies = plies[:4]
+	us(29, -20)
+	them(30)
+	us(31, -99)
+	r.Plies = plies
+	d = diagnose(r, g)
+	if d.BookExit == nil || d.BookExit.EvalCP != -20 || strings.Contains(strings.Join(d.Summary, "\n"), "left the book") {
+		t.Errorf("good exit flagged: %+v %v", d.BookExit, d.Summary)
+	}
+}
+
 func TestTimeControl(t *testing.T) {
 	for _, c := range []struct {
 		init, inc int64

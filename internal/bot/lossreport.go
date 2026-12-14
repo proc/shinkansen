@@ -279,10 +279,25 @@ type Diagnosis struct {
 	EngineBookMoves   int      `json:"engine_book_moves,omitempty"`
 	EngineBooks       []string `json:"engine_books,omitempty"` // source:book
 	LastEngineBookPly *int     `json:"last_engine_book_ply,omitempty"`
-	BudgetOverruns    []PlyRef `json:"budget_overruns,omitempty"`
-	BudgetOverClock   []PlyRef `json:"budget_over_clock,omitempty"`
-	SearchOverhead    []PlyRef `json:"search_overhead,omitempty"`
+	// BookExit: our first searched eval after the last book move (the
+	// engine's own book or shinkansen's), and that book move. A bad eval
+	// here means the book line, not the search, put us behind.
+	BookExit        *BookExit `json:"book_exit,omitempty"`
+	BudgetOverruns  []PlyRef  `json:"budget_overruns,omitempty"`
+	BudgetOverClock []PlyRef  `json:"budget_over_clock,omitempty"`
+	SearchOverhead  []PlyRef  `json:"search_overhead,omitempty"`
 }
+
+type BookExit struct {
+	LastBookPly   int    `json:"last_book_ply"`
+	LastBookLabel string `json:"last_book_label"`
+	Ply           int    `json:"ply"` // the first searched move after the book
+	Eval          string `json:"eval"`
+	EvalCP        int    `json:"eval_cp"`
+}
+
+// bookExitBadCP: a first eval after the book at or below this is reported.
+const bookExitBadCP = -80
 
 type PlyRef struct {
 	Ply   int    `json:"ply"`
@@ -1056,6 +1071,21 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 		ply := evals[i].Ply
 		d.LosingFromPly = &ply
 	}
+	// Book exit: the last move from any book, then our first exact eval.
+	var lastBook *PlyTrace
+	for i, p := range ours {
+		if p.Source == "book" || (p.Source == "engine" && p.Telemetry != nil && p.Telemetry.Book != nil) {
+			lastBook = &ours[i]
+		}
+	}
+	if lastBook != nil {
+		for _, p := range evals {
+			if p.Ply > lastBook.Ply {
+				d.BookExit = &BookExit{LastBookPly: lastBook.Ply, LastBookLabel: label(*lastBook), Ply: p.Ply, Eval: p.Eval, EvalCP: *p.EvalCP}
+				break
+			}
+		}
+	}
 	var drops []EvalDrop
 	for i := 1; i < len(evals); i++ {
 		a, b := evals[i-1], evals[i]
@@ -1114,6 +1144,9 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 	}
 	if c := r.Counters; c.EngineRestarts+c.StreamReconnects+c.MoveErrors+c.RejectedMoves > 0 {
 		add("trouble: %d engine restarts, %d stream reconnects, %d move errors, %d rejected moves", c.EngineRestarts, c.StreamReconnects, c.MoveErrors, c.RejectedMoves)
+	}
+	if x := d.BookExit; x != nil && x.EvalCP <= bookExitBadCP {
+		add("left the book already behind: first search after the last book move %s (ply %d) said %s at ply %d; re-analyse that book move and the ones before it", x.LastBookLabel, x.LastBookPly, x.Eval, x.Ply)
 	}
 	if d.BestEvalPly != nil && d.LosingFromPly != nil {
 		add("best eval %s at ply %d; losing (≤ -1.50) from ply %d on", d.BestEval, *d.BestEvalPly, *d.LosingFromPly)
