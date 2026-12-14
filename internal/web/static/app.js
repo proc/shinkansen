@@ -693,7 +693,7 @@ function historyTable(list, b, live = []) {
   if (!list.length && !live.length) return `<div class="empty">No games yet</div>`;
   const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
   const link = (id, color, label) => `<a href="${esc(base)}/${esc(id)}/${esc(color)}" target="_blank" rel="noopener">${label}</a>`;
-  const kind = (r) => `${esc(r.rated ? 'rated' : 'casual')} ${esc(r.variant)} ${esc(r.speed)}`;
+  const kind = (r) => `${esc(r.rated ? 'rated' : 'casual')} ${esc(r.variant)} ${tcLabel(r)}`;
   const liveRows = live.map((g) => `
     <tr class="liverow"><td><span class="pill playing">playing</span></td>
     <td>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
@@ -725,6 +725,12 @@ function ratingDiffHTML(d) {
   return `<span class="rdiff ${cls}">${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}</span>`;
 }
 
+// tcLabel is a game's time control and speed, e.g. "3+2 blitz"; games
+// recorded before the time control was kept show the speed alone.
+function tcLabel(g) {
+  return `${g.time_control ? esc(g.time_control) + ' ' : ''}${esc(g.speed)}`;
+}
+
 function gameHTML(b, g) {
   const flip = g.color === 'black';
   const last = g.moves && g.moves.length ? g.moves[g.moves.length - 1] : '';
@@ -742,7 +748,7 @@ function gameHTML(b, g) {
     </div>
     <div class="g-side">
     <div class="info">
-      <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${esc(g.speed)}</a>
+      <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${tcLabel(g)}</a>
       <span>${g.my_turn ? 'my move' : 'their move'}</span>
       ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
       <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
@@ -2362,7 +2368,7 @@ function tvTileHTML(b, g) {
     <div class="tv-boardwrap">${board}${bar}</div>
     <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b>${mode}</span>${clock(myClock)}</div>
     <div class="info">
-      <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.speed)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
+      <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
       <span>move ${Math.floor(moves.length / 2) + 1}</span>
       ${st?.eval ? `<span class="mono">${esc(st.eval)}${st.depth ? ` · d${st.depth}` : ''}</span>` : ''}
     </div>

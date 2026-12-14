@@ -325,10 +325,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 	}
 	g.mu.Unlock()
 	opp := g.opponent()
-	tc := "correspondence"
-	if gf.Clock != nil {
-		tc = formatClock(int(gf.Clock.Initial/1000), int(gf.Clock.Increment/1000))
-	}
+	tc := gameTimeControl(gf)
 	g.updateView(func(v *GameView) {
 		v.URL = strings.TrimSuffix(g.b.client.BaseURL(), "/") + "/" + g.id
 		v.Color = g.me
@@ -338,6 +335,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 		v.OpponentRating = opp.Rating
 		v.Variant = gf.Variant.Key
 		v.Speed = gf.Speed
+		v.TimeControl = tc
 		v.Rated = gf.Rated
 		v.Correspondence = gf.Speed == "correspondence"
 		if gf.CreatedAt > 0 {
@@ -687,7 +685,7 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 	g.b.recordFinished(GameRecord{
 		ID: g.id, Opponent: opp.DisplayName(), OpponentRating: opp.Rating, Color: g.me,
 		Result: result, Status: s.Status, Variant: g.full.Variant.Key, Speed: g.full.Speed,
-		Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(), Rating: us.Rating,
+		TimeControl: gameTimeControl(g.full), Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(), Rating: us.Rating,
 	})
 	if cfg.PGNDirectory != "" && result != "aborted" {
 		go g.savePGN(cfg)

@@ -33,6 +33,7 @@ type GameView struct {
 	OpponentRating int      `json:"opponent_rating,omitempty"`
 	Variant        string   `json:"variant"`
 	Speed          string   `json:"speed"`
+	TimeControl    string   `json:"time_control,omitempty"` // e.g. 3+2, 2 days
 	Rated          bool     `json:"rated"`
 	FEN            string   `json:"fen,omitempty"`
 	Moves          []string `json:"moves"`
@@ -66,6 +67,7 @@ type GameRecord struct {
 	Status         string    `json:"status"`
 	Variant        string    `json:"variant"`
 	Speed          string    `json:"speed"`
+	TimeControl    string    `json:"time_control,omitempty"`
 	Rated          bool      `json:"rated"`
 	Moves          int       `json:"moves"`
 	EndedAt        time.Time `json:"ended_at"`
@@ -156,6 +158,18 @@ func timeControlString(tc lichess.TimeControl) string {
 		return formatClock(tc.Limit, tc.Increment)
 	case "correspondence":
 		return itoa(tc.DaysPerTurn) + " days"
+	}
+	return "unlimited"
+}
+
+// gameTimeControl is a game's time control as lichess writes it: 3+2,
+// ½+0, 2 days or unlimited.
+func gameTimeControl(gf *lichess.GameFull) string {
+	switch {
+	case gf.Clock != nil:
+		return formatClock(int(gf.Clock.Initial/1000), int(gf.Clock.Increment/1000))
+	case gf.DaysPerTurn > 0:
+		return itoa(gf.DaysPerTurn) + " day" + plural(gf.DaysPerTurn)
 	}
 	return "unlimited"
 }
