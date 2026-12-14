@@ -250,9 +250,6 @@ function renderLive() {
   if (!S.me || !$('#sidebar')) return;
   renderTopbar(); renderSidebar(); renderHead();
   if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
-  // Activity: refresh only the engine card so the log keeps its scroll position.
-  const le = $('#liveEngine'); const b = cur();
-  if (S.tab === 'activity' && le && b) le.innerHTML = liveEngineHTML(b);
 }
 
 function preserveFocus(fn) {
@@ -888,18 +885,6 @@ function telemetryHTML(st) {
     + row('depths', depths, 'Completed depth of each search thread');
 }
 
-// Engine stats for every game in progress, for the history and activity tabs.
-function liveEngineHTML(b) {
-  const games = b.games || [];
-  if (!games.length) return '';
-  return `<div class="card"><h3>Engine · games in progress</h3><div class="live-engines">${games.map((g) => `
-    <div class="live-engine">
-      <div class="le-head"><a href="${esc(g.url)}" target="_blank" rel="noopener">vs ${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)}</a>
-        <span class="subtle">${esc(g.color)} · ${esc(g.speed)} · move ${Math.floor((g.moves || []).length / 2) + 1} · ${g.my_turn ? 'our move' : 'their move'}</span></div>
-      ${engineStatsHTML(g.live)}
-    </div>`).join('')}</div></div>`;
-}
-
 function sideToMove(g) {
   if (g.fen) return g.fen.split(' ')[1] || 'w';
   const n = (g.moves || []).length;
@@ -1196,8 +1181,7 @@ function renderHistory(el, b) {
     x[r.result] = (x[r.result] || 0) + 1;
     if (r.rating_diff != null) { x.diff += r.rating_diff; x.rated++; }
   }
-  el.innerHTML = `${liveEngineHTML(b)}
-    <div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th><th title="Net rating change over the rated games whose change is known">Rating</th></tr>
+  el.innerHTML = `<div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th><th title="Net rating change over the rated games whose change is known">Rating</th></tr>
       ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td><td>${v.rated ? `${ratingDiffHTML(v.diff)} <span class="subtle">over ${v.rated}</span>` : '<span class="subtle">—</span>'}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
     <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
 }
@@ -1345,7 +1329,6 @@ async function copyText(text, okMsg) {
 // ---------- activity ----------
 async function renderActivity(el, b) {
   el.innerHTML = `
-    <div id="liveEngine">${liveEngineHTML(b)}</div>
     <div class="toolbar">
       <label>Level <select id="lvl">${['debug', 'info', 'warn', 'error'].map((l) => `<option ${S.logFilter.level === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <input type="search" id="lq" placeholder="Filter…" value="${esc(S.logFilter.q)}">

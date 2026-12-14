@@ -351,9 +351,6 @@ tr.liverow td { background: #ffffff06; }
 .tmbar i.target { background: var(--green); }
 .estat-pv { margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.live-engines { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
-.le-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.le-head a { color: var(--accent); font-weight: 500; text-decoration: none; }
 
 /* ---- TV: all games in progress ---- */
 .tv-link { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel2); white-space: nowrap; }
