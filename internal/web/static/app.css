@@ -383,6 +383,7 @@ tr.liverow td { background: #ffffff06; }
 .tv-eval.empty { background: var(--panel2); }
 .tv-tile .info { font-size: 12px; color: var(--muted); display: flex; gap: 10px; white-space: nowrap; overflow: hidden; margin-top: 4px; width: calc(var(--tv-board) + 12px); }
 .tv-tile .info .mono { font-family: ui-monospace, Menlo, monospace; color: var(--text); }
+.tv-tile .info .opening { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tv-empty { text-align: center; }
 .tv-empty .big { font-size: 22px; margin-bottom: 8px; }
 
@@ -401,3 +402,6 @@ tr.liverow td { background: #ffffff06; }
 .rdiff { font-weight: 600; font-variant-numeric: tabular-nums; }
 .rdiff.up { color: var(--green); }
 .rdiff.down { color: var(--red); }
+
+/* Opening name under a game in the history table. */
+div.opening { font-size: 12px; margin-top: 2px; }

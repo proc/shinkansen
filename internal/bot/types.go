@@ -34,6 +34,7 @@ type GameView struct {
 	Variant        string   `json:"variant"`
 	Speed          string   `json:"speed"`
 	TimeControl    string   `json:"time_control,omitempty"` // e.g. 3+2, 2 days
+	Opening        string   `json:"opening,omitempty"`      // ECO code and name
 	Rated          bool     `json:"rated"`
 	FEN            string   `json:"fen,omitempty"`
 	Moves          []string `json:"moves"`
@@ -68,6 +69,7 @@ type GameRecord struct {
 	Variant        string    `json:"variant"`
 	Speed          string    `json:"speed"`
 	TimeControl    string    `json:"time_control,omitempty"`
+	Opening        string    `json:"opening,omitempty"`
 	Rated          bool      `json:"rated"`
 	Moves          int       `json:"moves"`
 	EndedAt        time.Time `json:"ended_at"`

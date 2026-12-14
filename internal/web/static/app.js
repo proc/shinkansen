@@ -697,12 +697,12 @@ function historyTable(list, b, live = []) {
   const liveRows = live.map((g) => `
     <tr class="liverow"><td><span class="pill playing">playing</span></td>
     <td>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
-    <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span></td>
+    <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span>${openingLine(g)}</td>
     <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
   const doneRows = list.map((r) => `
     <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
     <td>${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
-    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}</td>
+    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
     <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
   return `<table><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
 }
@@ -723,6 +723,11 @@ function ratingCell(r) {
 function ratingDiffHTML(d) {
   const cls = d > 0 ? 'up' : d < 0 ? 'down' : '';
   return `<span class="rdiff ${cls}">${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}</span>`;
+}
+
+// openingLine is a history row's opening name, on a line of its own.
+function openingLine(g) {
+  return g.opening ? `<div class="subtle opening">${esc(g.opening)}</div>` : '';
 }
 
 // tcLabel is a game's time control and speed, e.g. "3+2 blitz"; games
@@ -750,6 +755,7 @@ function gameHTML(b, g) {
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${tcLabel(g)}</a>
       <span>${g.my_turn ? 'my move' : 'their move'}</span>
+      ${g.opening ? `<span class="opening" title="${esc(g.opening)}">${esc(g.opening)}</span>` : ''}
       ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
       <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
     </div>
@@ -2370,6 +2376,7 @@ function tvTileHTML(b, g) {
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
       <span>move ${Math.floor(moves.length / 2) + 1}</span>
+      ${g.opening ? `<span class="opening" title="${esc(g.opening)}">${esc(g.opening)}</span>` : ''}
       ${st?.eval ? `<span class="mono">${esc(st.eval)}${st.depth ? ` · d${st.depth}` : ''}</span>` : ''}
     </div>
   </div>`;

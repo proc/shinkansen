@@ -516,6 +516,18 @@ func (g *gameRunner) rebuildBoard() {
 	g.board, g.boardMoves = b, slices.Clone(moves)
 }
 
+// openingName names the opening on the board: standard games from the
+// usual start only (the names follow move orders from there).
+func (g *gameRunner) openingName() string {
+	if g.board == nil || (g.full.InitialFEN != "" && g.full.InitialFEN != "startpos") {
+		return ""
+	}
+	if v := g.full.Variant.Key; v != "standard" && v != "" {
+		return ""
+	}
+	return openingOf(g.board.Moves())
+}
+
 // playUCI plays a move given in UCI as lichess sends it (castling may be
 // king-takes-rook).
 func playUCI(b *chess.Game, m string) bool {
@@ -587,6 +599,9 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		v.MyTurn = !s.IsOver() && g.isMyTurn()
 		if g.board != nil {
 			v.FEN = g.board.Position().String()
+		}
+		if name := g.openingName(); name != "" || len(moves) == 0 {
+			v.Opening = name
 		}
 	})
 
@@ -682,10 +697,13 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 	if result != "aborted" {
 		g.sendGreeting(ctx, cfg.Greeting.Goodbye, cfg.Greeting.GoodbyeSpectators)
 	}
+	g.mu.Lock()
+	openingName := g.view_.Opening
+	g.mu.Unlock()
 	g.b.recordFinished(GameRecord{
 		ID: g.id, Opponent: opp.DisplayName(), OpponentRating: opp.Rating, Color: g.me,
 		Result: result, Status: s.Status, Variant: g.full.Variant.Key, Speed: g.full.Speed,
-		TimeControl: gameTimeControl(g.full), Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(), Rating: us.Rating,
+		TimeControl: gameTimeControl(g.full), Opening: openingName, Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(), Rating: us.Rating,
 	})
 	if cfg.PGNDirectory != "" && result != "aborted" {
 		go g.savePGN(cfg)
