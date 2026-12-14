@@ -213,6 +213,7 @@ func TestTournamentAutoJoin(t *testing.T) {
 		arenaJSON("old", 30, true, "standard", 180, 2, true, -3*time.Hour, ""),
 		arenaJSON("atomic", 10, true, "atomic", 180, 2, true, time.Hour, ""),
 		arenaJSON("closed", 10, true, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("empty", 10, true, "standard", 180, 2, true, time.Hour, `,"nbPlayers":0`),
 	}, notMember: map[string]bool{"closed": true}}
 	srv := f.server(t)
 	cfg := tournamentConfig()
@@ -234,7 +235,7 @@ func TestTournamentAutoJoin(t *testing.T) {
 		t.Error("a running joined arena should pause matchmaking")
 	}
 
-	// Details are read once for every arena not finished.
+	// Details are read once for every arena not finished and not empty.
 	f.mu.Lock()
 	details := f.details
 	f.mu.Unlock()

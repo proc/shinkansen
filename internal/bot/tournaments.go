@@ -242,6 +242,11 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 		}
 		return true
 	}
+	// An empty arena has no one to pair the bot with; checked before the
+	// arena page is read, and again each check until someone joins.
+	if a.NbPlayers == 0 {
+		return skip("no players have joined yet")
+	}
 	// The team arena list leaves out botsAllowed, the entry conditions and
 	// whether the bot is already in: they come from the arena's own page,
 	// read once per arena and paced so lichess doesn't rate-limit us.

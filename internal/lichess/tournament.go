@@ -27,6 +27,7 @@ type Arena struct {
 	StartsAt   int64  `json:"startsAt"`   // unix ms
 	FinishesAt int64  `json:"finishesAt"` // unix ms
 	Minutes    int    `json:"minutes"`
+	NbPlayers  int    `json:"nbPlayers"`
 	Clock      struct {
 		Limit     int `json:"limit"`     // seconds
 		Increment int `json:"increment"` // seconds
