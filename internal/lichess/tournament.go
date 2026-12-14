@@ -107,6 +107,21 @@ func (c *Client) ArenaInfo(ctx context.Context, id string) (*ArenaDetails, error
 func (a *Arena) Starts() time.Time   { return time.UnixMilli(a.StartsAt) }
 func (a *Arena) Finishes() time.Time { return time.UnixMilli(a.FinishesAt) }
 
+// Team is a lichess team as /api/team/of lists it.
+type Team struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// UserTeams lists the teams username is a member of.
+func (c *Client) UserTeams(ctx context.Context, username string) ([]Team, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var out []Team
+	err := c.do(ctx, http.MethodGet, "api/team/of/"+url.PathEscape(username), nil, &out)
+	return out, err
+}
+
 // TeamArenas lists a team's Arena tournaments, newest start first.
 func (c *Client) TeamArenas(ctx context.Context, teamID string, max int) ([]Arena, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

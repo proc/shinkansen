@@ -88,15 +88,37 @@ type fakeArenas struct {
 	// arena ids the bot is already in
 	member  map[string]bool
 	withdrw []string
+	// teams lichess reports the bot ("mybot") is in
+	teams       []string
+	teamLookups int
 }
 
 func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/team/{team}/arena", func(w http.ResponseWriter, r *http.Request) {
+	// One pattern for /api/team/of/{user} and /api/team/{team}/arena: the
+	// mux refuses the two as overlapping.
+	mux.HandleFunc("GET /api/team/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("a") == "of" {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.teamLookups++
+			out := []map[string]string{}
+			if r.PathValue("b") == "mybot" {
+				for _, id := range f.teams {
+					out = append(out, map[string]string{"id": id, "name": "Team " + id})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
+		if r.PathValue("b") != "arena" {
+			http.NotFound(w, r)
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.listed++
-		if r.PathValue("team") != "bots" {
+		if r.PathValue("a") != "bots" {
 			http.NotFound(w, r)
 			return
 		}
@@ -239,6 +261,52 @@ func TestTournamentAutoJoin(t *testing.T) {
 	f.mu.Unlock()
 	if w != 3 || len(b.tourneys.views(b)) != 0 {
 		t.Fatalf("withdrew from %d arenas", w)
+	}
+}
+
+func TestTournamentLooksUpTeams(t *testing.T) {
+	f := &fakeArenas{teams: []string{"bots", "missing-team"}, arenas: []string{
+		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	cfg.Tournaments.Teams = nil
+	b := tournamentBot(t, srv.URL, cfg)
+
+	// Account not known yet: nothing is looked up.
+	b.tourneys.check(context.Background(), cfg)
+	if f.teamLookups != 0 || len(f.joins) != 0 {
+		t.Fatalf("checked before the account was known: %d lookups, joins %q", f.teamLookups, f.joins)
+	}
+
+	b.account = &lichess.User{Username: "mybot"}
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	got, listed := strings.Join(f.joins, " | "), f.listed
+	f.mu.Unlock()
+	if got != "soon" || listed != 2 {
+		t.Fatalf("joins = %q, teams listed %d", got, listed)
+	}
+	// The lookup is reused by later checks.
+	b.tourneys.check(context.Background(), cfg)
+	if f.teamLookups != 1 {
+		t.Fatalf("team lookups = %d, want 1", f.teamLookups)
+	}
+
+	// Configured teams take over from the lookup.
+	cfg.Tournaments.Teams = []string{"other"}
+	b.tourneys.check(context.Background(), cfg)
+	if f.teamLookups != 1 {
+		t.Fatalf("looked up teams although tournaments.teams is set")
+	}
+
+	// A bot in no team says so.
+	f.teams = nil
+	cfg.Tournaments.Teams = nil
+	b.tourneys.teamsAt = time.Time{}
+	b.tourneys.check(context.Background(), cfg)
+	if s := b.tourneys.status; !strings.Contains(s, "not a member") {
+		t.Fatalf("status = %q", s)
 	}
 }
 

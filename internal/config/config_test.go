@@ -160,8 +160,9 @@ tournaments:
 	if !tc.JoinStarted || !tc.MatchChallengeSettings || !tc.WithdrawOnStop {
 		t.Errorf("defaults lost: %+v", tc)
 	}
-	if _, err := Parse([]byte("engine: {name: stockfish}\ntournaments: {auto_join: true}\n")); err == nil {
-		t.Error("auto_join with no teams accepted")
+	// No teams: the bot's own teams are looked up at run time.
+	if _, err := Parse([]byte("engine: {name: stockfish}\ntournaments: {auto_join: true}\n")); err != nil {
+		t.Errorf("auto_join with no teams refused: %v", err)
 	}
 	if d := Default(); d.Tournaments.AutoJoin {
 		t.Error("auto_join should default to off")

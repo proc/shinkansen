@@ -41,8 +41,10 @@ type Config struct {
 // lets a bot into an arena only when its creator allowed bots, and joining
 // needs a token with the tournament:write scope.
 type TournamentConfig struct {
-	AutoJoin    bool     `yaml:"auto_join" json:"auto_join"`
-	Teams       []string `yaml:"teams" json:"teams"`               // lichess team ids
+	AutoJoin bool `yaml:"auto_join" json:"auto_join"`
+	// Teams limits auto-join to these lichess team ids; empty means every
+	// team the bot's account is a member of, looked up from lichess.
+	Teams       []string `yaml:"teams" json:"teams"`
 	CheckPeriod int      `yaml:"check_period" json:"check_period"` // seconds
 	// JoinStarted also joins arenas already under way.
 	JoinStarted bool `yaml:"join_started" json:"join_started"`
@@ -357,9 +359,6 @@ func (c *Config) Validate() error {
 		c.Tournaments.JoinWithin = 0
 	}
 	c.Tournaments.Teams = normalizeTeams(c.Tournaments.Teams)
-	if c.Tournaments.AutoJoin && len(c.Tournaments.Teams) == 0 {
-		errs = append(errs, "tournaments.teams must list at least one team when tournaments.auto_join is on")
-	}
 	// Empty enum values fall back to their defaults.
 	def := func(p *string, d string) {
 		if *p == "" {

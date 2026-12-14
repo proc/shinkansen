@@ -21,8 +21,9 @@ var detailGap = 2 * time.Second
 const (
 	arenaRetry      = 30 * time.Minute
 	authRetry       = time.Hour
-	arenaMinTimeOut = 3 * time.Minute // don't join an arena ending sooner
-	arenaRateWait   = 5 * time.Minute // least pause after a 429
+	arenaMinTimeOut = 3 * time.Minute  // don't join an arena ending sooner
+	arenaRateWait   = 5 * time.Minute  // least pause after a 429
+	teamsRefresh    = 30 * time.Minute // how long a team lookup is reused
 )
 
 // tourneys joins the bot's teams' Arena tournaments (config: tournaments).
@@ -45,6 +46,10 @@ type tourneys struct {
 	nextSkip skipNote // soonest-starting skipped arena
 	busy     bool
 	status   string
+	// The bot's own teams, looked up when tournaments.teams is empty.
+	teams   []string
+	teamsAt time.Time
+	teamsOf string // username the lookup was for
 }
 
 type skipNote struct {
@@ -70,7 +75,7 @@ func (t *tourneys) setStatus(s string) {
 // tick runs a check when one is due; called from the control loop.
 func (t *tourneys) tick(ctx context.Context, cfg *config.Config) {
 	tc := cfg.Tournaments
-	if !tc.AutoJoin || len(tc.Teams) == 0 {
+	if !tc.AutoJoin {
 		t.setStatus("off")
 		return
 	}
@@ -112,8 +117,12 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 	t.mu.Lock()
 	t.waiting, t.skips, t.nextSkip = 0, 0, skipNote{}
 	t.mu.Unlock()
+	teams, ok := t.teamList(ctx, cfg)
+	if !ok {
+		return
+	}
 	seen := map[string]bool{}
-	for _, team := range cfg.Tournaments.Teams {
+	for _, team := range teams {
 		arenas, err := b.client.TeamArenas(ctx, team, 50)
 		if err != nil {
 			if ctx.Err() != nil || t.rateLimited(err) {
@@ -147,6 +156,61 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 	t.mu.Unlock()
 	t.forgetFinished(now)
 	t.setStatus(t.summary())
+}
+
+// teamList gives the teams whose arenas to check: tournaments.teams when
+// set, else every team the bot's account is in, looked up from lichess and
+// reused for teamsRefresh. ok is false when checking should stop for now.
+func (t *tourneys) teamList(ctx context.Context, cfg *config.Config) (teams []string, ok bool) {
+	if len(cfg.Tournaments.Teams) > 0 {
+		return cfg.Tournaments.Teams, true
+	}
+	b := t.b
+	user := b.username()
+	t.mu.Lock()
+	cached, fresh := t.teams, t.teamsOf == user && time.Since(t.teamsAt) < teamsRefresh
+	t.mu.Unlock()
+	if fresh {
+		return cached, true
+	}
+	if user == "" {
+		t.setStatus("waiting: the bot's account is not known yet")
+		return nil, false
+	}
+	list, err := b.client.UserTeams(ctx, user)
+	if err != nil {
+		if ctx.Err() != nil || t.rateLimited(err) {
+			return nil, false
+		}
+		b.logf("warn", "tournaments: looking up the teams of %s: %v", user, err)
+		if len(cached) > 0 {
+			return cached, true
+		}
+		t.setStatus("waiting: could not look up the bot's teams")
+		return nil, false
+	}
+	teams = make([]string, 0, len(list))
+	for _, tm := range list {
+		if tm.ID != "" {
+			teams = append(teams, tm.ID)
+		}
+	}
+	t.mu.Lock()
+	changed := t.teamsOf != user || strings.Join(t.teams, ",") != strings.Join(teams, ",")
+	t.teams, t.teamsAt, t.teamsOf = teams, time.Now(), user
+	t.mu.Unlock()
+	if changed {
+		if len(teams) == 0 {
+			b.logf("info", "tournaments: %s is not in any lichess team, so there are no team arenas to join", user)
+		} else {
+			b.logf("info", "tournaments: %s is in %d team%s: %s", user, len(teams), plural(len(teams)), strings.Join(teams, ", "))
+		}
+	}
+	if len(teams) == 0 {
+		t.setStatus("no teams: the bot is not a member of any lichess team")
+		return nil, false
+	}
+	return teams, true
 }
 
 // consider joins arena a if it qualifies. It returns false when checking
