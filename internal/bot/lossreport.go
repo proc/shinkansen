@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"sort"
@@ -118,7 +119,7 @@ type PlyTrace struct {
 	ClockAfter  int64    `json:"clock_after,omitempty"`  // our clock once the move was in (increment included)
 	Source      string   `json:"source,omitempty"`       // engine|book|egtb|chessdb|cloud|explorer|fallback
 	Eval        string   `json:"eval,omitempty"`         // our point of view
-	EvalCP      *int     `json:"eval_cp,omitempty"`      // mates as ±100000
+	EvalCP      *int     `json:"eval_cp,omitempty"`      // mates as ±100000, tablebase results as ±50000
 	Bound       string   `json:"bound,omitempty"`
 	Depth       int      `json:"depth,omitempty"`
 	SelDepth    int      `json:"seldepth,omitempty"`
@@ -255,13 +256,17 @@ type PlyRef struct {
 // Ply (ours) and the reply after it. Expected says whether we had predicted
 // the reply.
 type EvalDrop struct {
-	Ply      int    `json:"ply"`
-	Label    string `json:"label"`
-	Before   string `json:"before"`
-	After    string `json:"after"`
-	DropCP   int    `json:"drop_cp"`
-	Reply    string `json:"reply,omitempty"`
-	Expected *bool  `json:"expected,omitempty"`
+	Ply    int    `json:"ply"`
+	Label  string `json:"label"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	DropCP int    `json:"drop_cp"`
+	// ExpectedLoss is the fall in our expected score, in points of 100
+	// (lichess's winning-chances curve): what drops are ranked by, so that a
+	// slide inside a lost or won position does not outrank a real turn.
+	ExpectedLoss int    `json:"expected_loss"`
+	Reply        string `json:"reply,omitempty"`
+	Expected     *bool  `json:"expected,omitempty"`
 }
 
 // LossSummary is a short line per report, for listings.
@@ -331,10 +336,10 @@ type LossSaver interface {
 }
 
 const lossReportAbout = `Shinkansen loss report: one lost game of a Lichess bot, written by the bot itself so the loss can be explained afterwards.
-Read diagnosis first (an automatic first reading: summary lines, termination, clock, eval drops, slowest moves, engine book use, time-budget problems), then notes and runs (whether the trace is complete), then plies.
+Read diagnosis first (an automatic first reading: summary lines, termination, clock, eval drops ranked by expected_loss = points of 100 of expected score lost, slowest moves, engine book use, time-budget problems; a drop shows where our engine noticed trouble, often a move or more after the mistake), then notes and runs (whether the trace is complete), then plies.
 plies: one entry per ply from traced_from_ply on; side us/them; fen is the position the move was played in (re-analyse it with an engine); san/move the move.
 Times are milliseconds unless noted. wtime/btime: clocks lichess reported after that ply. Our moves: clock_before = our clock when the position reached us; clock_after = our clock once lichess had our move (increment included); prep_ms (position in -> search start), search_ms (our wall time for the search), other_ms (fake think, delays), send_ms (move POST round trip); engine_ms = search time the engine itself reported; lag_ms = clock lost beyond what we timed (network/lichess); lag_estimate_ms = what the engine was told to allow for; limits = what the engine was given (wtime/btime already reduced by move_overhead; movetime for fixed-time moves).
-eval/eval_cp: from our side's point of view (mate = +-100000 in eval_cp); bound set = not an exact score. depth/seldepth/nodes/nps/hashfull/tbhits: the final search info. pv and ponder_move in SAN. iterations: the search depth by depth (score, nodes, time, pv in SAN) to see how the eval and the chosen line moved as it deepened. ponderhit: the move came from a ponder search the opponent's reply confirmed (iterations then include the pondering).
+eval/eval_cp: from our side's point of view (mate = +-100000 in eval_cp; a tablebase or other proven win/loss, which engines send as about +-20000 cp, = +-50000 and eval "TB win"/"TB loss" with the engine's score); bound set = not an exact score. depth/seldepth/nodes/nps/hashfull/tbhits: the final search info. pv and ponder_move in SAN. iterations: the search depth by depth (score, nodes, time, pv in SAN) to see how the eval and the chosen line moved as it deepened. ponderhit: the move came from a ponder search the opponent's reply confirmed (iterations then include the pondering).
 source: engine, book (shinkansen's polyglot book), egtb, chessdb, cloud, explorer, fallback (random legal move after lichess rejected ours).
 telemetry (engines such as Esper that report it), as it stood when the engine sent bestmove: book = the engine played this move from its own book (source prep|hand|book, and which book); book_moves = engine book moves so far; time = the engine's time manager for this search (soft/hard limits and target, fixed = fixed time); root = root moves by share of the search effort with scores; thread_depths = depth per search thread; syzygy_pieces = tablebases loaded. time_manager: each change of the engine's time manager during the search, raw (Esper: soft/hard/target ms and the factors falling, reduction, instability, effort, bmc), with t = ms into the search, depth and best move then. telemetry_last: the search's last raw telemetry line (act = lines being searched, root, threads, nodes).
 Their moves: expected says whether it was the reply our engine predicted (ponder move).
@@ -478,9 +483,9 @@ func traceResult(p *PlyTrace, res *engine.Result) {
 		p.Source = "engine"
 	}
 	if in.Score != nil {
-		p.Eval, p.Bound = in.Score.String(), in.Score.Bound
-		v := in.Score.Value()
-		p.EvalCP = &v
+		p.Bound = in.Score.Bound
+		v, e := reportEval(*in.Score)
+		p.Eval, p.EvalCP = e, &v
 	}
 	p.Depth, p.SelDepth, p.Nodes, p.NPS = in.Depth, in.SelDepth, in.Nodes, in.NPS
 	p.EngineMs, p.HashFull, p.TBHits = in.TimeMs, in.HashFull, in.TBHits
@@ -831,7 +836,10 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 		sort.Ints(sorted)
 		med := sorted[len(sorted)/2]
 		for _, p := range ours {
-			if p.Source == "engine" && p.Depth > 0 && p.Depth*2 < med {
+			// A decided position (mate or tablebase result) or a tablebase
+			// root probe is answered at depth 1 on purpose.
+			decided := p.EvalCP != nil && abs(*p.EvalCP) >= tbEvalCP
+			if p.Source == "engine" && p.Depth > 0 && p.Depth*2 < med && !decided && !(p.TBHits > 0 && p.Depth <= 2) {
 				d.ShallowMoves = append(d.ShallowMoves, PlyRef{Ply: p.Ply, Label: label(p), Depth: p.Depth, Ms: p.SearchMs})
 			}
 		}
@@ -865,10 +873,11 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 	for i := 1; i < len(evals); i++ {
 		a, b := evals[i-1], evals[i]
 		drop := clampEval(*a.EvalCP) - clampEval(*b.EvalCP)
-		if drop < 100 {
+		loss := expectedLoss(*a.EvalCP, *b.EvalCP)
+		if drop < 100 || loss < 5 {
 			continue
 		}
-		ed := EvalDrop{Ply: a.Ply, Label: label(a), Before: a.Eval, After: b.Eval, DropCP: drop}
+		ed := EvalDrop{Ply: a.Ply, Label: label(a), Before: a.Eval, After: b.Eval, DropCP: drop, ExpectedLoss: loss}
 		for _, q := range r.Plies {
 			if q.Ply == a.Ply+1 && q.Side == "them" {
 				ed.Reply, ed.Expected = q.SAN, q.Expected
@@ -879,7 +888,12 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 		}
 		drops = append(drops, ed)
 	}
-	sort.Slice(drops, func(i, j int) bool { return drops[i].DropCP > drops[j].DropCP })
+	sort.SliceStable(drops, func(i, j int) bool {
+		if drops[i].ExpectedLoss != drops[j].ExpectedLoss {
+			return drops[i].ExpectedLoss > drops[j].ExpectedLoss
+		}
+		return drops[i].DropCP > drops[j].DropCP
+	})
 	if len(drops) > 5 {
 		drops = drops[:5]
 	}
@@ -922,7 +936,7 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 		if x.Expected != nil && !*x.Expected {
 			exp = ", a reply we did not expect"
 		}
-		add("biggest eval drop %s → %s after %s and %s%s", x.Before, x.After, x.Label, x.Reply, exp)
+		add("biggest eval drop %s → %s after %s and %s%s (%d points of expected score lost); the mistake may be earlier: re-analyse the moves before it", x.Before, x.After, x.Label, x.Reply, exp, x.ExpectedLoss)
 	}
 	if d.EngineBookMoves > 0 {
 		add("the engine played %d moves from its own book (%s), the last at ply %d", d.EngineBookMoves, strings.Join(d.EngineBooks, ", "), *d.LastEngineBookPly)
@@ -952,6 +966,45 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 
 // clampEval keeps mate scores from swamping eval drops.
 func clampEval(cp int) int { return min(max(cp, -2000), 2000) }
+
+// Engines report tablebase (and other proven) wins and losses as huge
+// centipawn scores: Stockfish and Esper use about 20000 minus the distance.
+// The report puts every such score at ±tbEvalCP, between real evals and
+// mates (±100000), and says so in eval.
+const (
+	tbScoreCP = 10000
+	tbEvalCP  = 50000
+)
+
+// reportEval gives eval_cp and eval for a score.
+func reportEval(s engine.Score) (int, string) {
+	v := s.Value()
+	if s.IsMate || abs(v) < tbScoreCP {
+		return v, s.String()
+	}
+	if v > 0 {
+		return tbEvalCP, "TB win (" + s.String() + ")"
+	}
+	return -tbEvalCP, "TB loss (" + s.String() + ")"
+}
+
+// winningChances is lichess's curve from centipawns to -1..1.
+func winningChances(cp int) float64 {
+	return 2/(1+math.Exp(-0.00368208*float64(clampEval(cp)))) - 1
+}
+
+// expectedLoss is how many points of 100 our expected score fell from
+// before to after.
+func expectedLoss(before, after int) int {
+	return int(math.Round(50 * (winningChances(before) - winningChances(after))))
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
 
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {

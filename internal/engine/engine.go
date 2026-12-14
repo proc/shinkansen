@@ -274,6 +274,13 @@ type ThreadSetter interface {
 	SetThreads(n int) bool
 }
 
+// OptionReporter is implemented by engines that can say the value of each
+// of their options now (the one set, or the default), keyed by the
+// engine's own option names. Safe to call from any goroutine.
+type OptionReporter interface {
+	OptionValues() map[string]string
+}
+
 // ThreadReporter is implemented by engines that know how many threads they
 // are searching with (0: unknown). Threads is safe to call from any
 // goroutine.

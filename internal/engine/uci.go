@@ -45,6 +45,10 @@ type uciEngine struct {
 	// configured count. They differ while a search is in the way.
 	threadsWant atomic.Int64
 	threadsSet  atomic.Int64
+
+	// optVals are the option values last sent, keyed by lower-case name.
+	optMu   sync.Mutex
+	optVals map[string]string
 }
 
 // SetThreads changes how many threads the engine searches with (0: back to
@@ -257,7 +261,34 @@ func (e *uciEngine) setOption(name string, v any) {
 		_ = e.p.send("setoption name " + o.Name)
 		return
 	}
-	_ = e.p.send(fmt.Sprintf("setoption name %s value %s", o.Name, optionValue(v)))
+	val := optionValue(v)
+	_ = e.p.send(fmt.Sprintf("setoption name %s value %s", o.Name, val))
+	e.optMu.Lock()
+	if e.optVals == nil {
+		e.optVals = map[string]string{}
+	}
+	e.optVals[strings.ToLower(name)] = val
+	e.optMu.Unlock()
+}
+
+// OptionValues is the value of each of the engine's options (buttons
+// aside): the one last sent, or the engine's default. Safe from any
+// goroutine.
+func (e *uciEngine) OptionValues() map[string]string {
+	e.optMu.Lock()
+	defer e.optMu.Unlock()
+	out := make(map[string]string, len(e.opts))
+	for k, o := range e.opts {
+		if o.Type == "button" {
+			continue
+		}
+		if v, ok := e.optVals[k]; ok {
+			out[o.Name] = v
+		} else {
+			out[o.Name] = o.Default
+		}
+	}
+	return out
 }
 
 func (e *uciEngine) isReady(timeout time.Duration) error {

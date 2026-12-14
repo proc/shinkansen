@@ -325,3 +325,58 @@ func TestRatingDiffRecorded(t *testing.T) {
 		}
 	}
 }
+
+// From game HURC5iPl: the turn was 32...Rxf5 33.Nxc4 (-0.69 → -3.60); later
+// slides inside a lost endgame (-11.23 → mate) must not outrank it, and
+// tablebase moves answered at depth 1 are not shallow searches.
+func TestDiagnoseDecisiveScores(t *testing.T) {
+	g := &gameRunner{full: &lichess.GameFull{}, me: "black"}
+	f := false
+	var plies []PlyTrace
+	us := func(ply int, s engine.Score, depth int, tbhits int64) {
+		p := PlyTrace{Ply: ply, Side: "us", Move: "a7a6", Source: "engine"}
+		traceResult(&p, &engine.Result{Move: "a7a6", Info: engine.Info{Score: &s, Depth: depth, TBHits: tbhits}})
+		plies = append(plies, p)
+	}
+	them := func(ply int, san string, exp *bool) {
+		plies = append(plies, PlyTrace{Ply: ply, Side: "them", Move: "a2a3", SAN: san, Expected: exp})
+	}
+	cp := func(v int) engine.Score { return engine.Score{CP: v} }
+	us(61, cp(-63), 25, 0)
+	them(62, "Rag1", nil)
+	us(63, cp(-69), 24, 0)
+	them(64, "Nxc4", &f)
+	us(65, cp(-360), 19, 0)
+	them(66, "Bc6", nil)
+	us(149, cp(-1057), 17, 0)
+	them(150, "b5", nil)
+	us(151, cp(-1123), 14, 0)
+	them(152, "b6", &f)
+	us(153, engine.Score{IsMate: true, Mate: -8}, 46, 0)
+	them(156, "Kc5", nil)
+	us(157, cp(-19998), 1, 1)
+	them(158, "Kd5", nil)
+	us(159, cp(-19998), 1, 1)
+	r := &LossReport{Status: "mate", Moves: make([]string, 160), Plies: plies}
+	d := diagnose(r, g)
+
+	if len(d.EvalDrops) == 0 || d.EvalDrops[0].Ply != 63 || d.EvalDrops[0].ExpectedLoss < 20 {
+		t.Fatalf("eval drops %+v", d.EvalDrops)
+	}
+	for _, x := range d.EvalDrops {
+		if x.Ply >= 149 {
+			t.Errorf("drop inside the lost endgame reported: %+v", x)
+		}
+	}
+	if len(d.ShallowMoves) != 0 {
+		t.Errorf("shallow moves %+v", d.ShallowMoves)
+	}
+	last := plies[len(plies)-1]
+	if *last.EvalCP != -tbEvalCP || last.Eval != "TB loss (-199.98)" {
+		t.Errorf("tablebase score: eval_cp %d eval %q", *last.EvalCP, last.Eval)
+	}
+	if v := plies[len(plies)-5]; *v.EvalCP != -99992 {
+		t.Errorf("mate score: %d", *v.EvalCP)
+	}
+	t.Log(strings.Join(d.Summary, "\n"))
+}
