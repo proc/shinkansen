@@ -366,6 +366,43 @@ func TestTournamentWaitsForRoom(t *testing.T) {
 	}
 }
 
+// A full server (max_games reached by other bots) does not hold back a
+// running arena: arena games may overflow the server-wide limit. Solo mode's
+// one-game limit still does.
+func TestTournamentOverflowsServerLimit(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("now", 20, true, "standard", 180, 2, true, -5*time.Minute, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	b := tournamentBot(t, srv.URL, cfg)
+	other := New("o", config.Default(), NewHub())
+	other.games = map[string]*gameRunner{"x": {}}
+	b.slots = &slots{max: 1, bots: func() []*Bot { return []*Bot{b, other} }}
+	if !b.slots.full() {
+		t.Fatal("server should be full")
+	}
+	b.tourneys.check(context.Background(), cfg)
+	f.mu.Lock()
+	joins := strings.Join(f.joins, " | ")
+	f.mu.Unlock()
+	if joins != "now true" {
+		t.Fatalf("joins = %q, want the running arena joined", joins)
+	}
+
+	f2 := &fakeArenas{arenas: f.arenas}
+	srv2 := f2.server(t)
+	b2 := tournamentBot(t, srv2.URL, cfg)
+	b2.slots = &slots{max: 0, solo: true, bots: func() []*Bot { return []*Bot{b2, other} }}
+	b2.tourneys.check(context.Background(), cfg)
+	f2.mu.Lock()
+	joins = strings.Join(f2.joins, " | ")
+	f2.mu.Unlock()
+	if joins != "" {
+		t.Fatalf("solo: joins = %q, want none", joins)
+	}
+}
+
 // Far-off arenas are neither read nor joined; a 429 stops the whole check.
 func TestTournamentJoinWindowAndRateLimit(t *testing.T) {
 	f := &fakeArenas{arenas: []string{

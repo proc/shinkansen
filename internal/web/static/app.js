@@ -17,8 +17,8 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
-  square: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
-  stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  square: '<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>',
+  stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -231,6 +231,17 @@ async function refreshBots() {
 }
 
 const cur = () => S.bots.find((b) => b.id === S.sel);
+
+// Bots whose start request is in flight: their start button shows a spinner
+// until the request returns and the bot has left the "starting" state.
+const startingBots = new Set();
+const isStarting = (b) => startingBots.has(b.id) || b.status === 'starting';
+function startBot(b, msg) {
+  startingBots.add(b.id); renderSidebar(); renderHead();
+  return act(() => api('POST', `/api/bots/${b.id}/start`, {}), msg)
+    .finally(() => { startingBots.delete(b.id); scheduleRefresh(); renderSidebar(); renderHead(); })
+    .catch(() => {});
+}
 
 // ---------- rendering ----------
 function render() {
@@ -555,7 +566,9 @@ function renderSidebar() {
       <div class="bi-text"><div class="bi-name">${esc(b.name)}</div>
       <div class="meta">${meta.join(' · ')}</div></div>
       <div class="bi-acts">
-        ${on && !b.quitting
+        ${isStarting(b)
+          ? `<button class="icon-only" disabled title="Starting…" aria-label="Starting ${esc(b.name)}">${spinner()}</button>`
+          : on && !b.quitting
           ? `<button class="icon-only" data-bact="stop" title="Stop: take no new games, quit once the running ones finish" aria-label="Stop ${esc(b.name)}">${ic('square')}</button>`
           : `<button class="icon-only" data-bact="start" title="${b.quitting ? 'Cancel the stop: keep running and take new games' : 'Start'}" aria-label="Start ${esc(b.name)}" ${b.status === 'stopping' && !b.quitting ? 'disabled' : ''}>${ic('play')}</button>`}
         <button class="icon-only ${isSolo ? 'on' : ''}" data-bact="solo" aria-pressed="${isSolo}" aria-label="Solo ${esc(b.name)}"
@@ -572,7 +585,7 @@ function renderSidebar() {
     btn.disabled = true;
     const a = btn.dataset.bact;
     const done = () => scheduleRefresh();
-    if (a === 'start') act(() => api('POST', `/api/bots/${id}/start`, {}), `Starting ${b.name}…`).finally(done).catch(() => {});
+    if (a === 'start') startBot(b, `Starting ${b.name}…`);
     else if (a === 'stop') act(() => api('POST', `/api/bots/${id}/stop`, { force: false }), b.games.length ? `${b.name} stops after its current games` : `Stopping ${b.name}`).finally(done).catch(() => {});
     else act(() => api('POST', `/api/bots/${id}/solo`, {}), id === S.settings?.solo ? 'Solo ended; back to normal' : `${b.name} is playing solo`).finally(done).catch(() => {});
   });
@@ -616,18 +629,19 @@ function renderHead() {
       <span class="subtle">engine: ${esc(b.engine)}</span>
       <div class="actions">
         <button id="cloneBtn" title="Create a new bot with the same settings">${ic('copy')}Clone</button>
+        ${isStarting(b) ? `<button disabled>${spinner()}Starting…</button>` : ''}
         ${running || stopping ? `
-          ${!stopping ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">${ic('stop')}Stop</button>` : ''}
-          ${stopping && b.quitting ? `<button id="startBtn" title="Cancel the stop: keep running and take new games">${ic('play')}Keep running</button>` : ''}
+          ${!stopping && !isStarting(b) ? `<button id="stopBtn" title="Stop accepting challenges and quit when games finish">${ic('stop')}Stop</button>` : ''}
+          ${stopping && b.quitting && !isStarting(b) ? `<button id="startBtn" title="Cancel the stop: keep running and take new games">${ic('play')}Keep running</button>` : ''}
           <button class="danger" id="killBtn" title="Disconnect now; games continue on lichess and resume on next start">${ic('power')}Force stop</button>`
-        : `<button class="primary" id="startBtn">${ic('play')}Start</button>`}
+        : isStarting(b) ? '' : `<button class="primary" id="startBtn">${ic('play')}Start</button>`}
       </div>
     </div>
     ${b.error ? `<div class="banner err">${esc(b.error)}</div>` : ''}
     ${b.rate_limited_until ? `<div class="banner warn">Rate limited by lichess until ${esc(new Date(b.rate_limited_until).toLocaleTimeString())}</div>` : ''}
     <div class="tabs">${TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${ic(i)}${l}</button>`).join('')}</div>`;
   $('#cloneBtn').onclick = () => cloneModal(b);
-  const sb = $('#startBtn'); if (sb) sb.onclick = () => act(() => api('POST', `/api/bots/${b.id}/start`, {}), 'Starting…');
+  const sb = $('#startBtn'); if (sb) sb.onclick = () => startBot(b, 'Starting…');
   const st = $('#stopBtn'); if (st) st.onclick = () => act(() => api('POST', `/api/bots/${b.id}/stop`, { force: false }), 'Stopping after current games');
   const kb = $('#killBtn'); if (kb) kb.onclick = () => { if (confirm('Disconnect immediately? Running games keep going on lichess and the clock keeps ticking until you restart.')) act(() => api('POST', `/api/bots/${b.id}/stop`, { force: true })); };
   $$('.tabs button', el).forEach((n) => n.onclick = () => {
@@ -2418,7 +2432,7 @@ function settingsModal() {
   modal(`<h2>Server settings</h2>
     <div class="row"><label for="setMax">Max games at once, all bots together</label>
       <input id="setMax" type="number" min="0" step="1" value="${cur}">
-      <div class="help">Keeps the machine from being overloaded: no bot accepts a challenge, sends a matchmaking challenge or picks up a correspondence game while this many are in use. 0 means no limit. Each bot's own concurrency setting still applies. Games already running are never stopped, and challenges you send or accept by hand are allowed through.</div></div>
+      <div class="help">Keeps the machine from being overloaded: no bot accepts a challenge, sends a matchmaking challenge or picks up a correspondence game while this many are in use. 0 means no limit. Each bot's own concurrency setting still applies. Games already running are never stopped, and challenges you send or accept by hand, and arena (tournament) games, are allowed through: they can take the server past the limit, and count toward it.</div></div>
     <div class="row"><label><input id="setShare" type="checkbox" ${S.settings?.share_threads ? 'checked' : ''}> Share engine threads between games</label>
       <div class="help">Splits the machine's threads between all games being played, across every bot: one game searches with all of them, two games get half each, three a third each, and so on (never less than one). The split is redone whenever a game starts or ends, and engines are told mid-game. While this is on it replaces each engine's own Threads option. Applies to UCI engines with a Threads option.</div></div>
     <div class="row"><label for="setThreads">Threads to share</label>

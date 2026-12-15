@@ -127,8 +127,10 @@ or a reverse proxy) and use a strong password. Other protections:
   - Claiming victory when the opponent leaves.
   - `fake_think_time`, `rate_limiting_delay`, `move_overhead`.
   - Correspondence: disconnecting while waiting and periodic check-ins.
-- **Chat:** `!help`, `!commands`, `!name`, `!howto`, `!eval` (spectators only), `!queue`, `!wait`, plus
-  hello and goodbye greetings for players and spectators.
+- **Chat:** `!help` (or `!help <command>`), `!wait`, `!name`, `!eval` and `!pv` (spectators only),
+  `!opening`, `!clock`, `!move`, `!ratings`, `!record`, `!h2h`, `!uptime`, `!lag`, `!queue`, `!fortune`,
+  `!coin`, `!gg`, `!howto`, plus hello and goodbye greetings for players and spectators. Long replies
+  are split to fit lichess's 140-character chat limit.
 - **Matchmaking:**
   - Challenges random online bots after `challenge_timeout` idle minutes.
   - Variant, time and mode selection.

@@ -23,7 +23,8 @@ type Settings struct {
 // under mu, and none does while another bot's game may be about to start
 // (Bot.starting), so two bots cannot both take the last slot. Games lichess has already started (resumed
 // after a restart, or a challenge sent by hand that was accepted) are never
-// refused: they count toward the total, but are played.
+// refused: they count toward the total, but are played. Arena games are let
+// through too: a bot joins a running arena even with the server full.
 //
 // Lock order: slots.mu, then Manager.mu, then Bot.mu. Never call into slots
 // while holding a bot's mu.
@@ -88,6 +89,17 @@ func (s *slots) full() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.fullLocked()
+}
+
+// soloFull reports whether solo mode's one-game limit is reached. Arena
+// games ignore the server-wide limit (MaxGames) but not this one.
+func (s *slots) soloFull() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.solo && s.fullLocked()
 }
 
 func (s *slots) fullLocked() bool {

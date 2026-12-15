@@ -300,7 +300,10 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	}
 	// An arena that has not started takes no game slot until lichess pairs
 	// the bot, so it is joined now; a running one would pair the bot at once.
-	if a.Status == lichess.ArenaStarted && (ownFull || b.slots.full()) {
+	// Arena games may go past the server-wide game limit (they count toward
+	// it, holding back other games), but not past the bot's own concurrency
+	// or a solo bot's one game.
+	if a.Status == lichess.ArenaStarted && (ownFull || b.slots.soloFull()) {
 		t.mu.Lock()
 		t.waiting++
 		t.mu.Unlock()
