@@ -642,6 +642,7 @@ func (g *gameRunner) buildLossReport(s *lichess.GameState, incomplete, panicMsg 
 	// Plies, with PVs converted to SAN from the position they were searched in.
 	r.Plies = make([]PlyTrace, len(g.trace.plies))
 	copy(r.Plies, g.trace.plies)
+	g.checkBoard()
 	for i := range r.Plies {
 		g.sanTrace(&r.Plies[i])
 	}
@@ -878,6 +879,44 @@ func (g *gameRunner) sanTrace(p *PlyTrace) {
 			its[i].PV = sanLine(at, its[i].PV)
 		}
 		p.Iterations = its
+	}
+}
+
+// checkBoard replays the game's moves on a fresh board and, where the live
+// board's positions differ (seen in game LC0uBHqU: three positions held the
+// board after our move with the counters from before it), logs the first
+// difference and uses the replay for the report.
+func (g *gameRunner) checkBoard() {
+	if g.board == nil {
+		return
+	}
+	opts := []func(*chess.Game){chess.UseNotation(chess.UCINotation{})}
+	if fen := g.full.InitialFEN; fen != "" && fen != "startpos" {
+		f, err := chess.FEN(fen)
+		if err != nil {
+			return
+		}
+		opts = append(opts, f)
+	}
+	fresh := chess.NewGame(opts...)
+	for _, m := range g.boardMoves {
+		if !playUCI(fresh, m) {
+			return
+		}
+	}
+	live, want := g.board.Positions(), fresh.Positions()
+	bad := 0
+	for i := range min(len(live), len(want)) {
+		if live[i].String() != want[i].String() {
+			if bad == 0 {
+				g.logf("warn", "live board corrupted at ply %d: %s, replay %s", i, live[i], want[i])
+			}
+			bad++
+		}
+	}
+	if bad > 0 {
+		g.logf("warn", "live board: %d corrupted positions; the report uses a replay", bad)
+		g.board = fresh
 	}
 }
 
