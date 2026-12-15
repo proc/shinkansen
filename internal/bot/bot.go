@@ -1008,8 +1008,10 @@ func (b *Bot) recordFinished(r GameRecord) {
 	if fn != nil {
 		fn(r)
 	}
-	// Tell the web UI to reload game history and stats.
-	b.hub.Publish(Event{Bot: b.id, Kind: "history", Time: time.Now(), GameID: r.ID})
+	// Tell the web UI to reload game history and stats. The result lets it
+	// play an end-of-game sound; the later update (updateFinished) has none,
+	// so the sound plays once.
+	b.hub.Publish(Event{Bot: b.id, Kind: "history", Time: time.Now(), GameID: r.ID, Data: map[string]string{"result": r.Result}})
 	b.publishState()
 	if r.Rated && r.Result != "aborted" && client != nil && ctx != nil {
 		go b.refreshRatings(ctx, client)

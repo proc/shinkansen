@@ -11,6 +11,8 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // control they sit in.
 const ICONS = {
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  volume: '<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.4 18.4a9 9 0 0 0 0-12.8"/>',
+  'volume-x': '<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
   'bell-off': '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -159,6 +161,7 @@ function connectEvents() {
       // A game finished: reload the full history now if it is on screen,
       // otherwise the next visit to the tab fetches it fresh.
       if (e.bot === S.sel) { if (S.tab === 'games') loadHistory(); else S.history = null; }
+      if (e.data && e.data.result) playSound(e.data.result);
       // A lost game's report is written just after the history event.
       S.losses = null;
       if (S.tab === 'losses') setTimeout(() => { if (S.tab === 'losses' && !S.losses) loadLosses(); }, 1500);
@@ -222,6 +225,7 @@ async function refreshBots() {
   S.lag = lat.samples || [];
   S.fetchedAt = Date.now();
   notifyNewGames();
+  soundGameUpdates();
   if (S.sel && !S.bots.find((b) => b.id === S.sel)) S.sel = null;
   if (!S.sel && S.bots.length) S.sel = S.bots[0].id;
 }
@@ -2198,6 +2202,7 @@ function challengeModal(b) {
 const MENU_ITEMS = [
   ['Server settings', 'server', () => settingsModal()],
   [() => (notifyOn() ? 'Game notifications: on' : 'Game notifications: off'), () => (notifyOn() ? 'bell' : 'bell-off'), () => toggleNotify()],
+  [() => (soundOn() ? 'Game sounds: on' : 'Game sounds: off'), () => (soundOn() ? 'volume' : 'volume-x'), () => toggleSound()],
   ['Change password', 'key', () => passwordModal()],
   null, // separator
   ['Log out', 'log-out', async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); }],
@@ -2254,6 +2259,95 @@ function notifyNewGames() {
       };
     } catch { /* e.g. Android Chrome allows only service-worker notifications */ }
   }
+}
+
+// ---------- game sounds ----------
+// Short tones made with the Web Audio API (no sound files): a game starting,
+// moves (a lower knock for captures), and the end of a game, by result. A
+// per-browser choice kept in localStorage, off by default. Browsers keep
+// audio muted until the page has been clicked, so the context is created on
+// the toggle and resumed on the first click after a reload.
+const soundOn = () => localStorage.getItem('sounds') === '1';
+let audioCtx = null;
+let knownMoves = null; // game id -> { n: plies, p: pieces on the board }; null until the first load
+let lastMoveSound = 0;
+
+function audio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+document.addEventListener('pointerdown', () => { if (soundOn()) audio(); });
+document.addEventListener('keydown', () => { if (soundOn()) audio(); });
+
+function toggleSound() {
+  if (soundOn()) { localStorage.removeItem('sounds'); toast('Game sounds off'); renderTVBar(); return; }
+  if (!audio()) { toast('This browser does not support audio', 'err'); return; }
+  localStorage.setItem('sounds', '1');
+  toast('Game sounds on', 'ok');
+  renderTVBar();
+  playSound('start');
+}
+
+// tone plays one note: freq in Hz (or [from, to] for a sweep), starting
+// `at` seconds from now, lasting `dur` seconds.
+function tone(ctx, freq, at, dur, { type = 'sine', vol = 0.18 } = {}) {
+  const t = ctx.currentTime + at;
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type;
+  const [f0, f1] = Array.isArray(freq) ? freq : [freq, freq];
+  o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(ctx.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+
+const SOUNDS = {
+  start: (c) => { tone(c, 660, 0, 0.12); tone(c, 880, 0.11, 0.2); },
+  move: (c) => { tone(c, [520, 260], 0, 0.06, { type: 'triangle', vol: 0.25 }); },
+  capture: (c) => { tone(c, [360, 140], 0, 0.09, { type: 'triangle', vol: 0.32 }); tone(c, [900, 400], 0, 0.03, { type: 'square', vol: 0.04 }); },
+  win: (c) => { tone(c, 523, 0, 0.14); tone(c, 659, 0.12, 0.14); tone(c, 784, 0.24, 0.14); tone(c, 1047, 0.36, 0.35); },
+  loss: (c) => { tone(c, 440, 0, 0.18); tone(c, 370, 0.16, 0.18); tone(c, 294, 0.32, 0.4); },
+  draw: (c) => { tone(c, 587, 0, 0.18); tone(c, 587, 0.2, 0.3); },
+  aborted: (c) => { tone(c, 392, 0, 0.12, { vol: 0.1 }); },
+};
+
+function playSound(name) {
+  if (!soundOn() || !SOUNDS[name]) return;
+  const ctx = audio();
+  if (!ctx || ctx.state !== 'running') return;
+  try { SOUNDS[name](ctx); } catch { /* ignore */ }
+}
+
+const pieceCount = (fen) => (fen ? (fen.split(' ')[0].match(/[a-z]/gi) || []).length : 0);
+
+// soundGameUpdates compares the games in progress with the last refresh:
+// a start sound for new games, a move or capture sound for games that
+// moved on (one sound per refresh, however many games moved). Games already
+// running when the page loads are not announced.
+function soundGameUpdates() {
+  const now = new Map();
+  let started = false, moved = false, captured = false;
+  for (const b of S.bots) {
+    for (const g of b.games || []) {
+      const cur = { n: (g.moves || []).length, p: pieceCount(g.fen) };
+      now.set(g.id, cur);
+      if (!knownMoves) continue;
+      const prev = knownMoves.get(g.id);
+      if (!prev) { started = true; continue; }
+      if (cur.n > prev.n) { moved = true; if (g.fen && cur.p < prev.p) captured = true; }
+    }
+  }
+  knownMoves = now;
+  if (started) playSound('start');
+  else if (moved && Date.now() - lastMoveSound > 80) { lastMoveSound = Date.now(); playSound(captured ? 'capture' : 'move'); }
 }
 
 // Round badge with the account's first letter.
@@ -2380,6 +2474,7 @@ document.addEventListener('keydown', (e) => {
   if (S.view !== 'tv' || !S.me || $('.modal-bg')) return;
   if (e.key === 'Escape' && !document.fullscreenElement) setView('panel');
   else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFullscreen();
+  else if ((e.key === 's' || e.key === 'S') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleSound();
 });
 
 function toggleFullscreen() {
@@ -2405,9 +2500,11 @@ function renderTVBar() {
     <div class="subtle">${n} game${n === 1 ? '' : 's'} in progress${n ? ` · ${playing} bot${playing === 1 ? '' : 's'} playing` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <button class="small icon-only" id="sndBtn" title="Game sounds: ${soundOn() ? 'on' : 'off'} (S)" aria-label="Game sounds ${soundOn() ? 'on' : 'off'}" aria-pressed="${soundOn()}">${ic(soundOn() ? 'volume' : 'volume-x')}</button>
     <button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}Exit full screen` : `${ic('maximize')}Full screen`}</button>
     <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`;
   $('#fsBtn').onclick = toggleFullscreen;
+  $('#sndBtn').onclick = toggleSound;
   bindViewLink($('#panelBtn'), 'panel');
 }
 
