@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.5.9"
+const Version = "1.6.0"
 
 type Bot struct {
 	id  string
@@ -51,13 +51,18 @@ type Bot struct {
 	paused string
 
 	// runtime (valid while running)
-	client      *lichess.Client
-	account     *lichess.User
-	games       map[string]*gameRunner
-	queue       []*queuedChallenge
-	outgoing    map[string]*outgoingChallenge
-	recent      []GameRecord
-	stats       Stats
+	client   *lichess.Client
+	account  *lichess.User
+	games    map[string]*gameRunner
+	queue    []*queuedChallenge
+	outgoing map[string]*outgoingChallenge
+	recent   []GameRecord
+	stats    Stats
+	// Challenges sent: counts, and the ids sent lately (to count each
+	// once and match its answer).
+	chStats     ChallengeStats
+	chSeen      map[string]sentChallenge
+	chDirty     bool
 	recentBotCh map[string][]time.Time // challenger -> times, for recent_bot_challenge_age
 	mm          *matchmaker
 	tourneys    *tourneys
@@ -387,6 +392,9 @@ func (b *Bot) onChallenge(ctx context.Context, c *lichess.Challenge) {
 		if _, ok := b.outgoing[c.ID]; !ok {
 			b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), manual: true}
 		}
+		// Sent from lichess itself, or the echo of one sent here (counted
+		// once; matchmaking's reply may come after and reclassify it).
+		b.countSent(c.ID, true)
 		b.mu.Unlock()
 		b.publishState()
 		return
@@ -693,6 +701,7 @@ func (b *Bot) SendChallenge(ctx context.Context, r lichess.ChallengeRequest) (*l
 	}
 	b.mu.Lock()
 	b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), manual: true}
+	b.countSent(c.ID, true)
 	b.mu.Unlock()
 	b.logf("info", "Challenged %s (%s)", r.Username, c.ID)
 	b.publishState()
@@ -728,6 +737,7 @@ func (b *Bot) onChallengeDeclined(c *lichess.Challenge) {
 	b.mu.Lock()
 	og := b.outgoing[c.ID]
 	delete(b.outgoing, c.ID)
+	b.countOutcome(c.ID, false)
 	b.mu.Unlock()
 	opp := "?"
 	if c.DestUser != nil {
@@ -752,6 +762,7 @@ func orStr(a, b string) string {
 func (b *Bot) controlLoop(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	defer b.flushChallengeStats()
 	lastCheckin := time.Now()
 	for {
 		select {
@@ -760,6 +771,7 @@ func (b *Bot) controlLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		cfg := b.cfgSnapshot()
+		b.flushChallengeStats()
 		b.acceptFromQueue(ctx, cfg)
 		b.expireOutgoing(ctx)
 
@@ -952,6 +964,7 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
 	// release it in the same step the game takes one, so the count never dips.
 	delete(b.outgoing, id)
 	delete(b.accepting, id)
+	b.countOutcome(id, true)
 	if _, ok := b.games[id]; ok {
 		b.mu.Unlock()
 		return
@@ -1155,7 +1168,7 @@ func (b *Bot) Snapshot() Snapshot {
 	defer b.mu.Unlock()
 	s := Snapshot{
 		ID: b.id, Name: b.cfg.Name, Status: b.status, Error: b.lastErr, Quitting: b.quitting, Paused: b.paused,
-		Stats: b.stats, AutoStart: b.cfg.AutoStart, URL: b.cfg.URL,
+		Stats: b.stats, Challenges: b.chStats, AutoStart: b.cfg.AutoStart, URL: b.cfg.URL,
 		Recent: append([]GameRecord{}, b.recent...),
 		Games:  []GameView{}, Queue: []ChallengeView{}, Outgoing: []ChallengeView{},
 		Engine: b.engineName,

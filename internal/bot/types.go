@@ -116,6 +116,7 @@ type Snapshot struct {
 	Outgoing         []ChallengeView `json:"outgoing"`
 	Recent           []GameRecord    `json:"recent"`
 	Stats            Stats           `json:"stats"`
+	Challenges       ChallengeStats  `json:"challenges"` // challenges sent
 	Matchmaking      string          `json:"matchmaking"`
 	RateLimitedUntil *time.Time      `json:"rate_limited_until,omitempty"`
 	Engine           string          `json:"engine"`

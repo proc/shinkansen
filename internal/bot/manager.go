@@ -129,6 +129,11 @@ func (m *Manager) Add(id string, cfg *config.Config, persist bool) (*Bot, error)
 	if hist, err := m.store.LoadHistory(id); err == nil {
 		b.LoadHistory(hist)
 	}
+	if cs, ok := m.store.(ChallengeStatsStore); ok {
+		if s, err := cs.LoadChallengeStats(id); err == nil {
+			b.LoadChallengeStats(s)
+		}
+	}
 	m.bots[id] = b
 	return b, nil
 }

@@ -10,6 +10,8 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // 2px round strokes in currentColor, so they follow the text colour of the
 // control they sit in.
 const ICONS = {
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  'bell-off': '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
@@ -219,6 +221,7 @@ async function refreshBots() {
   [S.bots, S.settings, lat] = await Promise.all([api('GET', '/api/bots'), api('GET', '/api/settings'), api('GET', '/api/latency')]);
   S.lag = lat.samples || [];
   S.fetchedAt = Date.now();
+  notifyNewGames();
   if (S.sel && !S.bots.find((b) => b.id === S.sel)) S.sel = null;
   if (!S.sel && S.bots.length) S.sel = S.bots[0].id;
 }
@@ -662,10 +665,12 @@ function overviewHTML(b) {
         <div class="stat"><div class="v" style="color:var(--yellow)">${b.stats.draws}</div><div class="l">draws</div></div>
         <div class="stat"><div class="v">${score}%</div><div class="l">score</div></div>
         <div class="stat"><div class="v">${b.queue.length}</div><div class="l">queued challenges</div></div>
+        <div class="stat" title="${esc(challengeBreakdown(b.challenges))}"><div class="v">${b.challenges?.sent || 0}</div><div class="l">challenges sent</div></div>
         ${b.started_at ? `<div class="stat"><div class="v" style="font-size:15px" data-since="${esc(b.started_at)}">${esc(since(b.started_at))}</div><div class="l">uptime</div></div>` : ''}
       </div>
       ${ratings.length ? `<div style="margin-top:12px" class="subtle">Ratings: ${ratings.map(([k, v]) => `${esc(k)} <b style="color:var(--text)">${v}</b>`).join(' · ')}</div>` : ''}
       <div style="margin-top:8px" class="subtle">Matchmaking: ${esc(b.matchmaking || 'n/a')}</div>
+      ${b.challenges?.sent ? `<div style="margin-top:4px" class="subtle">Challenges sent: ${esc(challengeBreakdown(b.challenges))}</div>` : ''}
       ${b.tournaments && b.tournaments !== 'off' ? `<div style="margin-top:4px" class="subtle">Team arenas: ${esc(b.tournaments)}</div>` : ''}
       ${(b.arenas || []).length ? `<ul class="arenas">${b.arenas.map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> <span class="subtle">· ${esc(a.team)} · ${new Date(a.starts_at) > new Date() ? `starts ${esc(new Date(a.starts_at).toLocaleString())}` : `until ${esc(new Date(a.finishes_at).toLocaleTimeString())}`}</span> <button class="small danger" data-arena="${esc(a.id)}" data-arena-name="${esc(a.name)}">${ic('x')}Leave</button></li>`).join('')}</ul>` : ''}
     </div>
@@ -676,6 +681,17 @@ function overviewHTML(b) {
       <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b.outgoing, 'out')}</div>
     </div>
     <div class="card"><h3>Recent games</h3>${historyTable(b.recent.slice(0, 10), b, b.games)}</div>`;
+}
+
+// challengeBreakdown says how the challenges a bot sent went, e.g.
+// "42 sent (40 by matchmaking) · 12 accepted (29%) · 25 declined · 5 not answered".
+function challengeBreakdown(c) {
+  if (!c || !c.sent) return 'No challenges sent yet';
+  const other = Math.max(0, c.sent - c.accepted - c.declined);
+  const parts = [`${c.sent} sent${c.matchmaking ? ` (${c.matchmaking} by matchmaking)` : ''}`,
+    `${c.accepted} accepted (${Math.round(100 * c.accepted / c.sent)}%)`, `${c.declined} declined`];
+  if (other) parts.push(`${other} withdrawn, timed out or waiting`);
+  return parts.join(' · ');
 }
 
 function challengeTable(list, dir) {
@@ -2181,10 +2197,64 @@ function challengeModal(b) {
 // it stays open (and keeps focus) while the bar refreshes behind it.
 const MENU_ITEMS = [
   ['Server settings', 'server', () => settingsModal()],
+  [() => (notifyOn() ? 'Game notifications: on' : 'Game notifications: off'), () => (notifyOn() ? 'bell' : 'bell-off'), () => toggleNotify()],
   ['Change password', 'key', () => passwordModal()],
   null, // separator
   ['Log out', 'log-out', async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); }],
 ];
+
+// ---------- game notifications ----------
+// A system notification when any bot starts a game, from the browser's
+// Notification API: a per-browser choice (kept in localStorage), shown while
+// a panel tab is open. Each game's notification is tagged with its id, so
+// several open tabs make one notification, not one each.
+const notifySupported = () => 'Notification' in window && window.isSecureContext;
+const notifyOn = () => notifySupported() && Notification.permission === 'granted' && localStorage.getItem('notifyGames') === '1';
+let knownGames = null; // game ids seen so far; null until the first load
+
+async function toggleNotify() {
+  if (notifyOn()) { localStorage.removeItem('notifyGames'); toast('Game notifications off'); return; }
+  if (!notifySupported()) {
+    toast(window.isSecureContext ? 'This browser does not support notifications' : 'Notifications need the panel to be opened over https', 'err');
+    return;
+  }
+  let perm = Notification.permission;
+  if (perm === 'default') perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications are blocked for this site: allow them in the browser\'s site settings', 'err'); return; }
+  localStorage.setItem('notifyGames', '1');
+  toast('You will be notified when a game starts', 'ok');
+}
+
+// notifyNewGames compares the games in progress with those seen before and
+// announces the new ones. Games already running when the page loads (or
+// reconnects after a restart: same ids) are not announced.
+function notifyNewGames() {
+  const now = new Set();
+  const fresh = [];
+  for (const b of S.bots) {
+    for (const g of b.games || []) {
+      now.add(g.id);
+      if (knownGames && !knownGames.has(g.id)) fresh.push([b, g]);
+    }
+  }
+  knownGames = now;
+  if (!notifyOn()) return;
+  for (const [b, g] of fresh) {
+    const opp = `${g.opponent_title ? g.opponent_title + ' ' : ''}${g.opponent}${g.opponent_rating ? ` (${g.opponent_rating})` : ''}`;
+    const kind = [g.rated ? 'rated' : 'casual', g.variant !== 'standard' ? g.variant : '', g.time_control, g.speed].filter(Boolean).join(' ');
+    try {
+      const n = new Notification(`${b.name}: game started`, {
+        body: `vs ${opp}\n${kind} · playing ${g.color}`,
+        tag: `game-${g.id}`, icon: '/static/favicon.svg',
+      });
+      n.onclick = () => {
+        window.focus(); n.close();
+        S.sel = b.id; localStorage.setItem('sel', b.id);
+        if (S.view === 'panel') { S.tab = 'overview'; localStorage.setItem('tab', 'overview'); render(); }
+      };
+    } catch { /* e.g. Android Chrome allows only service-worker notifications */ }
+  }
+}
 
 // Round badge with the account's first letter.
 const avatarHTML = () => `<span class="avatar" aria-hidden="true">${esc((S.me?.username || '?').slice(0, 1).toUpperCase())}</span>`;
@@ -2201,7 +2271,7 @@ function openMenu() {
   m.appendChild(head);
   MENU_ITEMS.forEach((item) => {
     if (!item) { const sep = document.createElement('div'); sep.className = 'menu-sep'; sep.setAttribute('role', 'separator'); m.appendChild(sep); return; }
-    const [label, icon, fn] = item;
+    const [label, icon, fn] = item.map((x, i) => (i < 2 && typeof x === 'function' ? x() : x));
     const it = document.createElement('button');
     it.type = 'button'; it.setAttribute('role', 'menuitem'); it.tabIndex = -1;
     it.innerHTML = `${ic(icon)}<span>${esc(label)}</span>`;

@@ -153,6 +153,7 @@ func (s *Store) SaveBot(id string, c *config.Config) error {
 
 func (s *Store) DeleteBot(id string) error {
 	_ = os.Remove(s.histPath(id))
+	_ = os.Remove(s.challengesPath(id))
 	_ = os.RemoveAll(s.lossDir(id))
 	return os.Remove(s.botPath(id))
 }
@@ -414,6 +415,32 @@ func (s *Store) LossDir(id string) string { return s.lossDir(id) }
 type Session struct {
 	User    string    `json:"user"`
 	Expires time.Time `json:"expires"`
+}
+
+// ---- challenge counts ----
+
+func (s *Store) challengesPath(id string) string {
+	return filepath.Join(s.dir, "bots", id+".challenges.json")
+}
+
+func (s *Store) SaveChallengeStats(id string, v bot.ChallengeStats) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.challengesPath(id), b, 0o600)
+}
+
+func (s *Store) LoadChallengeStats(id string) (bot.ChallengeStats, error) {
+	var out bot.ChallengeStats
+	b, err := os.ReadFile(s.challengesPath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(b, &out)
 }
 
 // ---- server settings ----

@@ -335,15 +335,18 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 		m.mu.Unlock()
 		return fmt.Errorf("challenging %s: %w", pick.u.Username, err)
 	}
-	b.mu.Lock()
-	b.mmReserving--
-	if _, started := b.games[c.ID]; !started {
-		b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), matchKey: t.key()}
-	}
-	b.mu.Unlock()
 	m.mu.Lock()
 	m.pending[c.ID] = strings.ToLower(pick.u.ID) + "|" + t.key()
 	m.mu.Unlock()
+	b.mu.Lock()
+	b.mmReserving--
+	b.countSent(c.ID, false)
+	if _, started := b.games[c.ID]; !started {
+		b.outgoing[c.ID] = &outgoingChallenge{c: c, sentAt: time.Now(), matchKey: t.key()}
+	} else {
+		b.countOutcome(c.ID, true) // accepted before we got here
+	}
+	b.mu.Unlock()
 	b.logf("info", "Matchmaking: challenged %s (%d) to %s", pick.u.Username, pick.rating, t)
 	m.setStatus("challenged " + pick.u.Username)
 	b.publishState()
