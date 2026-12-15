@@ -270,6 +270,34 @@ function renderLive() {
   if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
 }
 
+// patchHTML updates el's children to match html, reusing the elements that
+// are already there. Live views re-render several times a second; replacing
+// their nodes would drop :hover from the button under the pointer and replay
+// its transition, so buttons flashed while hovered. Handlers bound by
+// property (onclick and the like) are cleared on reused elements, since the
+// render functions bind them again afterwards.
+function patchHTML(el, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  patchChildren(el, t.content);
+}
+const HANDLER_PROPS = ['onclick', 'onsubmit', 'onchange', 'oninput', 'onkeydown', 'onpointermove', 'onpointerleave'];
+function patchChildren(dst, src) {
+  const a = [...dst.childNodes], b = [...src.childNodes];
+  b.forEach((s, i) => {
+    const d = a[i];
+    if (!d) dst.appendChild(s);
+    else if (d.nodeType !== s.nodeType || d.nodeName !== s.nodeName) dst.replaceChild(s, d);
+    else if (s.nodeType === 1) {
+      for (const { name } of [...d.attributes]) if (!s.hasAttribute(name)) d.removeAttribute(name);
+      for (const { name, value } of s.attributes) if (d.getAttribute(name) !== value) d.setAttribute(name, value);
+      for (const h of HANDLER_PROPS) if (d[h]) d[h] = null;
+      patchChildren(d, s);
+    } else if (d.nodeValue !== s.nodeValue) d.nodeValue = s.nodeValue;
+  });
+  for (let i = b.length; i < a.length; i++) a[i].remove();
+}
+
 function preserveFocus(fn) {
   const a = document.activeElement;
   const key = a && a.dataset && a.dataset.keep;
@@ -388,8 +416,8 @@ function bindLagHover(svg, samples, xs) {
     tip.style.top = `${r.bottom + 8}px`;
   };
   const leave = () => { tip.style.display = 'none'; hair.style.display = 'none'; };
-  svg.addEventListener('pointermove', move);
-  svg.addEventListener('pointerleave', leave);
+  svg.onpointermove = move;
+  svg.onpointerleave = leave;
 }
 function lagTip() {
   let t = $('#lagTip');
@@ -533,14 +561,14 @@ function renderTopbar() {
   const el = $('#topbar'); if (!el) return;
   const running = S.bots.filter((b) => b.status === 'running').length;
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
-  el.innerHTML = `
+  patchHTML(el, `
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
     <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${slotsHTML()}</div>
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
     <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}TV</a>
-    <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`;
+    <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`);
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
   if (S.menuOpen) placeMenu();
@@ -551,7 +579,7 @@ function renderTopbar() {
 function renderSidebar() {
   const el = $('#sidebar'); if (!el) return;
   const solo = S.settings?.solo || '';
-  el.innerHTML = S.bots.map((b) => {
+  patchHTML(el, S.bots.map((b) => {
     const on = b.status === 'running' || b.status === 'starting';
     const isSolo = b.id === solo;
     // The lichess account only when it differs from the bot's name.
@@ -576,7 +604,7 @@ function renderSidebar() {
           ${b.status === 'stopping' && !b.quitting && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
       </div>
     </div>`;
-  }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`;
+  }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`);
   $$('.botitem', el).forEach((n) => n.onclick = () => selectBot(n.dataset.id));
   $$('[data-bact]', el).forEach((btn) => btn.onclick = (ev) => {
     ev.stopPropagation();
@@ -610,17 +638,17 @@ function renderHead() {
   const el = $('#mhead'); if (!el) return;
   const b = cur();
   if (!b) {
-    el.innerHTML = `<div class="card"><h2>No bots yet</h2><p class="subtle">Create a bot to get started. You will need a
+    patchHTML(el, `<div class="card"><h2>No bots yet</h2><p class="subtle">Create a bot to get started. You will need a
       <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
       for a BOT account (you can upgrade a fresh account from the Settings tab).</p>
-      <button class="primary" id="nb2">${ic('plus')}New bot</button></div>`;
+      <button class="primary" id="nb2">${ic('plus')}New bot</button></div>`);
     $('#nb2').onclick = newBotModal;
     return;
   }
   const running = b.status === 'running' || b.status === 'starting';
   const stopping = b.status === 'stopping';
   const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
-  el.innerHTML = `
+  patchHTML(el, `
     <div class="header">
       <h2>${esc(b.name)}</h2>
       <span class="pill ${esc(b.status)}">${esc(b.status)}${b.quitting ? ' (finishing games)' : ''}${b.paused ? ' (paused)' : ''}</span>
@@ -639,7 +667,7 @@ function renderHead() {
     </div>
     ${b.error ? `<div class="banner err">${esc(b.error)}</div>` : ''}
     ${b.rate_limited_until ? `<div class="banner warn">Rate limited by lichess until ${esc(new Date(b.rate_limited_until).toLocaleTimeString())}</div>` : ''}
-    <div class="tabs">${TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${ic(i)}${l}</button>`).join('')}</div>`;
+    <div class="tabs">${TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${ic(i)}${l}</button>`).join('')}</div>`);
   $('#cloneBtn').onclick = () => cloneModal(b);
   const sb = $('#startBtn'); if (sb) sb.onclick = () => startBot(b, 'Starting…');
   const st = $('#stopBtn'); if (st) st.onclick = () => act(() => api('POST', `/api/bots/${b.id}/stop`, { force: false }), 'Stopping after current games');
@@ -660,7 +688,7 @@ function renderBody() {
   const b = cur();
   if (!b) { el.innerHTML = ''; return; }
   switch (S.tab) {
-    case 'overview': el.innerHTML = overviewHTML(b); bindOverview(b); relayoutGames(); break;
+    case 'overview': patchHTML(el, overviewHTML(b)); bindOverview(b); relayoutGames(); break;
     case 'games': renderHistory(el, b); break;
     case 'activity': renderActivity(el, b); break;
     case 'losses': renderLosses(el, b); break;
@@ -2509,14 +2537,14 @@ function renderTVBar() {
   const games = tvGames();
   const n = games.length;
   const playing = new Set(games.map((x) => x.b.id)).size;
-  el.innerHTML = `
+  patchHTML(el, `
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span>TV</span></div>
     <div class="subtle">${n} game${n === 1 ? '' : 's'} in progress${n ? ` · ${playing} bot${playing === 1 ? '' : 's'} playing` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
     <button class="small icon-only" id="sndBtn" title="Game sounds: ${soundOn() ? 'on' : 'off'} (S)" aria-label="Game sounds ${soundOn() ? 'on' : 'off'}" aria-pressed="${soundOn()}">${ic(soundOn() ? 'volume' : 'volume-x')}</button>
     <button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}Exit full screen` : `${ic('maximize')}Full screen`}</button>
-    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`;
+    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`);
   $('#fsBtn').onclick = toggleFullscreen;
   $('#sndBtn').onclick = toggleSound;
   bindViewLink($('#panelBtn'), 'panel');
@@ -2595,7 +2623,7 @@ function renderTV() {
       <div class="subtle">${running}/${S.bots.length} bot${S.bots.length === 1 ? '' : 's'} running. Games appear here as soon as they start.</div></div>`;
     return;
   }
-  el.innerHTML = games.map(({ b, g }) => tvTileHTML(b, g)).join('');
+  patchHTML(el, games.map(({ b, g }) => tvTileHTML(b, g)).join(''));
   tvLayout(el, games.length);
   $$('.tv-tile', el).forEach((t) => t.onclick = (ev) => { if (!ev.target.closest('a')) setView('panel', t.dataset.bot); });
 }
