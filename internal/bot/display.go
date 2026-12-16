@@ -8,25 +8,25 @@ const startFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 // generator cannot play (g.board is nil) but whose moves move pieces the
 // usual way. It trusts lichess that the moves are legal. Atomic (captures
 // explode) and crazyhouse (drops) are left out. The FEN has the pieces and
-// the side to move, nothing else; whiteTook and blackTook are as in GameView.
-func displayPosition(variant, initial string, moves []string) (fen, whiteTook, blackTook string, ok bool) {
+// the side to move, nothing else.
+func displayPosition(variant, initial string, moves []string) (fen string, ok bool) {
 	switch variant {
 	case "chess960", "kingOfTheHill", "threeCheck", "antichess", "horde", "racingKings":
 	default:
-		return "", "", "", false
+		return "", false
 	}
 	if initial == "" || initial == "startpos" {
 		initial = startFEN
 	}
 	f := strings.Fields(initial)
 	if len(f) == 0 {
-		return "", "", "", false
+		return "", false
 	}
 	whiteToMove := len(f) < 2 || f[1] == "w"
 	var b [8][8]byte // rank, file; 0 = empty
 	rows := strings.Split(f[0], "/")
 	if len(rows) != 8 {
-		return "", "", "", false
+		return "", false
 	}
 	for i, row := range rows {
 		file := 0
@@ -36,7 +36,7 @@ func displayPosition(variant, initial string, moves []string) (fen, whiteTook, b
 				continue
 			}
 			if file > 7 {
-				return "", "", "", false
+				return "", false
 			}
 			b[7-i][file] = c
 			file++
@@ -44,21 +44,20 @@ func displayPosition(variant, initial string, moves []string) (fen, whiteTook, b
 	}
 	isWhite := func(p byte) bool { return p < 'a' }
 	lower := func(p byte) byte { return p | 0x20 }
-	taken := map[bool]map[byte]int{true: {}, false: {}} // by white?
 
 	for _, m := range moves {
 		if len(m) < 4 || len(m) > 5 {
-			return "", "", "", false
+			return "", false
 		}
 		for i, c := range []byte(m[:4]) {
 			if i%2 == 0 && (c < 'a' || c > 'h') || i%2 == 1 && (c < '1' || c > '8') {
-				return "", "", "", false
+				return "", false
 			}
 		}
 		ff, fr, tf, tr := int(m[0]-'a'), int(m[1]-'1'), int(m[2]-'a'), int(m[3]-'1')
 		p, dst := b[fr][ff], b[tr][tf]
 		if p == 0 {
-			return "", "", "", false
+			return "", false
 		}
 		white := isWhite(p)
 		ownRook := dst != 0 && isWhite(dst) == white && lower(dst) == 'r'
@@ -80,10 +79,7 @@ func displayPosition(variant, initial string, moves []string) (fen, whiteTook, b
 			continue
 		}
 		if lower(p) == 'p' && ff != tf && dst == 0 { // en passant
-			dst, b[fr][tf] = b[fr][tf], 0
-		}
-		if dst != 0 {
-			taken[white][lower(dst)]++
+			b[fr][tf] = 0
 		}
 		if len(m) == 5 {
 			if p = m[4]; white {
@@ -121,12 +117,5 @@ func displayPosition(variant, initial string, moves []string) (fen, whiteTook, b
 	} else {
 		s.WriteString(" b - - 0 1")
 	}
-	list := func(white bool) string {
-		var l strings.Builder
-		for _, t := range "kqrbnp" { // kings can be taken in antichess
-			l.WriteString(strings.Repeat(string(t), taken[white][byte(t)]))
-		}
-		return l.String()
-	}
-	return s.String(), list(true), list(false), true
+	return s.String(), true
 }

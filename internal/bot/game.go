@@ -526,31 +526,6 @@ func (g *gameRunner) rebuildBoard() {
 	g.board, g.boardMoves = b, slices.Clone(moves)
 }
 
-// capturedPieces lists the pieces each side has captured, most valuable
-// first. It follows the moves rather than counting what is missing from the
-// board, so promotions and games from a set position come out right. A
-// captured promoted piece counts as what it had become.
-func capturedPieces(b *chess.Game) (white, black string) {
-	taken := map[chess.Color]map[chess.PieceType]int{chess.White: {}, chess.Black: {}}
-	pos := b.Positions()
-	for i, m := range b.Moves() {
-		by := pos[i].Turn()
-		if m.HasTag(chess.EnPassant) {
-			taken[by][chess.Pawn]++
-		} else if p := pos[i].Board().Piece(m.S2()); p != chess.NoPiece && p.Color() != by {
-			taken[by][p.Type()]++
-		}
-	}
-	list := func(c chess.Color) string {
-		var s strings.Builder
-		for _, t := range []chess.PieceType{chess.Queen, chess.Rook, chess.Bishop, chess.Knight, chess.Pawn} {
-			s.WriteString(strings.Repeat(t.String(), taken[c][t]))
-		}
-		return s.String()
-	}
-	return list(chess.White), list(chess.Black)
-}
-
 // openingName names the opening on the board: standard games from the
 // usual start only (the names follow move orders from there).
 func (g *gameRunner) openingName() string {
@@ -634,9 +609,8 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		v.MyTurn = !s.IsOver() && g.isMyTurn()
 		if g.board != nil {
 			v.FEN = g.board.Position().String()
-			v.WhiteTook, v.BlackTook = capturedPieces(g.board)
-		} else if fen, white, black, ok := displayPosition(g.full.Variant.Key, g.full.InitialFEN, moves); ok {
-			v.FEN, v.WhiteTook, v.BlackTook = fen, white, black
+		} else if fen, ok := displayPosition(g.full.Variant.Key, g.full.InitialFEN, moves); ok {
+			v.FEN = fen
 		}
 		if name := g.openingName(); name != "" || len(moves) == 0 {
 			v.Opening = name

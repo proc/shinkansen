@@ -915,16 +915,24 @@ function tcLabel(g) {
   return `${g.time_control ? esc(g.time_control) + ' ' : ''}${esc(g.speed)}`;
 }
 
-// takenHTML is the row of pieces one side ('w' or 'b') has captured. It is
-// there even when empty, so the first capture does not move the board.
-const PIECE_NAMES = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn', k: 'king' };
-function takenHTML(g, side) {
-  const list = [...((side === 'w' ? g.white_took : g.black_took) || '')];
-  const other = side === 'w' ? 'b' : 'w';
-  const n = {};
-  for (const t of list) n[t] = (n[t] || 0) + 1;
-  const label = `Captured: ${Object.entries(n).map(([t, c]) => `${c} ${PIECE_NAMES[t]}${c > 1 ? 's' : ''}`).join(', ')}`;
-  return `<div class="taken"${list.length ? ` role="img" aria-label="${label}" title="${label}"` : ''}>${list.map((t, i) => `<i class="${other}${t}${i && list[i - 1] !== t ? ' next' : ''}"></i>`).join('')}</div>`;
+// materialHTML is the row by a player ('w' or 'b') with the pieces they have
+// more of than the other side, and by how many points they lead. Even trades
+// cancel out. The row is there even when empty, so the board never moves.
+const PIECE_POINTS = { q: ['queen', 9], r: ['rook', 5], b: ['bishop', 3], n: ['knight', 3], p: ['pawn', 1] };
+function materialHTML(g, side) {
+  const pieces = g.fen ? g.fen.split(' ')[0] : '';
+  const count = (ch) => pieces.split(ch).length - 1;
+  let icons = '', lead = 0;
+  const names = [];
+  for (const [t, [name, pts]] of Object.entries(PIECE_POINTS)) {
+    const d = (count(t.toUpperCase()) - count(t)) * (side === 'w' ? 1 : -1);
+    lead += d * pts;
+    if (d <= 0) continue;
+    icons += `<span>${`<i class="${t}"></i>`.repeat(d)}</span>`;
+    names.push(`${d} ${name}${d > 1 ? 's' : ''}`);
+  }
+  const title = names.length ? ` title="Up ${names.join(', ')}"` : '';
+  return `<div class="material"${title}>${icons}${lead > 0 ? `<b>+${lead}</b>` : ''}</div>`;
 }
 
 // h2hHTML is the history with the opponent as lichess draws it: the last
@@ -966,9 +974,9 @@ function gameHTML(b, g) {
   return `<div class="game">
     <div class="g-main">
     <div class="players"><span>${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
-    ${takenHTML(g, oppClock)}
+    ${materialHTML(g, oppClock)}
     ${board}
-    ${takenHTML(g, myClock)}
+    ${materialHTML(g, myClock)}
     <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${clock(myClock)}</div>
     </div>
     <div class="g-side">
@@ -1002,7 +1010,7 @@ function gameHTML(b, g) {
 // as many columns as keep boards at 300px or more, all in one row when they
 // fit, scrolling for the rest.
 const GAME_PAD_X = 26; // card padding and border
-const GAME_PLAYERS_Y = 128; // the player and captured-piece rows and card padding around the board
+const GAME_PLAYERS_Y = 124; // the player and material rows and card padding around the board
 const GAME_SIDE_W = 360; // the details column beside the board
 const GAME_GAP = 16;
 const GAME_MIN_BOARD = 300;
@@ -1182,6 +1190,10 @@ const PIECE_URL = {};
 (() => {
   let css = '';
   for (const [t, d] of Object.entries(PIECE_SVG)) {
+    // Flat silhouette for the material row, coloured by CSS.
+    const shape = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="4.5 4 36 37"><path d="${d.body}" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const mask = `url("data:image/svg+xml,${encodeURIComponent(shape)}") center / contain no-repeat`;
+    css += `.material .${t}{-webkit-mask:${mask};mask:${mask}}`;
     for (const c of ['w', 'b']) {
       const fill = c === 'w' ? '#fff' : '#111', line = c === 'w' ? '#111' : '#ececec';
       // The king's cross is open strokes: fill none there.
@@ -1190,7 +1202,7 @@ const PIECE_URL = {};
         + (d.lines ? `<path d="${d.lines}" fill="${t === 'n' ? line : 'none'}" stroke="${line}"${t === 'n' ? ' stroke-width="1"' : ''}/>` : '')
         + '</g></svg>';
       PIECE_URL[c + t] = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-      css += `.board .pc.${c}${t},.taken .${c}${t}{background-image:${PIECE_URL[c + t]}}`;
+      css += `.board .pc.${c}${t}{background-image:${PIECE_URL[c + t]}}`;
     }
   }
   const st = document.createElement('style');
@@ -2751,9 +2763,9 @@ function tvTileHTML(b, g) {
     : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
   return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
     <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
-    ${takenHTML(g, oppClock)}
+    ${materialHTML(g, oppClock)}
     <div class="tv-boardwrap">${board}${bar}</div>
-    ${takenHTML(g, myClock)}
+    ${materialHTML(g, myClock)}
     <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b> <span class="subtle">${g.rating || ''}</span>${mode}</span>${clock(myClock)}</div>
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>

@@ -74,24 +74,3 @@ func TestSanLineIllegalMoves(t *testing.T) {
 		t.Fatalf("castling: %v", got)
 	}
 }
-
-func TestCapturedPieces(t *testing.T) {
-	for _, c := range []struct{ name, fen, moves, white, black string }{
-		{"none", "", "e2e4 e7e5", "", ""},
-		{"trades", "", "e2e4 d7d5 e4d5 d8d5 b1c3 d5g2 f1g2", "qp", "pp"},
-		{"en passant", "", "e2e4 a7a6 e4e5 d7d5 e5d6", "p", ""},
-		{"castling king takes rook", "", "g1f3 g8f6 g2g3 g7g6 f1g2 f8g7 e1h1", "", ""},
-		{"capture with promotion", "1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7b8q", "n", ""},
-		{"captured promoted queen", "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "b7b8q a8b8", "", "q"},
-	} {
-		g := &gameRunner{full: &lichess.GameFull{InitialFEN: c.fen}}
-		g.state.Moves = c.moves
-		g.rebuildBoard()
-		if g.board == nil {
-			t.Fatalf("%s: moves not played", c.name)
-		}
-		if w, b := capturedPieces(g.board); w != c.white || b != c.black {
-			t.Errorf("%s: white took %q, black %q; want %q, %q", c.name, w, b, c.white, c.black)
-		}
-	}
-}

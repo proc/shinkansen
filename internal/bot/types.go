@@ -25,26 +25,22 @@ type ChatMessage struct {
 }
 
 type GameView struct {
-	ID             string `json:"id"`
-	URL            string `json:"url"`
-	Color          string `json:"color"`
-	Opponent       string `json:"opponent"`
-	OpponentTitle  string `json:"opponent_title,omitempty"`
-	OpponentRating int    `json:"opponent_rating,omitempty"`
-	Rating         int    `json:"rating,omitempty"` // ours when the game started
-	Variant        string `json:"variant"`
-	Speed          string `json:"speed"`
-	TimeControl    string `json:"time_control,omitempty"` // e.g. 3+2, 2 days
-	Opening        string `json:"opening,omitempty"`      // ECO code and name
-	Rated          bool   `json:"rated"`
-	FEN            string `json:"fen,omitempty"`
-	// WhiteTook and BlackTook are the pieces each side has captured, most
-	// valuable first, e.g. "qrnpp".
-	WhiteTook string   `json:"white_took,omitempty"`
-	BlackTook string   `json:"black_took,omitempty"`
-	Moves     []string `json:"moves"`
-	WTime     int64    `json:"wtime"`
-	BTime     int64    `json:"btime"`
+	ID             string   `json:"id"`
+	URL            string   `json:"url"`
+	Color          string   `json:"color"`
+	Opponent       string   `json:"opponent"`
+	OpponentTitle  string   `json:"opponent_title,omitempty"`
+	OpponentRating int      `json:"opponent_rating,omitempty"`
+	Rating         int      `json:"rating,omitempty"` // ours when the game started
+	Variant        string   `json:"variant"`
+	Speed          string   `json:"speed"`
+	TimeControl    string   `json:"time_control,omitempty"` // e.g. 3+2, 2 days
+	Opening        string   `json:"opening,omitempty"`      // ECO code and name
+	Rated          bool     `json:"rated"`
+	FEN            string   `json:"fen,omitempty"`
+	Moves          []string `json:"moves"`
+	WTime          int64    `json:"wtime"`
+	BTime          int64    `json:"btime"`
 	// ClockAge is how long ago, in ms, lichess reported WTime and BTime:
 	// the side to move has used that much of its time since.
 	ClockAge       int64         `json:"clock_age"`
