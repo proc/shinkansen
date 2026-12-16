@@ -2317,14 +2317,18 @@ async function toggleNotify() {
 
 // notifyNewGames compares the games in progress with those seen before and
 // announces the new ones. Games already running when the page loads (or
-// reconnects after a restart: same ids) are not announced.
+// reconnects after a restart: same ids) are not announced. A new game is
+// listed before its details arrive from lichess (no color yet): it is left
+// out of the known games until they do, and announced then.
 function notifyNewGames() {
   const now = new Set();
   const fresh = [];
   for (const b of S.bots) {
     for (const g of b.games || []) {
+      const isNew = knownGames && !knownGames.has(g.id);
+      if (isNew && !g.color) continue;
       now.add(g.id);
-      if (knownGames && !knownGames.has(g.id)) fresh.push([b, g]);
+      if (isNew) fresh.push([b, g]);
     }
   }
   knownGames = now;
