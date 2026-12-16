@@ -44,6 +44,8 @@ const ICONS = {
   'log-out': '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
   'log-in': '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
   chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   tv: '<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>',
@@ -68,6 +70,9 @@ const ICONS = {
 };
 const ic = (name, cls = '') => `<svg class="i${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name] || ''}</svg>`;
 const spinner = () => ic('loader', 'spin');
+
+// Finger input: no keyboard popping up by itself when a dialog opens.
+const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
 
 const S = {
   me: null, meta: null, bots: [], fetchedAt: 0,
@@ -205,6 +210,13 @@ setInterval(() => {
   }
 }, 5000);
 
+// Phones suspend background pages: on coming back, reconnect a stream that
+// missed a ping at once instead of waiting for the watchdog.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !S.me || !es || esRetry) return;
+  if (Date.now() - esLastMsg > 20000) connectEvents();
+});
+
 // resync reloads everything the page shows after a reconnect.
 async function resync() {
   S.logsLoaded = false; S.history = null; S.account = null; S.losses = null;
@@ -253,7 +265,7 @@ function startBot(b, msg) {
 function render() {
   const app = $('#app');
   if (!S.me) { app.innerHTML = loginHTML(); bindLogin(); return; }
-  closeMenu();
+  closeMenu(); S.drawer = false;
   if (S.view === 'tv') {
     app.innerHTML = '<div class="tv"><div class="tvbar" id="tvbar"></div><div class="tv-grid" id="tvgrid"></div></div>';
     renderTVBar(); renderTV();
@@ -268,10 +280,22 @@ function render() {
     <div class="shell">
       <div class="topbar" id="topbar"></div>
       <div class="sidebar" id="sidebar"></div>
+      <div class="drawer-bg" id="drawerBg"></div>
       <div class="main"><div id="mhead"></div><div id="mbody"></div></div>
     </div>`;
+  $('#drawerBg').onclick = () => setDrawer(false);
   renderTopbar(); renderSidebar(); renderHead(); renderBody();
 }
+
+// On small screens the bot list is a drawer, opened from the top bar (see
+// the small screens section of app.css; on wide ones the class does nothing).
+function setDrawer(open) {
+  S.drawer = open;
+  $('.shell')?.classList.toggle('drawer-open', open);
+  const btn = $('#drawerBtn');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer && !$('.modal-bg')) { setDrawer(false); $('#drawerBtn')?.focus(); } });
 
 // Re-render live parts while keeping a focused input intact.
 function renderLive() {
@@ -293,7 +317,7 @@ function patchHTML(el, html) {
   t.innerHTML = html;
   patchChildren(el, t.content);
 }
-const HANDLER_PROPS = ['onclick', 'onsubmit', 'onchange', 'oninput', 'onkeydown', 'onpointermove', 'onpointerleave'];
+const HANDLER_PROPS = ['onclick', 'onsubmit', 'onchange', 'oninput', 'onkeydown', 'onpointerdown', 'onpointermove', 'onpointerleave'];
 function patchChildren(dst, src) {
   const a = [...dst.childNodes], b = [...src.childNodes];
   b.forEach((s, i) => {
@@ -437,6 +461,28 @@ function lagTip() {
   return t;
 }
 
+// placeTip puts a tooltip by the pointer, kept on screen: above it when
+// asked (and there is room), so a finger does not cover it.
+function placeTip(tip, e, above) {
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = `${Math.max(8, Math.min(e.clientX - tw / 2, window.innerWidth - tw - 8))}px`;
+  const top = e.clientY - th - (e.pointerType === 'touch' ? 28 : 14);
+  tip.style.top = `${above && top >= 8 ? top : Math.max(8, Math.min(e.clientY + 16, window.innerHeight - th - 8))}px`;
+}
+
+// bindChartTip shows a chart's tooltip under the mouse, or where it is
+// tapped or dragged across. A finger leaves the chart as soon as it lifts,
+// so after a touch the tooltip stays until the next tap elsewhere or scroll.
+let hideTouchTip = null;
+function bindChartTip(svg, show, hide) {
+  svg.onpointermove = show;
+  svg.onpointerdown = (e) => { if (e.pointerType === 'touch') show(e); };
+  svg.onpointerleave = (e) => { if (e.pointerType === 'touch') hideTouchTip = hide; else hide(); };
+}
+const dropTouchTip = () => { if (hideTouchTip) { hideTouchTip(); hideTouchTip = null; } };
+document.addEventListener('pointerdown', dropTouchTip, true);
+document.addEventListener('scroll', dropTouchTip, true);
+
 function bindLatencyHeader() {
   const btn = $('#latBtn'); if (!btn) return;
   const tip = $('#lagTip'); if (tip) tip.style.display = 'none';
@@ -459,7 +505,7 @@ const tickMs = (v) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${Math.round
 function latencyModal() {
   const all = S.lag || [];
   const ids = [...new Set(all.map((s) => s.bot))].sort((a, b) => S.bots.findIndex((x) => x.id === a) - S.bots.findIndex((x) => x.id === b));
-  const w = 560, h = 200, pad = { l: 44, r: 10, t: 10, b: 22 };
+  const w = Math.round(Math.max(260, Math.min(560, window.innerWidth * 0.94 - 42))), h = 200, pad = { l: 44, r: 10, t: 10, b: 22 };
   const st = lagStats(all);
   let chart = '<div class="empty">No moves measured yet. Lag is measured from the 4th move of each game.</div>';
   if (all.length) {
@@ -496,7 +542,7 @@ function latencyModal() {
       <div><div class="l">median send time</div><div class="v">${fmtMs(st.send)}</div></div>
     </div>
     ${chart}
-    ${rows ? `<table class="lat-table"><thead><tr><th>Bot</th><th>Moves</th><th>Median</th><th>p90</th><th>Worst</th><th>Send</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${rows ? `<div class="an-scroll"><table class="lat-table"><thead><tr><th>Bot</th><th>Moves</th><th>Median</th><th>p90</th><th>Worst</th><th>Send</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
     <div class="buttons"><button data-close>${ic('x')}Close</button></div>`, (m) => {
     $('.modal', m).classList.add('wide');
     const svg = $('svg.lag-chart', m);
@@ -511,7 +557,7 @@ function latencyModal() {
 function bindLagChartHover(svg, c) {
   const tip = lagTip();
   const hair = $('.spark-x', svg);
-  svg.addEventListener('pointermove', (e) => {
+  bindChartTip(svg, (e) => {
     const r = svg.getBoundingClientRect();
     const px = (e.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
     const t = c.t0 + ((px - c.pad.l) / (c.w - c.pad.l - c.pad.r)) * (c.t1 - c.t0);
@@ -537,12 +583,8 @@ function bindLagChartHover(svg, c) {
       d.append(key, name, v, extra); tip.appendChild(d);
     }
     tip.style.display = 'block';
-    const tw = tip.offsetWidth;
-    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
-    const above = e.clientY - tip.offsetHeight - 14;
-    tip.style.top = `${above >= 8 ? above : Math.min(e.clientY + 16, window.innerHeight - tip.offsetHeight - 8)}px`;
-  });
-  svg.addEventListener('pointerleave', () => { tip.style.display = 'none'; hair.style.display = 'none'; });
+    placeTip(tip, e, true);
+  }, () => { tip.style.display = 'none'; hair.style.display = 'none'; });
 }
 
 // Tooltip for the version badge: which commit is running and when it was made.
@@ -568,21 +610,28 @@ function slotsHTML() {
   return ` <span class="${hit ? 'limit-hit' : ''}" title="${esc(tip)}">(${used}/${limit} slots${set.solo ? ', solo' : ''})</span>`;
 }
 
+// What is running, server-wide: in the top bar, or the drawer on small screens.
+function countsHTML() {
+  const running = S.bots.filter((b) => b.status === 'running').length;
+  const games = S.bots.reduce((n, b) => n + b.games.length, 0);
+  return `${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${slotsHTML()}`;
+}
+
 function renderTopbar() {
   if (S.view === 'tv') { renderTVBar(); return; }
   if (S.view === 'analytics') { renderAnBar(); return; }
   const el = $('#topbar'); if (!el) return;
-  const running = S.bots.filter((b) => b.status === 'running').length;
-  const games = S.bots.reduce((n, b) => n + b.games.length, 0);
   patchHTML(el, `
-    <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
-    <div class="subtle">${running}/${S.bots.length} bots running · ${games} game${games === 1 ? '' : 's'} in progress${slotsHTML()}</div>
+    <button class="small icon-only drawer-btn" id="drawerBtn" aria-label="Bots" aria-controls="sidebar" aria-expanded="${S.drawer ? 'true' : 'false'}">${ic('menu')}</button>
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
+    <div class="subtle">${countsHTML()}</div>
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <a class="tv-link" href="/analytics" id="anBtn" title="Statistics over every bot's finished games">${ic('chart')}Analytics</a>
-    <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}TV</a>
+    <a class="tv-link" href="/analytics" id="anBtn" title="Statistics over every bot's finished games">${ic('chart')}<span class="lbl">Analytics</span></a>
+    <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}<span class="lbl">TV</span></a>
     <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`);
+  $('#drawerBtn').onclick = () => setDrawer(!S.drawer);
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
   bindViewLink($('#anBtn'), 'analytics');
@@ -594,7 +643,7 @@ function renderTopbar() {
 function renderSidebar() {
   const el = $('#sidebar'); if (!el) return;
   const solo = S.settings?.solo || '';
-  patchHTML(el, S.bots.map((b) => {
+  patchHTML(el, `<div class="side-info subtle">${countsHTML()}</div>` + S.bots.map((b) => {
     const on = b.status === 'running' || b.status === 'starting';
     const isSolo = b.id === solo;
     // The lichess account only when it differs from the bot's name.
@@ -620,7 +669,7 @@ function renderSidebar() {
       </div>
     </div>`;
   }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>${stopAllHTML()}`);
-  $$('.botitem', el).forEach((n) => n.onclick = () => selectBot(n.dataset.id));
+  $$('.botitem', el).forEach((n) => n.onclick = () => { setDrawer(false); selectBot(n.dataset.id); });
   $$('[data-bact]', el).forEach((btn) => btn.onclick = (ev) => {
     ev.stopPropagation();
     const id = btn.closest('.botitem').dataset.id;
@@ -632,7 +681,7 @@ function renderSidebar() {
     else if (a === 'stop') act(() => api('POST', `/api/bots/${id}/stop`, { force: false }), b.games.length ? `${b.name} stops after its current games` : `Stopping ${b.name}`).finally(done).catch(() => {});
     else act(() => api('POST', `/api/bots/${id}/solo`, {}), id === S.settings?.solo ? 'Solo ended; back to normal' : `${b.name} is playing solo`).finally(done).catch(() => {});
   });
-  $('#newBot').onclick = newBotModal;
+  $('#newBot').onclick = () => { setDrawer(false); newBotModal(); };
   const sa = $('#stopAll'); if (sa) sa.onclick = stopAll;
 }
 
@@ -711,6 +760,12 @@ function renderHead() {
     ${b.error ? `<div class="banner err">${esc(b.error)}</div>` : ''}
     ${b.rate_limited_until ? `<div class="banner warn">Rate limited by lichess until ${esc(new Date(b.rate_limited_until).toLocaleTimeString())}</div>` : ''}
     <div class="tabs">${TABS.map(([k, l, i]) => `<button data-tab="${k}" class="${S.tab === k ? 'active' : ''}">${ic(i)}${l}</button>`).join('')}</div>`);
+  // Where the tabs scroll sideways, bring the open one into view when it changes.
+  const tabs = $('.tabs', el), on = $('.active', tabs);
+  if (on && tabs.shownTab !== S.tab) {
+    tabs.shownTab = S.tab;
+    tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - (tabs.clientWidth - on.offsetWidth) / 2;
+  }
   $('#cloneBtn').onclick = () => cloneModal(b);
   const sb = $('#startBtn'); if (sb) sb.onclick = () => startBot(b, 'Starting…');
   const st = $('#stopBtn'); if (st) st.onclick = () => act(() => api('POST', `/api/bots/${b.id}/stop`, { force: false }), 'Stopping after current games');
@@ -785,7 +840,7 @@ function challengeBreakdown(c) {
 
 function challengeTable(list, dir) {
   if (!list.length) return `<div class="empty">None</div>`;
-  return `<table><tr><th>${dir === 'in' ? 'From' : 'To'}</th><th>Game</th><th></th></tr>${list.map((c) => `
+  return `<table class="chal"><tr><th>${dir === 'in' ? 'From' : 'To'}</th><th>Game</th><th></th></tr>${list.map((c) => `
     <tr><td>${dir === 'in' ? `${esc(c.title ? c.title + ' ' : '')}${esc(c.challenger)} <span class="subtle">${c.rating || ''}</span>` : esc(c.opponent)}</td>
     <td>${esc(c.rated ? 'rated' : 'casual')} ${esc(c.variant)} ${esc(c.time_control)}</td>
     <td style="text-align:right">${dir === 'in'
@@ -809,7 +864,7 @@ function historyTable(list, b, live = []) {
     <td>${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
     <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
     <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
-  return `<table><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
+  return `<table class="hist"><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
 }
 
 // ratingCell is our rating before a finished game and what the game changed
@@ -892,7 +947,8 @@ const GAME_GAP = 16;
 const GAME_MIN_BOARD = 300;
 function gamesLayout(n) {
   const main = $('.main');
-  const W = main ? main.clientWidth - 48 : 900;
+  const cs = main && getComputedStyle(main);
+  const W = main ? main.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) : 900;
   const H = Math.max((main ? main.clientHeight : 800) - 90, 300);
   n = Math.max(n, 1);
   let best = null;
@@ -972,7 +1028,7 @@ function engineStatsHTML(st) {
 // spending its nodes and how deep each thread is. An engine with telemetry
 // always gets all four rows.
 const BOOK_SOURCES = { prep: 'own preparation', hand: 'hand-picked', book: 'book' };
-function fmtMs(ms) { return ms >= 10000 ? `${(ms / 1000).toFixed(0)}s` : `${(ms / 1000).toFixed(1)}s`; }
+function fmtSecs(ms) { return ms >= 10000 ? `${(ms / 1000).toFixed(0)}s` : `${(ms / 1000).toFixed(1)}s`; }
 function telemetryHTML(st) {
   const t = st.telemetry;
   if (!t || !t.enabled) return '';
@@ -988,8 +1044,8 @@ function telemetryHTML(st) {
   if (t.time && t.time.hard) {
     const tm = t.time, hard = tm.hard, used = Math.min(st.time || 0, hard);
     const at = (ms) => `${Math.min(ms / hard * 100, 100).toFixed(1)}%`;
-    const text = tm.fixed ? `fixed ${fmtMs(hard)}`
-      : `${tm.target ? `target ${fmtMs(tm.target)} · ` : ''}soft ${fmtMs(tm.soft)} · hard ${fmtMs(hard)}`;
+    const text = tm.fixed ? `fixed ${fmtSecs(hard)}`
+      : `${tm.target ? `target ${fmtSecs(tm.target)} · ` : ''}soft ${fmtSecs(tm.soft)} · hard ${fmtSecs(hard)}`;
     budget = `<span class="tel-text">${text}</span><span class="tmbar"><span class="used" style="width:${at(used)}"></span>${tm.fixed ? '' : `<i class="soft" style="left:${at(tm.soft)}"></i>`}${tm.target && !tm.fixed ? `<i class="target" style="left:${at(tm.target)}"></i>` : ''}</span>`;
   }
   const effort = t.root && t.root.length
@@ -1298,8 +1354,8 @@ function renderHistory(el, b) {
     x[r.result] = (x[r.result] || 0) + 1;
     if (r.rating_diff != null) { x.diff += r.rating_diff; x.rated++; }
   }
-  el.innerHTML = `<div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th><th title="Net rating change over the rated games whose change is known">Rating</th></tr>
-      ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td><td>${v.rated ? `${ratingDiffHTML(v.diff)} <span class="subtle">over ${v.rated}</span>` : '<span class="subtle">—</span>'}</td></tr>`).join('')}</table>` : '<div class="empty">No games yet</div>'}</div>
+  el.innerHTML = `<div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<div class="an-scroll"><table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th><th title="Net rating change over the rated games whose change is known">Rating</th></tr>
+      ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td><td>${v.rated ? `${ratingDiffHTML(v.diff)} <span class="subtle">over ${v.rated}</span>` : '<span class="subtle">—</span>'}</td></tr>`).join('')}</table></div>` : '<div class="empty">No games yet</div>'}</div>
     <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
 }
 
@@ -2064,9 +2120,9 @@ function filePicker(start, onPick, opts = {}) {
   const busyLabel = opts.goLabel ? 'Checking…' : 'Checking engine…';
   const state = { path: start, hidden: false, selected: null, data: null };
   modal(`<h2>${esc(title)}</h2>
-    <p class="subtle" style="margin-top:-8px">Browsing the machine running shinkansen. ${dirs ? 'Double-click to open a folder; the open folder is used unless you select one.' : opts.title ? '' : 'Executables are highlighted in green.'}</p>
+    <p class="subtle" style="margin-top:-8px">Browsing the machine running shinkansen. ${dirs ? 'Double-click a folder, or use its arrow, to open it; the open folder is used unless you select one.' : opts.title ? '' : 'Executables are highlighted in green.'}</p>
     <div class="fp-places" id="fpPlaces"></div>
-    <div class="fp-bar"><button class="small icon-only" id="fpUp" title="Parent folder" aria-label="Parent folder">${ic('parent-dir')}</button><input id="fpPath" class="mono" spellcheck="false" placeholder="/path/to/folder — press Enter"></div>
+    <div class="fp-bar"><button class="small icon-only" id="fpUp" title="Parent folder" aria-label="Parent folder">${ic('parent-dir')}</button><input id="fpPath" class="mono" autocapitalize="off" autocorrect="off" enterkeyhint="go" spellcheck="false" placeholder="/path/to/folder — press Enter"></div>
     <div class="fp-list${dirs ? ' dirs' : ''}" id="fpList"><div class="empty" style="padding:10px">Loading…</div></div>
     <label class="subtle" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="fpHidden"> Show hidden files</label>
     <div class="buttons"><span class="subtle mono" id="fpSel" style="margin-right:auto;align-self:center"></span>
@@ -2099,7 +2155,7 @@ function filePicker(start, onPick, opts = {}) {
       $$('[data-place]', m).forEach((n) => n.onclick = () => load(n.dataset.place));
       $('#fpList', m).innerHTML = d.entries.length ? d.entries.map((e, i) => `
         <div class="fp-row ${e.dir ? 'dir' : e.exec ? 'exec' : 'file'} ${state.selected === join(d.path, e.name) ? 'sel' : ''}" data-i="${i}">
-          <span class="ic">${ic(e.dir ? 'folder' : e.exec ? 'terminal' : 'file')}</span><span class="nm">${esc(e.name)}</span><span class="subtle">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
+          <span class="ic">${ic(e.dir ? 'folder' : e.exec ? 'terminal' : 'file')}</span><span class="nm">${esc(e.name)}</span>${e.dir && dirs ? `<button class="small icon-only" data-open title="Open folder" aria-label="Open ${esc(e.name)}">${ic('chevron-right')}</button>` : `<span class="subtle">${e.dir ? '' : fmtSize(e.size)}</span>`}</div>`).join('')
         : '<div class="empty" style="padding:10px">Empty folder</div>';
       $$('.fp-row', m).forEach((row) => {
         const e = d.entries[+row.dataset.i];
@@ -2108,6 +2164,8 @@ function filePicker(start, onPick, opts = {}) {
           // Click selects a folder, double-click opens it; files are only shown for context.
           row.onclick = () => { if (e.dir) { state.selected = state.selected === full ? null : full; draw(); } };
           row.ondblclick = () => { if (e.dir) load(full); };
+          const open = $('[data-open]', row);
+          if (open) open.onclick = (ev) => { ev.stopPropagation(); load(full); };
         } else {
           row.onclick = () => { if (e.dir) load(full); else { state.selected = full; draw(); } };
           row.ondblclick = () => { if (!e.dir) { state.selected = full; go(); } };
@@ -2215,7 +2273,7 @@ function modal(html, bind) {
   const close = () => bg.remove();
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
   $$('[data-close]', bg).forEach((n) => n.onclick = close);
-  const first = $('input, textarea, select', bg); if (first) first.focus();
+  const first = $('input, textarea, select', bg); if (first && !isTouch()) first.focus();
   bind && bind(bg, close);
 }
 
@@ -2285,6 +2343,7 @@ function challengeModal(b) {
 // The menu lives outside the top bar, which is redrawn on every update, so
 // it stays open (and keeps focus) while the bar refreshes behind it.
 const MENU_ITEMS = [
+  ['Move lag', 'gauge', () => latencyModal(), 'small-only'], // in the top bar on wide screens
   ['Server settings', 'server', () => settingsModal()],
   [() => (notifyOn() ? 'Game notifications: on' : 'Game notifications: off'), () => (notifyOn() ? 'bell' : 'bell-off'), () => toggleNotify()],
   [() => (soundOn() ? 'Game sounds: on' : 'Game sounds: off'), () => (soundOn() ? 'volume' : 'volume-x'), () => toggleSound()],
@@ -2442,6 +2501,8 @@ function soundGameUpdates() {
 // Round badge with the account's first letter.
 const avatarHTML = () => `<span class="avatar" aria-hidden="true">${esc((S.me?.username || '?').slice(0, 1).toUpperCase())}</span>`;
 
+const menuItems = (m) => $$('[role=menuitem]', m).filter((n) => n.offsetParent); // the ones shown
+
 function openMenu() {
   closeMenu();
   S.menuOpen = true;
@@ -2454,15 +2515,16 @@ function openMenu() {
   m.appendChild(head);
   MENU_ITEMS.forEach((item) => {
     if (!item) { const sep = document.createElement('div'); sep.className = 'menu-sep'; sep.setAttribute('role', 'separator'); m.appendChild(sep); return; }
-    const [label, icon, fn] = item.map((x, i) => (i < 2 && typeof x === 'function' ? x() : x));
+    const [label, icon, fn, cls] = item.map((x, i) => (i < 2 && typeof x === 'function' ? x() : x));
     const it = document.createElement('button');
     it.type = 'button'; it.setAttribute('role', 'menuitem'); it.tabIndex = -1;
+    if (cls) it.className = cls;
     it.innerHTML = `${ic(icon)}<span>${esc(label)}</span>`;
     it.onclick = () => { closeMenu(true); fn(); };
     m.appendChild(it);
   });
   m.addEventListener('keydown', (e) => {
-    const items = [...m.querySelectorAll('[role=menuitem]')];
+    const items = menuItems(m);
     const i = items.indexOf(document.activeElement);
     const go = (k) => { e.preventDefault(); items[(k + items.length) % items.length].focus(); };
     if (e.key === 'ArrowDown') go(i + 1);
@@ -2475,7 +2537,7 @@ function openMenu() {
   document.body.appendChild(m);
   placeMenu();
   const btn = $('#menuBtn'); if (btn) btn.setAttribute('aria-expanded', 'true');
-  m.querySelector('[role=menuitem]').focus();
+  menuItems(m)[0].focus();
   setTimeout(() => document.addEventListener('pointerdown', menuOutside), 0);
 }
 
@@ -2586,14 +2648,14 @@ function renderTVBar() {
   const n = games.length;
   const playing = new Set(games.map((x) => x.b.id)).size;
   patchHTML(el, `
-    <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span>TV</span></div>
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span>TV</span></div>
     <div class="subtle">${n} game${n === 1 ? '' : 's'} in progress${n ? ` · ${playing} bot${playing === 1 ? '' : 's'} playing` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
     <button class="small icon-only" id="sndBtn" title="Game sounds: ${soundOn() ? 'on' : 'off'} (S)" aria-label="Game sounds ${soundOn() ? 'on' : 'off'}" aria-pressed="${soundOn()}">${ic(soundOn() ? 'volume' : 'volume-x')}</button>
-    <button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}Exit full screen` : `${ic('maximize')}Full screen`}</button>
-    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`);
-  $('#fsBtn').onclick = toggleFullscreen;
+    ${document.fullscreenEnabled ? `<button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}<span class="lbl">Exit full screen</span>` : `${ic('maximize')}<span class="lbl">Full screen</span>`}</button>` : ''}
+    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
+  const fs = $('#fsBtn'); if (fs) fs.onclick = toggleFullscreen; // iPhones have no full screen
   $('#sndBtn').onclick = toggleSound;
   bindViewLink($('#panelBtn'), 'panel');
 }
@@ -2639,6 +2701,7 @@ function tvTileHTML(b, g) {
   </div>`;
 }
 
+const TV_MIN_SMALL = 240;
 // Choose the column count that gives the biggest boards with every game on
 // screen at once.
 function tvLayout(el, n) {
@@ -2657,6 +2720,12 @@ function tvLayout(el, n) {
     const byH = (H - gap * (rows - 1)) / rows - extraY;
     const size = Math.floor(Math.min(byW, byH));
     if (size > best.size) best = { cols, size };
+  }
+  // On a small screen boards that all fit are too small to follow: show them
+  // at a readable size, as many side by side as fit, and scroll.
+  if (best.size < TV_MIN_SMALL && (W < 760 || H < 420)) {
+    best.size = Math.floor(Math.min(W - padX, Math.max(H - extraY, TV_MIN_SMALL)));
+    best.cols = Math.min(n, Math.max(1, Math.floor((W + gap) / (best.size + padX + gap))));
   }
   el.style.setProperty('--tv-cols', best.cols);
   el.style.setProperty('--tv-board', `${Math.max(best.size, 160)}px`); // below this, scroll instead
@@ -2711,12 +2780,12 @@ function renderAnBar() {
   const el = $('#anbar'); if (!el) return;
   const d = AN.data;
   patchHTML(el, `
-    <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span>Analytics</span></div>
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span>Analytics</span></div>
     <div class="subtle">${d ? `${plural(d.games, 'game')}${d.first ? ` · ${esc(new Date(d.first).toLocaleDateString())} – ${esc(new Date(d.last).toLocaleDateString())}` : ''}` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <button class="small" id="anRefresh" title="Count again, with the games finished since">${AN.loading ? spinner() : ic('refresh')}Refresh</button>
-    <a class="tv-link" href="/" id="anPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`);
+    <button class="small" id="anRefresh" title="Count again, with the games finished since">${AN.loading ? spinner() : ic('refresh')}<span class="lbl">Refresh</span></button>
+    <a class="tv-link" href="/" id="anPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
   $('#anRefresh').onclick = () => loadAnalytics();
   bindViewLink($('#anPanelBtn'), 'panel');
 }
@@ -2743,6 +2812,7 @@ function renderAnalytics() {
   if (!AN.data && !AN.err) { el.innerHTML = '<div class="empty">Loading…</div>'; if (!AN.loading) loadAnalytics(); return; }
   const tip = $('#lagTip'); if (tip) tip.style.display = 'none';
   const d = AN.data;
+  AN.drawnW = anChartW();
   el.innerHTML = `${anFiltersHTML(d)}
     ${AN.err ? `<div class="banner err">${esc(AN.err)}</div>` : ''}
     ${!d ? '' : !d.games ? '<div class="card"><div class="empty">No finished games match these filters.</div></div>' : `
@@ -2809,8 +2879,8 @@ function anResultsHTML(d) {
   const row = (label, w) => `<tr><th scope="row">${label}</th><td class="num">${nOf(w).toLocaleString()}</td><td class="wdl-cell">${wdlBar(w, 'big')}</td>
     <td class="num c-win">${pct(share('win', w))}</td><td class="num c-draw">${pct(share('draw', w))}</td><td class="num c-loss">${pct(share('loss', w))}</td><td class="num"><b>${pct(scoreOf(w), 1)}</b></td><td class="num">${w.perf || '—'}</td></tr>`;
   return `<div class="legend an-legend"><span><i style="background:${WDL_COLORS.win}"></i>Win</span><span><i style="background:${WDL_COLORS.draw}"></i>Draw</span><span><i style="background:${WDL_COLORS.loss}"></i>Loss</span></div>
-    <table class="an-table"><tr><th></th><th class="num">Games</th><th></th><th class="num">Win</th><th class="num">Draw</th><th class="num">Loss</th><th class="num">Score</th><th class="num" title="Performance rating">Perf.</th></tr>
-    ${row('All', d.totals)}${AN.f.color !== 'black' ? row('As white', d.white) : ''}${AN.f.color !== 'white' ? row('As black', d.black) : ''}</table>`;
+    <div class="an-scroll"><table class="an-table"><tr><th></th><th class="num">Games</th><th></th><th class="num">Win</th><th class="num">Draw</th><th class="num">Loss</th><th class="num">Score</th><th class="num" title="Performance rating">Perf.</th></tr>
+    ${row('All', d.totals)}${AN.f.color !== 'black' ? row('As white', d.white) : ''}${AN.f.color !== 'white' ? row('As black', d.black) : ''}</table></div>`;
 }
 
 function anStreaksHTML(s) {
@@ -2844,10 +2914,20 @@ function anActivityBuckets(days) {
 }
 const anActivityUnit = (days) => anActivityBuckets(days).unit;
 
+// Charts are drawn at the width they are shown at (up to 960), so their
+// labels stay readable on a phone.
+function anChartW() {
+  const el = $('#anbody');
+  return el ? Math.max(280, Math.min(960, el.clientWidth - 56)) : 960;
+}
+window.addEventListener('resize', () => {
+  if (S.view === 'analytics' && AN.data && AN.drawnW && AN.drawnW !== anChartW()) renderAnalytics();
+});
+
 function anActivityHTML(days) {
   const { unit, list } = anActivityBuckets(days);
   if (!list.length) return '<div class="empty">No games</div>';
-  const W = 960, H = 180, pad = { l: 36, r: 8, t: 8, b: 22 };
+  const W = anChartW(), H = 180, pad = { l: 36, r: 8, t: 8, b: 22 };
   const max = niceStep(Math.max(...list.map(nOf), 1));
   const bw = (W - pad.l - pad.r) / list.length;
   const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - v / max);
@@ -2865,7 +2945,7 @@ function anActivityHTML(days) {
   });
   const grid = (max >= 2 ? [0, max / 2, max] : [0, max]).map((v) => `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v)}</text>`).join('');
   const fmt = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-  const ticks = Math.min(6, list.length);
+  const ticks = Math.min(W < 500 ? 4 : 6, list.length);
   const labels = Array.from({ length: ticks }, (_, k) => Math.round(k * (list.length - 1) / Math.max(ticks - 1, 1)))
     .map((i) => `<text class="axis" x="${pad.l + (i + 0.5) * bw}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === list.length - 1 ? 'end' : 'middle'}">${esc(fmt(list[i].t))}</text>`).join('');
   return `<div class="legend an-legend"><span><i style="background:${WDL_COLORS.win}"></i>Win</span><span><i style="background:${WDL_COLORS.draw}"></i>Draw</span><span><i style="background:${WDL_COLORS.loss}"></i>Loss</span></div>
@@ -2875,9 +2955,9 @@ function anActivityHTML(days) {
 function bindActivityHover(svg, days) {
   if (!svg) return;
   const { unit, list } = anActivityBuckets(days);
-  const W = 960, l = 36, r = 8, bw = (W - l - r) / list.length;
+  const W = svg.viewBox.baseVal.width, l = 36, r = 8, bw = (W - l - r) / list.length;
   const tip = lagTip(), hl = $('.an-hl', svg);
-  svg.onpointermove = (e) => {
+  bindChartTip(svg, (e) => {
     const rc = svg.getBoundingClientRect();
     const px = (e.clientX - rc.left) * (W / rc.width);
     const i = Math.min(list.length - 1, Math.max(0, Math.floor((px - l) / bw)));
@@ -2888,11 +2968,8 @@ function bindActivityHover(svg, days) {
       ${['win', 'draw', 'loss'].map((k) => `<div class="tip-row"><i class="key" style="background:${WDL_COLORS[k]}"></i>${anCount(b[k], k)}</div>`).join('')}
       <div class="tip-t">${unit === 'week' ? 'Week of ' : ''}${esc(fmt(b.t))}</div>`;
     tip.style.display = 'block';
-    const tw = tip.offsetWidth;
-    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
-    tip.style.top = `${e.clientY + 16}px`;
-  };
-  svg.onpointerleave = () => { tip.style.display = 'none'; hl.style.display = 'none'; };
+    placeTip(tip, e, e.pointerType === 'touch');
+  }, () => { tip.style.display = 'none'; hl.style.display = 'none'; });
 }
 
 // ---- rating: one line per bot, for one time control at a time ----
@@ -2907,7 +2984,7 @@ function anRatingHTML(d) {
   if (!speeds.includes(AN.ratingSpeed)) AN.ratingSpeed = speeds[0];
   const pts = d.ratings.filter((p) => p.speed === AN.ratingSpeed);
   const bots = [...new Set(pts.map((p) => p.bot))].sort((a, b) => S.bots.findIndex((x) => x.id === a) - S.bots.findIndex((x) => x.id === b));
-  const W = 960, H = 220, pad = { l: 44, r: 12, t: 10, b: 22 };
+  const W = anChartW(), H = 220, pad = { l: 44, r: 12, t: 10, b: 22 };
   const ts = pts.map((p) => Date.parse(p.t)), rs = pts.map((p) => p.rating);
   const t0 = Math.min(...ts), t1 = Math.max(...ts, t0 + 1);
   const lo = Math.floor((Math.min(...rs) - 10) / 50) * 50, hi = Math.ceil((Math.max(...rs) + 10) / 50) * 50;
@@ -2938,11 +3015,11 @@ function bindRatingHover(svg, d) {
   if (!svg) return;
   const pts = d.ratings.filter((p) => p.speed === AN.ratingSpeed).map((p) => ({ ...p, ms: Date.parse(p.t) }));
   if (!pts.length) return;
-  const W = 960, l = 44, r = 12;
+  const W = svg.viewBox.baseVal.width, l = 44, r = 12;
   const t0 = Math.min(...pts.map((p) => p.ms)), t1 = Math.max(...pts.map((p) => p.ms), t0 + 1);
   const tip = lagTip(), hair = $('.spark-x', svg);
   const bots = [...new Set(pts.map((p) => p.bot))];
-  svg.onpointermove = (e) => {
+  bindChartTip(svg, (e) => {
     const rc = svg.getBoundingClientRect();
     const px = (e.clientX - rc.left) * (W / rc.width);
     const t = t0 + (px - l) / (W - l - r) * (t1 - t0);
@@ -2954,11 +3031,8 @@ function bindRatingHover(svg, d) {
     tip.innerHTML = rows.sort((a, b) => b.rating - a.rating).map((p) => `<div class="tip-row"><i class="key" style="background:${botColor(p.bot)}"></i>${esc(botName(p.bot))} <b>${p.rating}</b></div>`).join('')
       + `<div class="tip-t">${esc(new Date(Math.min(t, t1)).toLocaleString())}</div>`;
     tip.style.display = 'block';
-    const tw = tip.offsetWidth;
-    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
-    tip.style.top = `${e.clientY + 16}px`;
-  };
-  svg.onpointerleave = () => { tip.style.display = 'none'; hair.style.display = 'none'; };
+    placeTip(tip, e, e.pointerType === 'touch');
+  }, () => { tip.style.display = 'none'; hair.style.display = 'none'; });
 }
 
 // ---- breakdown tables ----
