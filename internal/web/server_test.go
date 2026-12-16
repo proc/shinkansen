@@ -356,3 +356,70 @@ func TestLossReportEndpoints(t *testing.T) {
 		t.Errorf("path traversal: %d", code)
 	}
 }
+
+func TestStopAll(t *testing.T) {
+	srv, c := newTestServer(t, t.TempDir())
+	if code, _ := call(t, c, "POST", srv.URL+"/api/stop-all", `{}`, true); code != 401 {
+		t.Fatalf("stop-all before login: %d, want 401", code)
+	}
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatal("login")
+	}
+	for _, n := range []string{"A", "B"} {
+		if code, _ := call(t, c, "POST", srv.URL+"/api/bots", `{"name":"`+n+`"}`, true); code != 201 {
+			t.Fatalf("create bot %s", n)
+		}
+	}
+	if code, _ := call(t, c, "POST", srv.URL+"/api/stop-all", `{}`, false); code != 403 {
+		t.Fatalf("stop-all without CSRF header: %d, want 403", code)
+	}
+	// Stopped bots stay stopped; both a graceful and a forced stop succeed.
+	for _, body := range []string{`{}`, `{"force":true}`} {
+		if code, out := call(t, c, "POST", srv.URL+"/api/stop-all", body, true); code != 200 || out["ok"] != true {
+			t.Fatalf("stop-all %s: %d %v", body, code, out)
+		}
+	}
+	for _, id := range []string{"a", "b"} {
+		if code, out := call(t, c, "GET", srv.URL+"/api/bots/"+id, "", true); code != 200 || out["status"] != "stopped" {
+			t.Fatalf("bot %s after stop-all: %d %v", id, code, out["status"])
+		}
+	}
+}
+
+// Analytics counts every bot's history, or the bots asked for, filtered.
+func TestAnalyticsEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	srv, c := newTestServer(t, dir)
+	if code, _ := call(t, c, "GET", srv.URL+"/api/analytics", "", false); code != 401 {
+		t.Fatalf("analytics before login: %d, want 401", code)
+	}
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatal("login")
+	}
+	for _, n := range []string{"A", "B"} {
+		if code, _ := call(t, c, "POST", srv.URL+"/api/bots", `{"name":"`+n+`"}`, true); code != 201 {
+			t.Fatalf("create bot %s", n)
+		}
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i, r := range []struct{ bot, result, speed string }{{"a", "win", "blitz"}, {"a", "loss", "bullet"}, {"b", "draw", "blitz"}} {
+		if err := st.AppendHistory(r.bot, bot.GameRecord{ID: fmt.Sprintf("g%d", i), Opponent: "x", Color: "white", Result: r.result, Speed: r.speed, EndedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]float64{"": 3, "?bot=a": 2, "?speed=blitz": 2, "?bot=b&speed=bullet": 0} {
+		code, out := call(t, c, "GET", srv.URL+"/api/analytics"+q, "", false)
+		if code != 200 || out["games"] != want {
+			t.Fatalf("analytics%s: %d games=%v, want %v", q, code, out["games"], want)
+		}
+	}
+	resp, err := c.Get(srv.URL + "/analytics")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("analytics page: %v %v", err, resp)
+	}
+	resp.Body.Close()
+}

@@ -44,6 +44,8 @@ const ICONS = {
   'log-out': '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
   'log-in': '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   tv: '<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>',
   dashboard: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
   history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
@@ -74,8 +76,12 @@ const S = {
   logs: [], logFilter: { level: 'info', q: '', follow: true },
   draft: null, orig: null, yaml: null, probe: null, history: null, account: null,
   connected: false,
-  view: location.pathname === '/tv' ? 'tv' : 'panel',
+  view: viewOf(location.pathname),
 };
+
+// The page's views, by path: the control panel, TV and analytics.
+function viewOf(path) { return path === '/tv' ? 'tv' : path === '/analytics' ? 'analytics' : 'panel'; }
+function pathOf(view) { return view === 'tv' ? '/tv' : view === 'analytics' ? '/analytics' : '/'; }
 
 // ---------- API ----------
 async function api(method, path, body) {
@@ -253,6 +259,11 @@ function render() {
     renderTVBar(); renderTV();
     return;
   }
+  if (S.view === 'analytics') {
+    app.innerHTML = '<div class="an"><div class="tvbar" id="anbar"></div><div class="an-body" id="anbody"></div></div>';
+    renderAnBar(); renderAnalytics();
+    return;
+  }
   app.innerHTML = `
     <div class="shell">
       <div class="topbar" id="topbar"></div>
@@ -265,6 +276,7 @@ function render() {
 // Re-render live parts while keeping a focused input intact.
 function renderLive() {
   if (S.me && S.view === 'tv') { renderTVBar(); renderTV(); return; }
+  if (S.me && S.view === 'analytics') { renderAnBar(); return; }
   if (!S.me || !$('#sidebar')) return;
   renderTopbar(); renderSidebar(); renderHead();
   if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
@@ -558,6 +570,7 @@ function slotsHTML() {
 
 function renderTopbar() {
   if (S.view === 'tv') { renderTVBar(); return; }
+  if (S.view === 'analytics') { renderAnBar(); return; }
   const el = $('#topbar'); if (!el) return;
   const running = S.bots.filter((b) => b.status === 'running').length;
   const games = S.bots.reduce((n, b) => n + b.games.length, 0);
@@ -567,10 +580,12 @@ function renderTopbar() {
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <a class="tv-link" href="/analytics" id="anBtn" title="Statistics over every bot's finished games">${ic('chart')}Analytics</a>
     <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}TV</a>
     <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`);
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
+  bindViewLink($('#anBtn'), 'analytics');
   if (S.menuOpen) placeMenu();
   bindLatencyHeader();
 
@@ -604,7 +619,7 @@ function renderSidebar() {
           ${b.status === 'stopping' && !b.quitting && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
       </div>
     </div>`;
-  }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>`);
+  }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>${stopAllHTML()}`);
   $$('.botitem', el).forEach((n) => n.onclick = () => selectBot(n.dataset.id));
   $$('[data-bact]', el).forEach((btn) => btn.onclick = (ev) => {
     ev.stopPropagation();
@@ -618,6 +633,34 @@ function renderSidebar() {
     else act(() => api('POST', `/api/bots/${id}/solo`, {}), id === S.settings?.solo ? 'Solo ended; back to normal' : `${b.name} is playing solo`).finally(done).catch(() => {});
   });
   $('#newBot').onclick = newBotModal;
+  const sa = $('#stopAll'); if (sa) sa.onclick = stopAll;
+}
+
+// The sidebar's stop-all button. While any bot can still be stopped it stops
+// them all gracefully (each finishes its games, as the per-bot Stop does);
+// once all are only finishing their games it becomes a force stop. With a
+// single bot the header's own buttons do the same, so it is not shown.
+const canStop = (b) => (b.status === 'running' || b.status === 'starting') && !b.quitting;
+function stopAllHTML() {
+  if (S.bots.length < 2) return '';
+  if (S.bots.some(canStop)) {
+    return `<button class="new" id="stopAll" data-force="" title="Take no new games; each bot quits once its running games finish">${ic('square')}Stop all bots</button>`;
+  }
+  if (S.bots.some((b) => b.status === 'stopping')) {
+    return `<button class="new danger" id="stopAll" data-force="1" title="Disconnect every bot now; games continue on lichess and resume on next start">${ic('power')}Force stop all bots</button>`;
+  }
+  return '';
+}
+function stopAll(ev) {
+  const force = !!ev.currentTarget.dataset.force;
+  const playing = S.bots.reduce((n, b) => n + b.games.length, 0);
+  const msg = force
+    ? `Disconnect every bot now? ${playing} running game${playing === 1 ? '' : 's'} keep going on lichess and the clocks keep ticking until you restart.`
+    : `Stop all bots? They take no new games${playing ? `, and quit once their ${playing} running game${playing === 1 ? '' : 's'} finish` : ''}.`;
+  if (!confirm(msg)) return;
+  ev.currentTarget.disabled = true;
+  act(() => api('POST', '/api/stop-all', { force }), force ? 'Disconnected all bots' : playing ? 'All bots stop after their current games' : 'Stopping all bots')
+    .finally(() => scheduleRefresh()).catch(() => {});
 }
 
 function selectBot(id) {
@@ -2497,7 +2540,7 @@ function setView(view, botId) {
     S.sel = botId; localStorage.setItem('sel', botId);
     S.tab = 'overview'; localStorage.setItem('tab', 'overview');
   }
-  const path = view === 'tv' ? '/tv' : '/';
+  const path = pathOf(view);
   if (location.pathname !== path) history.pushState(null, '', path);
   render();
 }
@@ -2508,11 +2551,12 @@ function bindViewLink(a, view) {
 }
 
 window.addEventListener('popstate', () => {
-  const v = location.pathname === '/tv' ? 'tv' : 'panel';
+  const v = viewOf(location.pathname);
   if (v !== S.view) { S.view = v; render(); }
 });
 
 document.addEventListener('keydown', (e) => {
+  if (S.view === 'analytics' && S.me && !$('.modal-bg') && e.key === 'Escape' && !e.target.closest?.('input, select')) { setView('panel'); return; }
   if (S.view !== 'tv' || !S.me || $('.modal-bg')) return;
   if (e.key === 'Escape' && !document.fullscreenElement) setView('panel');
   else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFullscreen();
@@ -2629,5 +2673,429 @@ function renderTV() {
 }
 
 window.addEventListener('resize', () => { const el = $('#tvgrid'); if (S.view === 'tv' && el) tvLayout(el, tvGames().length); });
+
+// ---------- analytics: statistics over every bot's finished games ----------
+// The server counts (bot.Analyze, GET /api/analytics); this view filters,
+// sorts and draws. Aborted games count towards the total only: percentages
+// are over decided games (wins, draws and losses).
+const AN_FILTERS = ['bot', 'speed', 'days', 'rated', 'color'];
+const AN = {
+  f: (() => { try { return JSON.parse(localStorage.getItem('anFilters')) || {}; } catch { return {}; } })(),
+  data: null, loading: false, err: '', seq: 0,
+  open: localStorage.getItem('anOpen') || 'family', // family | line
+  q: { openings: '', opponents: '' },
+  sort: { openings: 'n', opponents: 'n', bots: 'n', speeds: 'n' },
+  more: {},
+  ratingSpeed: '',
+};
+const WDL_COLORS = { win: 'var(--green)', draw: 'var(--yellow)', loss: 'var(--red)' };
+const nOf = (w) => w.win + w.draw + w.loss;
+const scoreOf = (w) => (nOf(w) ? (w.win + w.draw / 2) / nOf(w) : null);
+const pct = (v, d = 0) => (v == null ? '—' : `${(v * 100).toFixed(d)}%`);
+const share = (k, w) => (nOf(w) ? w[k] / nOf(w) : null);
+const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+// anCount is "1 win", "3 losses" and the like.
+const anCount = (n, k) => `${n.toLocaleString()} ${n === 1 ? k : k === 'loss' ? 'losses' : k + 's'}`;
+// niceStep rounds up to 1, 2 or 5 times a power of ten (axis maxima and steps).
+function niceStep(v) {
+  if (v <= 1) return 1;
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 5, 10].map((m) => m * p).find((x) => x >= v);
+}
+
+function renderAnBar() {
+  const el = $('#anbar'); if (!el) return;
+  const d = AN.data;
+  patchHTML(el, `
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt="">Shinkansen<span>Analytics</span></div>
+    <div class="subtle">${d ? `${plural(d.games, 'game')}${d.first ? ` · ${esc(new Date(d.first).toLocaleDateString())} – ${esc(new Date(d.last).toLocaleDateString())}` : ''}` : ''}</div>
+    <div class="spacer"></div>
+    <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <button class="small" id="anRefresh" title="Count again, with the games finished since">${AN.loading ? spinner() : ic('refresh')}Refresh</button>
+    <a class="tv-link" href="/" id="anPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}Control panel</a>`);
+  $('#anRefresh').onclick = () => loadAnalytics();
+  bindViewLink($('#anPanelBtn'), 'panel');
+}
+
+async function loadAnalytics() {
+  const seq = ++AN.seq;
+  AN.loading = true; renderAnBar();
+  const q = new URLSearchParams();
+  for (const k of AN_FILTERS) if (AN.f[k]) q.set(k, AN.f[k]);
+  try {
+    const d = await api('GET', `/api/analytics${q.toString() ? '?' + q : ''}`);
+    if (seq !== AN.seq) return;
+    AN.data = d; AN.err = '';
+  } catch (e) {
+    if (seq !== AN.seq) return;
+    AN.err = e.message;
+  }
+  AN.loading = false;
+  if (S.view === 'analytics') { renderAnBar(); renderAnalytics(); }
+}
+
+function renderAnalytics() {
+  const el = $('#anbody'); if (!el) return;
+  if (!AN.data && !AN.err) { el.innerHTML = '<div class="empty">Loading…</div>'; if (!AN.loading) loadAnalytics(); return; }
+  const tip = $('#lagTip'); if (tip) tip.style.display = 'none';
+  const d = AN.data;
+  el.innerHTML = `${anFiltersHTML(d)}
+    ${AN.err ? `<div class="banner err">${esc(AN.err)}</div>` : ''}
+    ${!d ? '' : !d.games ? '<div class="card"><div class="empty">No finished games match these filters.</div></div>' : `
+    ${anKPIsHTML(d)}
+    <div class="grid cols2">
+      <div class="card"><h3>Results</h3>${anResultsHTML(d)}</div>
+      <div class="card"><h3>Streaks</h3>${anStreaksHTML(d.streaks)}</div>
+    </div>
+    <div class="card"><h3>Games per ${anActivityUnit(d.days)}</h3>${anActivityHTML(d.days)}</div>
+    ${d.ratings.length ? `<div class="card"><h3>Rating</h3>${anRatingHTML(d)}</div>` : ''}
+    ${d.bots.length > 1 ? `<div class="card"><h3>By bot</h3>${anTable('bots', d.bots, { name: (g) => `<span class="key" style="background:${botColor(g.key)}"></span>${esc(botName(g.key))}`, label: 'Bot' })}</div>` : ''}
+    <div class="grid cols2">
+      <div class="card"><h3>By time control</h3>${anTable('speeds', d.speeds, { label: 'Speed', compact: true })}</div>
+      <div class="card"><h3>By opponent rating</h3>${anTable('bands', d.bands, { label: 'Opponent rating', compact: true, fixed: true })}</div>
+    </div>
+    <div class="card"><h3>Openings ${anOpenToggle()}</h3>${anSearch('openings', 'Filter openings')}${anOpenings(d)}</div>
+    <div class="card"><h3>Opponents <span class="subtle h3-sub">${plural(d.opponent_count, 'opponent')}${d.opponent_count > d.opponents.length ? `, the ${d.opponents.length} most played shown` : ''}</span></h3>${anSearch('opponents', 'Filter opponents')}${anOpponents(d)}</div>
+    <div class="grid cols2">
+      <div class="card"><h3>How games ended</h3>${anTable('endings', d.endings, { label: 'Ending', compact: true, name: (g) => esc(anEnding(g.key)) })}</div>
+      <div class="card"><h3>Game length</h3>${anTable('lengths', d.lengths, { label: 'Length', compact: true, fixed: true })}</div>
+    </div>
+    ${d.variants.length > 1 ? `<div class="card"><h3>By variant</h3>${anTable('variants', d.variants, { label: 'Variant', compact: true })}</div>` : ''}`}`;
+  bindAnalytics(el, d);
+}
+
+function anFiltersHTML(d) {
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(cur || '') === v ? 'selected' : ''}>${esc(label)}</option>`;
+  const speeds = new Set([...(d?.speed_list || []), ...(AN.f.speed ? [AN.f.speed] : [])]);
+  return `<div class="an-filters" role="group" aria-label="Filters">
+    <label>Bot<select data-f="bot">${opt('', 'All bots', AN.f.bot)}${S.bots.map((b) => opt(b.id, b.name, AN.f.bot)).join('')}</select></label>
+    <label>Time control<select data-f="speed">${opt('', 'All', AN.f.speed)}${[...speeds].sort().map((s) => opt(s, s, AN.f.speed)).join('')}</select></label>
+    <label>Period<select data-f="days">${[['', 'All time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last year']].map(([v, l]) => opt(v, l, AN.f.days)).join('')}</select></label>
+    <label>Rated<select data-f="rated">${opt('', 'Rated and casual', AN.f.rated)}${opt('rated', 'Rated only', AN.f.rated)}${opt('casual', 'Casual only', AN.f.rated)}</select></label>
+    <label>Color<select data-f="color">${opt('', 'Both', AN.f.color)}${opt('white', 'As white', AN.f.color)}${opt('black', 'As black', AN.f.color)}</select></label>
+    ${AN_FILTERS.some((k) => AN.f[k]) ? `<button class="small link" id="anReset">${ic('x')}Clear filters</button>` : ''}
+  </div>`;
+}
+
+function anKPIsHTML(d) {
+  const t = d.totals; const n = nOf(t);
+  const stat = (v, l, tip = '') => `<div class="stat" ${tip ? `title="${esc(tip)}"` : ''}><div class="v">${v}</div><div class="l">${l}</div></div>`;
+  return `<div class="stats an-kpis">
+    ${stat(d.games.toLocaleString(), `games${d.aborted ? ` · ${d.aborted} aborted` : ''}`, 'Every finished game, aborted ones included')}
+    ${stat(pct(scoreOf(t), 1), 'score', 'Points won out of points played: a win is 1, a draw ½')}
+    ${stat(`<span class="c-win">${pct(share('win', t))}</span>`, `wins · ${t.win.toLocaleString()}`)}
+    ${stat(`<span class="c-draw">${pct(share('draw', t))}</span>`, `draws · ${t.draw.toLocaleString()}`)}
+    ${stat(`<span class="c-loss">${pct(share('loss', t))}</span>`, `losses · ${t.loss.toLocaleString()}`)}
+    ${stat(t.perf || '—', 'performance', 'Rating these results are worth: average opponent + 400 × (wins − losses) / games')}
+    ${stat(t.avg_opp || '—', 'avg. opponent')}
+    ${stat(t.rated ? ratingDiffHTML(t.rating_diff) : '—', `rating change${t.rated ? ` · ${t.rated} games` : ''}`, 'Net rating change over the rated games whose change lichess has settled; summed over every bot and time control counted')}
+    ${stat(d.avg_moves || '—', 'avg. moves', `Moves per decided game (${n.toLocaleString()} games)`)}
+  </div>`;
+}
+
+// wdlBar is a stacked win/draw/loss bar, a 2px gap between segments.
+function wdlBar(w, cls = '') {
+  const n = nOf(w);
+  if (!n) return `<div class="wdl ${cls} empty"></div>`;
+  const seg = (k) => (w[k] ? `<i class="s-${k}" style="flex:${w[k]}" title="${anCount(w[k], k)} (${pct(w[k] / n, 1)})"></i>` : '');
+  return `<div class="wdl ${cls}" role="img" aria-label="${w.win} wins, ${w.draw} draws, ${w.loss} losses">${seg('win')}${seg('draw')}${seg('loss')}</div>`;
+}
+
+function anResultsHTML(d) {
+  const row = (label, w) => `<tr><th scope="row">${label}</th><td class="num">${nOf(w).toLocaleString()}</td><td class="wdl-cell">${wdlBar(w, 'big')}</td>
+    <td class="num c-win">${pct(share('win', w))}</td><td class="num c-draw">${pct(share('draw', w))}</td><td class="num c-loss">${pct(share('loss', w))}</td><td class="num"><b>${pct(scoreOf(w), 1)}</b></td><td class="num">${w.perf || '—'}</td></tr>`;
+  return `<div class="legend an-legend"><span><i style="background:${WDL_COLORS.win}"></i>Win</span><span><i style="background:${WDL_COLORS.draw}"></i>Draw</span><span><i style="background:${WDL_COLORS.loss}"></i>Loss</span></div>
+    <table class="an-table"><tr><th></th><th class="num">Games</th><th></th><th class="num">Win</th><th class="num">Draw</th><th class="num">Loss</th><th class="num">Score</th><th class="num" title="Performance rating">Perf.</th></tr>
+    ${row('All', d.totals)}${AN.f.color !== 'black' ? row('As white', d.white) : ''}${AN.f.color !== 'white' ? row('As black', d.black) : ''}</table>`;
+}
+
+function anStreaksHTML(s) {
+  const cur = s.current_result ? `<span class="c-${esc(s.current_result)}">${anCount(s.current, s.current_result)}</span>` : '—';
+  return `<div class="stats">
+    <div class="stat"><div class="v">${cur}</div><div class="l">current run</div></div>
+    <div class="stat"><div class="v c-win">${s.longest_win}</div><div class="l">longest winning streak</div></div>
+    <div class="stat"><div class="v">${s.longest_unbeaten}</div><div class="l">longest unbeaten run</div></div>
+    <div class="stat"><div class="v c-loss">${s.longest_loss}</div><div class="l">longest losing streak</div></div>
+  </div><div class="subtle an-note">In the order games ended, across the bots counted.</div>`;
+}
+
+// ---- activity: games per day (or week, over long spans), stacked by result ----
+function anActivityBuckets(days) {
+  if (!days.length) return { unit: 'day', list: [] };
+  const DAY = 86400000;
+  const t0 = Date.parse(days[0].date + 'T00:00:00Z');
+  const t1 = Date.parse(days[days.length - 1].date + 'T00:00:00Z');
+  const span = Math.round((t1 - t0) / DAY) + 1;
+  const unit = span > 120 ? 'week' : 'day';
+  const step = unit === 'week' ? 7 * DAY : DAY;
+  // Weeks start on Monday.
+  const start = unit === 'week' ? t0 - (((new Date(t0).getUTCDay() + 6) % 7) * DAY) : t0;
+  const list = [];
+  for (let t = start; t <= t1; t += step) list.push({ t, win: 0, draw: 0, loss: 0 });
+  for (const d of days) {
+    const i = Math.floor((Date.parse(d.date + 'T00:00:00Z') - start) / step);
+    for (const k of ['win', 'draw', 'loss']) list[i][k] += d.wdl[k];
+  }
+  return { unit, list };
+}
+const anActivityUnit = (days) => anActivityBuckets(days).unit;
+
+function anActivityHTML(days) {
+  const { unit, list } = anActivityBuckets(days);
+  if (!list.length) return '<div class="empty">No games</div>';
+  const W = 960, H = 180, pad = { l: 36, r: 8, t: 8, b: 22 };
+  const max = niceStep(Math.max(...list.map(nOf), 1));
+  const bw = (W - pad.l - pad.r) / list.length;
+  const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - v / max);
+  const gap = bw > 6 ? 2 : bw > 3 ? 1 : 0;
+  let bars = '';
+  list.forEach((b, i) => {
+    const x = pad.l + i * bw + gap / 2, w = Math.max(bw - gap, 1);
+    let acc = 0;
+    for (const k of ['loss', 'draw', 'win']) {
+      if (!b[k]) continue;
+      const top = y(acc + b[k]), bot = y(acc);
+      bars += `<rect x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(bot - top - (acc ? 1 : 0), 0.5).toFixed(1)}" fill="${WDL_COLORS[k]}" rx="${w > 6 ? 2 : 0}"/>`;
+      acc += b[k];
+    }
+  });
+  const grid = (max >= 2 ? [0, max / 2, max] : [0, max]).map((v) => `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v)}</text>`).join('');
+  const fmt = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const ticks = Math.min(6, list.length);
+  const labels = Array.from({ length: ticks }, (_, k) => Math.round(k * (list.length - 1) / Math.max(ticks - 1, 1)))
+    .map((i) => `<text class="axis" x="${pad.l + (i + 0.5) * bw}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === list.length - 1 ? 'end' : 'middle'}">${esc(fmt(list[i].t))}</text>`).join('');
+  return `<div class="legend an-legend"><span><i style="background:${WDL_COLORS.win}"></i>Win</span><span><i style="background:${WDL_COLORS.draw}"></i>Draw</span><span><i style="background:${WDL_COLORS.loss}"></i>Loss</span></div>
+    <svg class="lag-chart an-chart" id="anAct" viewBox="0 0 ${W} ${H}" data-unit="${unit}">${grid}${bars}<rect class="an-hl" x="0" y="${pad.t}" width="${bw}" height="${H - pad.t - pad.b}" style="display:none"/>${labels}</svg>`;
+}
+
+function bindActivityHover(svg, days) {
+  if (!svg) return;
+  const { unit, list } = anActivityBuckets(days);
+  const W = 960, l = 36, r = 8, bw = (W - l - r) / list.length;
+  const tip = lagTip(), hl = $('.an-hl', svg);
+  svg.onpointermove = (e) => {
+    const rc = svg.getBoundingClientRect();
+    const px = (e.clientX - rc.left) * (W / rc.width);
+    const i = Math.min(list.length - 1, Math.max(0, Math.floor((px - l) / bw)));
+    const b = list[i];
+    hl.setAttribute('x', l + i * bw); hl.setAttribute('width', bw); hl.style.display = '';
+    const fmt = (t) => new Date(t).toLocaleDateString(undefined, { weekday: unit === 'day' ? 'short' : undefined, month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    tip.innerHTML = `<div class="tip-v">${plural(nOf(b), 'game')}${nOf(b) ? ` · ${pct(scoreOf(b))} score` : ''}</div>
+      ${['win', 'draw', 'loss'].map((k) => `<div class="tip-row"><i class="key" style="background:${WDL_COLORS[k]}"></i>${anCount(b[k], k)}</div>`).join('')}
+      <div class="tip-t">${unit === 'week' ? 'Week of ' : ''}${esc(fmt(b.t))}</div>`;
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
+    tip.style.top = `${e.clientY + 16}px`;
+  };
+  svg.onpointerleave = () => { tip.style.display = 'none'; hl.style.display = 'none'; };
+}
+
+// ---- rating: one line per bot, for one time control at a time ----
+function anRatingSpeeds(d) {
+  const n = {};
+  for (const p of d.ratings) n[p.speed] = (n[p.speed] || 0) + 1;
+  return Object.keys(n).sort((a, b) => n[b] - n[a]);
+}
+
+function anRatingHTML(d) {
+  const speeds = anRatingSpeeds(d);
+  if (!speeds.includes(AN.ratingSpeed)) AN.ratingSpeed = speeds[0];
+  const pts = d.ratings.filter((p) => p.speed === AN.ratingSpeed);
+  const bots = [...new Set(pts.map((p) => p.bot))].sort((a, b) => S.bots.findIndex((x) => x.id === a) - S.bots.findIndex((x) => x.id === b));
+  const W = 960, H = 220, pad = { l: 44, r: 12, t: 10, b: 22 };
+  const ts = pts.map((p) => Date.parse(p.t)), rs = pts.map((p) => p.rating);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts, t0 + 1);
+  const lo = Math.floor((Math.min(...rs) - 10) / 50) * 50, hi = Math.ceil((Math.max(...rs) + 10) / 50) * 50;
+  const x = (t) => pad.l + (W - pad.l - pad.r) * (t - t0) / (t1 - t0);
+  const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
+  const step = niceStep((hi - lo) / 4);
+  let grid = '';
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) grid += `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  const lines = bots.map((id) => {
+    const ps = pts.filter((p) => p.bot === id);
+    const path = ps.map((p, i) => `${i ? 'L' : 'M'}${x(Date.parse(p.t)).toFixed(1)},${y(p.rating).toFixed(1)}`).join('');
+    const last = ps[ps.length - 1];
+    return `<path class="lag-line" d="${path}" fill="none" stroke="${botColor(id)}"/>${ps.length === 1 ? '' : ''}<circle cx="${x(Date.parse(last.t))}" cy="${y(last.rating)}" r="4" fill="${botColor(id)}" stroke="var(--panel)" stroke-width="2"/>`;
+  }).join('');
+  const fmt = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const xl = [t0, (t0 + t1) / 2, t1].map((t, i) => `<text class="axis" x="${x(t)}" y="${H - 6}" text-anchor="${['start', 'middle', 'end'][i]}">${esc(fmt(t))}</text>`).join('');
+  const now = bots.map((id) => {
+    const ps = pts.filter((p) => p.bot === id);
+    const first = ps[0].rating, last = ps[ps.length - 1].rating;
+    return `<span><i style="background:${botColor(id)}"></i>${esc(botName(id))} <b class="an-now">${last}</b> ${ratingDiffHTML(last - first)}</span>`;
+  }).join('');
+  return `<div class="an-rating-head">${speeds.length > 1 ? `<div class="seg" role="group" aria-label="Time control">${speeds.map((s) => `<button class="small ${s === AN.ratingSpeed ? 'on' : ''}" data-rspeed="${esc(s)}" aria-pressed="${s === AN.ratingSpeed}">${esc(s)}</button>`).join('')}</div>` : `<span class="subtle">${esc(AN.ratingSpeed)}</span>`}
+    <div class="legend an-legend">${now}</div></div>
+    <svg class="lag-chart an-chart" id="anRating" viewBox="0 0 ${W} ${H}">${grid}${lines}<line class="spark-x" y1="${pad.t}" y2="${H - pad.b}" style="display:none"/>${xl}</svg>`;
+}
+
+function bindRatingHover(svg, d) {
+  if (!svg) return;
+  const pts = d.ratings.filter((p) => p.speed === AN.ratingSpeed).map((p) => ({ ...p, ms: Date.parse(p.t) }));
+  if (!pts.length) return;
+  const W = 960, l = 44, r = 12;
+  const t0 = Math.min(...pts.map((p) => p.ms)), t1 = Math.max(...pts.map((p) => p.ms), t0 + 1);
+  const tip = lagTip(), hair = $('.spark-x', svg);
+  const bots = [...new Set(pts.map((p) => p.bot))];
+  svg.onpointermove = (e) => {
+    const rc = svg.getBoundingClientRect();
+    const px = (e.clientX - rc.left) * (W / rc.width);
+    const t = t0 + (px - l) / (W - l - r) * (t1 - t0);
+    // Each bot's rating as of that moment: its last game before it.
+    const rows = bots.map((id) => { let p = null; for (const q of pts) if (q.bot === id && q.ms <= t) p = q; return p; }).filter(Boolean);
+    if (!rows.length) { tip.style.display = 'none'; hair.style.display = 'none'; return; }
+    const hx = Math.min(Math.max(px, l), W - r);
+    hair.setAttribute('x1', hx); hair.setAttribute('x2', hx); hair.style.display = '';
+    tip.innerHTML = rows.sort((a, b) => b.rating - a.rating).map((p) => `<div class="tip-row"><i class="key" style="background:${botColor(p.bot)}"></i>${esc(botName(p.bot))} <b>${p.rating}</b></div>`).join('')
+      + `<div class="tip-t">${esc(new Date(Math.min(t, t1)).toLocaleString())}</div>`;
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(8, e.clientX - tw / 2), window.innerWidth - tw - 8)}px`;
+    tip.style.top = `${e.clientY + 16}px`;
+  };
+  svg.onpointerleave = () => { tip.style.display = 'none'; hair.style.display = 'none'; };
+}
+
+// ---- breakdown tables ----
+const AN_SORTS = {
+  name: (g) => (g.name || g.key).toLowerCase(),
+  n: (g) => nOf(g.wdl),
+  win: (g) => share('win', g.wdl) ?? -1,
+  draw: (g) => share('draw', g.wdl) ?? -1,
+  loss: (g) => share('loss', g.wdl) ?? -1,
+  score: (g) => scoreOf(g.wdl) ?? -1,
+  perf: (g) => g.wdl.perf || 0,
+  avg: (g) => g.wdl.avg_opp || 0,
+  diff: (g) => (g.wdl.rated ? g.wdl.rating_diff : -1e9),
+  white: (g) => nOf(g.as?.white || { win: 0, draw: 0, loss: 0 }),
+  black: (g) => nOf(g.as?.black || { win: 0, draw: 0, loss: 0 }),
+  last: (g) => Date.parse(g.last) || 0,
+};
+
+function anSorted(id, rows, fixed) {
+  const key = AN.sort[id];
+  if (fixed && !key) return rows;
+  const k = key || 'n';
+  const desc = !k.startsWith('-');
+  const fn = AN_SORTS[k.replace(/^-/, '')];
+  const out = [...rows].sort((a, b) => {
+    const va = fn(a), vb = fn(b);
+    const c = va < vb ? -1 : va > vb ? 1 : 0;
+    return (desc ? -c : c) || nOf(b.wdl) - nOf(a.wdl);
+  });
+  // Text sorts A→Z first.
+  return k.replace(/^-/, '') === 'name' ? out.reverse() : out;
+}
+
+function anTh(id, key, label, tip = '', cls = 'num') {
+  const cur = AN.sort[id] || '';
+  const on = cur.replace(/^-/, '') === key;
+  const dir = on ? (cur.startsWith('-') ? 'ascending' : 'descending') : 'none';
+  return `<th class="${cls} sortable" data-sort="${id}:${key}" aria-sort="${dir}" ${tip ? `title="${esc(tip)}"` : ''}><button class="link">${label}${on ? (cur.startsWith('-') ? ' ↑' : ' ↓') : ''}</button></th>`;
+}
+
+function anMore(id, rows, limit, render) {
+  const shown = AN.more[id] ? rows : rows.slice(0, limit);
+  return render(shown) + (rows.length > limit ? `<div class="an-more"><button class="small" data-more="${id}">${AN.more[id] ? 'Show fewer' : `Show all ${rows.length}`}</button></div>` : '');
+}
+
+// anTable is a breakdown: one row per group, its results and score.
+function anTable(id, rows, o = {}) {
+  if (!rows.length) return '<div class="empty">None</div>';
+  const name = o.name || ((g) => esc(g.name || g.key));
+  const sorted = anSorted(id, rows, o.fixed);
+  const hasRating = rows.some((g) => g.wdl.avg_opp);
+  const hasDiff = rows.some((g) => g.wdl.rated);
+  return anMore(id, sorted, o.limit || 15, (list) => `<div class="an-scroll"><table class="an-table">
+    <tr>${anTh(id, 'name', o.label || '', '', '')}${anTh(id, 'n', 'Games')}<th class="wdl-h">W / D / L</th>${o.compact ? '' : `${anTh(id, 'win', 'Win')}${anTh(id, 'draw', 'Draw')}${anTh(id, 'loss', 'Loss')}`}${anTh(id, 'score', 'Score', 'Points won out of points played')}
+      ${hasRating ? `${anTh(id, 'avg', 'Avg. opp.', 'Average opponent rating')}${anTh(id, 'perf', 'Perf.', 'Performance rating')}` : ''}${hasDiff && !o.compact ? anTh(id, 'diff', '± Rating', 'Net rating change over rated games') : ''}</tr>
+    ${list.map((g) => `<tr><td>${name(g)}</td><td class="num">${nOf(g.wdl).toLocaleString()}</td><td class="wdl-cell">${wdlBar(g.wdl)}</td>
+      ${o.compact ? '' : `<td class="num">${pct(share('win', g.wdl))}</td><td class="num">${pct(share('draw', g.wdl))}</td><td class="num">${pct(share('loss', g.wdl))}</td>`}
+      <td class="num"><b>${pct(scoreOf(g.wdl))}</b></td>
+      ${hasRating ? `<td class="num">${g.wdl.avg_opp || '—'}</td><td class="num">${g.wdl.perf || '—'}</td>` : ''}
+      ${hasDiff && !o.compact ? `<td class="num">${g.wdl.rated ? ratingDiffHTML(g.wdl.rating_diff) : '<span class="subtle">—</span>'}</td>` : ''}</tr>`).join('')}
+  </table></div>`);
+}
+
+// A cell with one color's games and score against a group.
+function anColorCell(w) {
+  if (!w || !nOf(w)) return '<td class="num subtle">—</td>';
+  return `<td class="num" title="${w.win}W ${w.draw}D ${w.loss}L">${nOf(w)} <span class="subtle">· ${pct(scoreOf(w))}</span></td>`;
+}
+
+function anSearch(id, ph) {
+  return `<div class="an-search">${ic('search')}<input type="search" data-q="${id}" placeholder="${esc(ph)}" value="${esc(AN.q[id])}" aria-label="${esc(ph)}"></div>`;
+}
+const anMatch = (id, ...texts) => { const q = AN.q[id].trim().toLowerCase(); return !q || texts.some((t) => String(t || '').toLowerCase().includes(q)); };
+
+function anOpenToggle() {
+  return `<span class="seg" role="group" aria-label="Group openings by">
+    <button class="small ${AN.open === 'family' ? 'on' : ''}" data-open="family" aria-pressed="${AN.open === 'family'}" title="Sicilian Defense, French Defense, …">Family</button>
+    <button class="small ${AN.open === 'line' ? 'on' : ''}" data-open="line" aria-pressed="${AN.open === 'line'}" title="Each named ECO line, e.g. B90 Sicilian Defense: Najdorf Variation">Line</button></span>`;
+}
+
+function anOpenings(d) {
+  const rows = (AN.open === 'family' ? d.families : d.openings).filter((g) => anMatch('openings', g.key, g.name));
+  if (!rows.length) return `<div class="empty">${AN.q.openings ? 'No opening matches' : 'No openings recorded yet: they are named from the moves as games are played.'}</div>`;
+  const id = 'openings';
+  const named = rows.reduce((n, g) => n + nOf(g.wdl), 0);
+  return `<div class="subtle an-note">${plural(named, 'decided game')} with a named opening${AN.q.openings ? ' match' : ''}.</div>` + anMore(id, anSorted(id, rows), 20, (list) => `<div class="an-scroll"><table class="an-table">
+    <tr>${anTh(id, 'name', 'Opening', '', '')}${anTh(id, 'n', 'Games')}<th class="wdl-h">W / D / L</th>${anTh(id, 'win', 'Win')}${anTh(id, 'draw', 'Draw')}${anTh(id, 'loss', 'Loss')}${anTh(id, 'score', 'Score')}${anTh(id, 'white', 'As white', 'Games and score with white')}${anTh(id, 'black', 'As black', 'Games and score with black')}${anTh(id, 'perf', 'Perf.', 'Performance rating')}</tr>
+    ${list.map((g) => `<tr><td class="an-name">${esc(g.name || g.key)}</td><td class="num">${nOf(g.wdl)}</td><td class="wdl-cell">${wdlBar(g.wdl)}</td>
+      <td class="num">${pct(share('win', g.wdl))}</td><td class="num">${pct(share('draw', g.wdl))}</td><td class="num">${pct(share('loss', g.wdl))}</td><td class="num"><b>${pct(scoreOf(g.wdl))}</b></td>
+      ${anColorCell(g.as?.white)}${anColorCell(g.as?.black)}<td class="num">${g.wdl.perf || '—'}</td></tr>`).join('')}
+  </table></div>`);
+}
+
+function anOpponents(d) {
+  const rows = d.opponents.filter((g) => anMatch('opponents', g.name, g.key));
+  if (!rows.length) return `<div class="empty">${AN.q.opponents ? 'No opponent matches' : 'No opponents yet'}</div>`;
+  const id = 'opponents';
+  const base = (S.bots.find((b) => b.url)?.url || 'https://lichess.org/').replace(/\/$/, '');
+  const multi = S.bots.length > 1;
+  return anMore(id, anSorted(id, rows), 20, (list) => `<div class="an-scroll"><table class="an-table">
+    <tr>${anTh(id, 'name', 'Opponent', '', '')}${anTh(id, 'n', 'Games')}<th class="wdl-h">W / D / L</th>${anTh(id, 'score', 'Score')}${anTh(id, 'avg', 'Rating', 'Their average rating over these games')}${anTh(id, 'perf', 'Perf.', 'Our performance rating against them')}${anTh(id, 'diff', '± Rating', 'Net rating change from games against them')}${anTh(id, 'white', 'As white')}${anTh(id, 'black', 'As black')}${multi ? '<th>Bots</th>' : ''}${anTh(id, 'last', 'Last played', '', '')}</tr>
+    ${list.map((g) => `<tr><td class="an-name"><a href="${esc(base)}/@/${encodeURIComponent(g.name || g.key)}" target="_blank" rel="noopener">${esc(g.name || g.key)}</a></td>
+      <td class="num">${nOf(g.wdl)}</td><td class="wdl-cell">${wdlBar(g.wdl)}</td><td class="num"><b>${pct(scoreOf(g.wdl))}</b> <span class="subtle">${g.wdl.win}/${g.wdl.draw}/${g.wdl.loss}</span></td>
+      <td class="num">${g.wdl.avg_opp || '—'}</td><td class="num">${g.wdl.perf || '—'}</td><td class="num">${g.wdl.rated ? ratingDiffHTML(g.wdl.rating_diff) : '<span class="subtle">—</span>'}</td>
+      ${anColorCell(g.as?.white)}${anColorCell(g.as?.black)}
+      ${multi ? `<td class="an-bots">${(g.bots || []).map((b) => `<span class="key" style="background:${botColor(b)}" title="${esc(botName(b))}"></span>`).join('')}<span class="subtle">${(g.bots || []).map(botName).map(esc).join(', ')}</span></td>` : ''}
+      <td class="subtle" title="${esc(new Date(g.last).toLocaleString())}">${esc(since(g.last))} ago</td></tr>`).join('')}
+  </table></div>`);
+}
+
+const AN_ENDINGS = { mate: 'Checkmate', resign: 'Resignation', outoftime: 'Time forfeit', timeout: 'Opponent left', draw: 'Draw (agreed or rule)', stalemate: 'Stalemate', insufficientMaterialClaim: 'Insufficient material', variantEnd: 'Variant end', cheat: 'Cheat detected', noStart: 'No start', unknownFinish: 'Unknown' };
+const anEnding = (k) => AN_ENDINGS[k] || k;
+
+function bindAnalytics(el, d) {
+  $$('select[data-f]', el).forEach((s) => s.onchange = () => {
+    AN.f[s.dataset.f] = s.value;
+    localStorage.setItem('anFilters', JSON.stringify(AN.f));
+    AN.more = {};
+    loadAnalytics();
+  });
+  const reset = $('#anReset', el);
+  if (reset) reset.onclick = () => { AN.f = {}; localStorage.removeItem('anFilters'); loadAnalytics(); };
+  if (!d) return;
+  $$('[data-sort]', el).forEach((th) => $('button', th).onclick = () => {
+    const [id, key] = th.dataset.sort.split(':');
+    const cur = AN.sort[id] || '';
+    AN.sort[id] = cur === key ? '-' + key : key;
+    renderAnalytics();
+  });
+  $$('[data-more]', el).forEach((b) => b.onclick = () => { AN.more[b.dataset.more] = !AN.more[b.dataset.more]; renderAnalytics(); });
+  $$('[data-open]', el).forEach((b) => b.onclick = () => { AN.open = b.dataset.open; localStorage.setItem('anOpen', AN.open); renderAnalytics(); });
+  $$('[data-rspeed]', el).forEach((b) => b.onclick = () => { AN.ratingSpeed = b.dataset.rspeed; renderAnalytics(); });
+  $$('input[data-q]', el).forEach((inp) => inp.oninput = () => {
+    AN.q[inp.dataset.q] = inp.value;
+    const pos = inp.selectionStart;
+    renderAnalytics();
+    const again = $(`input[data-q="${inp.dataset.q}"]`);
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  });
+  bindActivityHover($('#anAct', el), d.days);
+  bindRatingHover($('#anRating', el), d);
+}
 
 boot();

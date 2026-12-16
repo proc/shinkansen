@@ -135,6 +135,7 @@ textarea { resize: vertical; }
 .sidebar .botitem.active { background: var(--panel2); box-shadow: inset 3px 0 0 var(--accent); }
 .sidebar .botitem .meta { font-size: 12px; color: var(--muted); }
 .sidebar .new { width: 100%; margin-top: 10px; }
+.sidebar .new + .new { margin-top: 6px; }
 .sidebar .bi-text { flex: 1; min-width: 0; }
 .sidebar .bi-name, .sidebar .botitem .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .bi-acts { display: flex; gap: 2px; flex: none; }
@@ -405,3 +406,56 @@ tr.liverow td { background: #ffffff06; }
 
 /* Opening name under a game in the history table. */
 div.opening { font-size: 12px; margin-top: 2px; }
+
+/* analytics */
+.an { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+.an-body { overflow-y: auto; padding: 16px 20px 40px; }
+.an-body > * { max-width: 1400px; margin-left: auto; margin-right: auto; }
+.an-body .grid.cols2 { margin-bottom: 0; }
+.an-filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 16px; }
+.an-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.an-filters select { width: auto; min-width: 140px; padding: 5px 8px; }
+.an-filters .link { margin-bottom: 7px; }
+.an-kpis { margin-bottom: 16px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.an-kpis .stat .v, .an .stat .v { font-variant-numeric: tabular-nums; }
+.c-win { color: var(--green); } .c-draw { color: var(--yellow); } .c-loss { color: var(--red); }
+.an-note { font-size: 12px; margin: 8px 0 4px; }
+.h3-sub { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; margin-left: 6px; }
+.an h3 { display: flex; align-items: center; gap: 8px; }
+.an h3 .seg { margin-left: auto; }
+.an-legend { margin-bottom: 8px; flex-wrap: wrap; }
+.an-legend i { height: 10px; border-radius: 2px; }
+.an-legend .an-now { color: var(--text); font-variant-numeric: tabular-nums; }
+.an-scroll { overflow-x: auto; }
+.an-table { font-size: 13px; }
+.an-table th, .an-table td { padding: 6px 8px; white-space: nowrap; }
+.an-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.an-table th[scope=row] { text-align: left; color: var(--text); font-size: 13px; font-weight: 500; }
+.an-table .an-name { white-space: normal; min-width: 180px; }
+.an-table th.sortable button { color: inherit; font-size: 12px; font-weight: 500; }
+.an-table th.sortable button:hover { color: var(--text); text-decoration: none; }
+.an-table th[aria-sort=ascending] button, .an-table th[aria-sort=descending] button { color: var(--text); }
+.an-table .wdl-cell, .an-table .wdl-h { width: 22%; min-width: 120px; }
+.an-bots { white-space: nowrap; }
+.an-bots .key { width: 8px; height: 8px; border-radius: 50%; margin-right: 3px; }
+.an-bots .subtle { margin-left: 3px; font-size: 12px; }
+.wdl { display: flex; gap: 2px; height: 10px; width: 100%; }
+.wdl.big { height: 14px; }
+.wdl.empty { background: var(--panel2); border-radius: 4px; }
+.wdl i { display: block; min-width: 2px; }
+.wdl i:first-child { border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
+.wdl i:last-child { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+.wdl .s-win { background: var(--green); } .wdl .s-draw { background: var(--yellow); } .wdl .s-loss { background: var(--red); }
+.an-chart { margin-top: 4px; }
+.an-chart .an-hl { fill: var(--text); opacity: .06; }
+.an-rating-head { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin-bottom: 6px; }
+.an-rating-head .an-legend { margin: 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: none; border-radius: 0; background: none; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--panel2); color: var(--text); }
+.an-search { position: relative; max-width: 320px; margin-bottom: 8px; }
+.an-search .i { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--muted); }
+.an-search input { padding-left: 30px; }
+.an-more { text-align: center; margin-top: 10px; }
+@media (max-width: 700px) { .an-body { padding: 12px 10px 30px; } .an-filters select { min-width: 0; } }

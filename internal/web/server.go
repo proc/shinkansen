@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("GET /{$}", index)
 	mux.HandleFunc("GET /tv", index) // all live games at once; the page picks the view from the path
+	mux.HandleFunc("GET /analytics", index)
 
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
@@ -128,10 +130,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/bots/{id}/token", s.auth(s.withBot(s.handlePutToken)))
 	mux.HandleFunc("POST /api/bots/{id}/start", s.auth(s.withBot(s.handleStart)))
 	mux.HandleFunc("POST /api/bots/{id}/stop", s.auth(s.withBot(s.handleStop)))
+	mux.HandleFunc("POST /api/stop-all", s.auth(s.handleStopAll))
 	mux.HandleFunc("POST /api/bots/{id}/solo", s.auth(s.withBot(s.handleSolo)))
 	mux.HandleFunc("GET /api/bots/{id}/logs", s.auth(s.withBot(s.handleLogs)))
 	mux.HandleFunc("GET /api/bots/{id}/history", s.auth(s.withBot(s.handleHistory)))
 	mux.HandleFunc("GET /api/losses", s.auth(s.handleAllLosses))
+	mux.HandleFunc("GET /api/analytics", s.auth(s.handleAnalytics))
 	mux.HandleFunc("GET /api/bots/{id}/losses", s.auth(s.withBot(s.handleLosses)))
 	mux.HandleFunc("GET /api/bots/{id}/losses/{gid}", s.auth(s.withBot(s.handleLossReport)))
 	mux.HandleFunc("GET /api/bots/{id}/account", s.auth(s.withBot(s.handleAccount)))
@@ -668,6 +672,30 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, b *bot.Bot) 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleStopAll stops every bot at once, gracefully unless force is set,
+// and ends solo mode. Each bot's stop can wait on lichess (leaving arenas),
+// so they run side by side; the reply comes once every bot has begun
+// stopping, not once they have all finished.
+func (s *Server) handleStopAll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Force bool `json:"force"`
+	}
+	_ = readJSON(r, &req)
+	var wg sync.WaitGroup
+	for _, b := range s.mgr.List() {
+		wg.Add(1)
+		go func(b *bot.Bot) {
+			defer wg.Done()
+			b.Stop(!req.Force)
+		}(b)
+	}
+	wg.Wait()
+	if id := s.mgr.SoloBot(); id != "" {
+		s.mgr.EndSolo(id)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // handleSolo gives the bot the whole machine, or ends solo mode if it
 // already has it (see bot.Manager.Solo).
 func (s *Server) handleSolo(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
@@ -695,6 +723,37 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, b *bot.Bo
 		h = h[:500]
 	}
 	writeJSON(w, http.StatusOK, h)
+}
+
+// handleAnalytics counts the finished games of every bot, or of the bots
+// ?bot= names (comma-separated ids), every way the analytics page breaks
+// them down (bot.Analyze). ?speed=, ?variant=, ?rated=rated|casual,
+// ?color=white|black and ?days=N (the last N days) narrow the games.
+func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	want := map[string]bool{}
+	for _, id := range strings.Split(q.Get("bot"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = true
+		}
+	}
+	f := bot.AnalyticsFilter{Speed: q.Get("speed"), Variant: q.Get("variant"), Rated: q.Get("rated"), Color: q.Get("color")}
+	if d, err := strconv.Atoi(q.Get("days")); err == nil && d > 0 {
+		f.Since = time.Now().AddDate(0, 0, -d)
+	}
+	hist := map[string][]bot.GameRecord{}
+	for _, b := range s.mgr.List() {
+		if len(want) > 0 && !want[b.ID()] {
+			continue
+		}
+		h, err := s.store.LoadHistory(b.ID())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		hist[b.ID()] = h
+	}
+	writeJSON(w, http.StatusOK, bot.Analyze(hist, f))
 }
 
 // handleLosses lists the bot's loss reports, newest first, with where
