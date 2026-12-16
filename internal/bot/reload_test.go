@@ -42,6 +42,9 @@ func TestReloadEngineMidSearch(t *testing.T) {
 	for {
 		s := b.Snapshot()
 		if len(s.Games) == 1 && s.Games[0].Thinking && s.Games[0].Engine == "TestHang" {
+			if g := s.Games[0]; g.Rating != 1500 || g.OpponentRating != 1600 {
+				t.Errorf("ratings: ours %d, opponent's %d", g.Rating, g.OpponentRating)
+			}
 			break
 		}
 		if time.Now().After(deadline) {

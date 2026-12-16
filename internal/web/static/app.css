@@ -205,7 +205,7 @@ tr:last-child td { border-bottom: none; }
 .games.wide .g-main { margin: 0; }
 .games.wide .g-side .info { margin-top: 4px; }
 .games.wide .g-side .estats { margin-top: 10px; }
-.games.wide .g-side .chat { max-height: none; min-height: 60px; height: calc(var(--g-board) - 420px); }
+.games.wide .g-side .chat { max-height: none; min-height: 60px; height: calc(var(--g-board) - 474px); }
 .game { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 .game .players { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; font-size: 13px; }
 .game .clock { font-family: ui-monospace, Menlo, monospace; background: var(--panel2); padding: 2px 8px; border-radius: 4px; }
@@ -218,6 +218,26 @@ tr:last-child td { border-bottom: none; }
 .board .sq.hl.l { background: #d9d58a; } .board .sq.hl.d { background: #b3a45a; }
 .board .pc { position: absolute; inset: 0; background: center / 94% no-repeat; z-index: 1; will-change: transform; }
 .board .pc.moving { z-index: 3; }
+/* head-to-head table: opponent above, us below, as on the board */
+.title.bot { color: #cd63d9; font-weight: 600; }
+.h2h { display: flex; align-items: stretch; height: 46px; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); overflow: hidden; font-size: 12px; line-height: 22px; }
+.h2h-games { flex: 1 1 0; min-width: 0; display: flex; flex-flow: row-reverse wrap; align-content: flex-start; overflow: hidden; padding: 0 2px; }
+.h2h-games a { width: 13px; height: 44px; text-align: center; }
+.h2h-games a:hover { background: var(--line); text-decoration: none; }
+.h2h i { display: block; font-style: normal; }
+.h2h .w { color: var(--green); font-weight: 700; } .h2h .d { color: var(--muted); } .h2h .lost { color: var(--red); }
+.h2h .l { color: color-mix(in srgb, var(--red) 55%, var(--panel2)); }
+.h2h-score { flex: none; padding: 0 5px; text-align: center; }
+.h2h-score b, .h2h-names > span { display: block; }
+.h2h-score.match { background: color-mix(in srgb, var(--accent) 16%, var(--panel2)); }
+.h2h-names { flex: 0 1 auto; min-width: 0; max-width: 34%; padding: 0 6px; }
+.h2h-names > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* captured pieces: a mid-grey strip, so both colours stand out on the dark card */
+.taken { display: flex; align-items: center; width: fit-content; max-width: 100%; height: 18px; margin: 2px 0; padding: 0 4px; border-radius: 4px; background: #858b94; overflow: hidden; }
+.taken:empty { background: none; }
+.taken i { flex: none; width: 14px; height: 15px; background: center / contain no-repeat; }
+.taken i + i { margin-left: -3px; }
+.taken i.next { margin-left: 3px; }
 .board .coord { position: absolute; z-index: 2; font-size: max(8px, 2.2cqi); font-weight: 600; line-height: 1; font-family: system-ui, sans-serif; pointer-events: none; }
 .board .coord.rank { top: 4%; right: 5%; }
 .board .coord.file { bottom: 4%; left: 6%; }

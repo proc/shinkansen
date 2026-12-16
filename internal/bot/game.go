@@ -60,6 +60,7 @@ type gameRunner struct {
 	opponentGoneAt time.Time
 	claimWinAt     time.Time
 	greeted        bool
+	h2hAsked       bool
 	lastEGTBWDL    *int
 	// movedAt is the ply count of the position we last sent a move in (-1:
 	// none). Lichess repeats the game state when only draw or takeback
@@ -324,6 +325,10 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 		g.me = "black"
 	}
 	g.mu.Unlock()
+	us := gf.White
+	if g.me == "black" {
+		us = gf.Black
+	}
 	opp := g.opponent()
 	tc := gameTimeControl(gf)
 	g.updateView(func(v *GameView) {
@@ -333,6 +338,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 		v.Opponent = opp.PlainName()
 		v.OpponentTitle = opp.Title
 		v.OpponentRating = opp.Rating
+		v.Rating = us.Rating
 		v.Variant = gf.Variant.Key
 		v.Speed = gf.Speed
 		v.TimeControl = tc
@@ -342,6 +348,10 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 			v.StartedAt = time.UnixMilli(gf.CreatedAt)
 		}
 	})
+	if !g.h2hAsked && opp.ID != "" {
+		g.h2hAsked = true
+		go g.loadH2H(ctx, g.b.client, me, opp)
+	}
 	if g.eng == nil {
 		g.logf("info", "+++ %s vs %s (%d) — %s %s %s, playing %s", g.gameURL(), opp.DisplayName(), opp.Rating,
 			map[bool]string{true: "rated", false: "casual"}[gf.Rated], gf.Variant.Key, tc, g.me)
@@ -516,6 +526,31 @@ func (g *gameRunner) rebuildBoard() {
 	g.board, g.boardMoves = b, slices.Clone(moves)
 }
 
+// capturedPieces lists the pieces each side has captured, most valuable
+// first. It follows the moves rather than counting what is missing from the
+// board, so promotions and games from a set position come out right. A
+// captured promoted piece counts as what it had become.
+func capturedPieces(b *chess.Game) (white, black string) {
+	taken := map[chess.Color]map[chess.PieceType]int{chess.White: {}, chess.Black: {}}
+	pos := b.Positions()
+	for i, m := range b.Moves() {
+		by := pos[i].Turn()
+		if m.HasTag(chess.EnPassant) {
+			taken[by][chess.Pawn]++
+		} else if p := pos[i].Board().Piece(m.S2()); p != chess.NoPiece && p.Color() != by {
+			taken[by][p.Type()]++
+		}
+	}
+	list := func(c chess.Color) string {
+		var s strings.Builder
+		for _, t := range []chess.PieceType{chess.Queen, chess.Rook, chess.Bishop, chess.Knight, chess.Pawn} {
+			s.WriteString(strings.Repeat(t.String(), taken[c][t]))
+		}
+		return s.String()
+	}
+	return list(chess.White), list(chess.Black)
+}
+
 // openingName names the opening on the board: standard games from the
 // usual start only (the names follow move orders from there).
 func (g *gameRunner) openingName() string {
@@ -599,6 +634,7 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		v.MyTurn = !s.IsOver() && g.isMyTurn()
 		if g.board != nil {
 			v.FEN = g.board.Position().String()
+			v.WhiteTook, v.BlackTook = capturedPieces(g.board)
 		}
 		if name := g.openingName(); name != "" || len(moves) == 0 {
 			v.Opening = name

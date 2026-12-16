@@ -5,6 +5,11 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// A player's title, with a space after it; BOT in lichess's purple.
+const titleHTML = (t) => (t ? `<span class="title${t === 'BOT' ? ' bot' : ''}">${esc(t)}</span> ` : '');
+// nameHTML is for names that come with the title in front ("BOT name").
+const nameHTML = (n) => (String(n ?? '').startsWith('BOT ') ? titleHTML('BOT') + esc(n.slice(4)) : esc(n));
+
 // ---------- icons ----------
 // Inline SVG icons drawn on Lucide's 24px grid (lucide.dev, ISC licence):
 // 2px round strokes in currentColor, so they follow the text colour of the
@@ -759,7 +764,7 @@ function renderHead() {
       <h2>${esc(b.name)}</h2>
       <span class="pill ${esc(b.status)}">${esc(b.status)}${b.quitting ? ' (finishing games)' : ''}${b.paused ? ' (paused)' : ''}</span>
       ${b.paused ? `<span class="subtle" title="Plays its games in progress, takes no new ones">${esc(b.paused)}</span>` : ''}
-      ${b.username ? `<a href="${esc(base)}/@/${esc(b.username)}" target="_blank" rel="noopener">${esc(b.title ? b.title + ' ' : '')}${esc(b.username)}</a>` : ''}
+      ${b.username ? `<a href="${esc(base)}/@/${esc(b.username)}" target="_blank" rel="noopener">${titleHTML(b.title)}${esc(b.username)}</a>` : ''}
       <span class="subtle">engine: ${esc(b.engine)}</span>
       <div class="actions">
         <button id="cloneBtn" title="Create a new bot with the same settings">${ic('copy')}Clone</button>
@@ -855,7 +860,7 @@ function challengeBreakdown(c) {
 function challengeTable(list, dir) {
   if (!list.length) return `<div class="empty">None</div>`;
   return `<table class="chal"><tr><th>${dir === 'in' ? 'From' : 'To'}</th><th>Game</th><th></th></tr>${list.map((c) => `
-    <tr><td>${dir === 'in' ? `${esc(c.title ? c.title + ' ' : '')}${esc(c.challenger)} <span class="subtle">${c.rating || ''}</span>` : esc(c.opponent)}</td>
+    <tr><td>${dir === 'in' ? `${titleHTML(c.title)}${esc(c.challenger)} <span class="subtle">${c.rating || ''}</span>` : nameHTML(c.opponent)}</td>
     <td>${esc(c.rated ? 'rated' : 'casual')} ${esc(c.variant)} ${esc(c.time_control)}</td>
     <td style="text-align:right">${dir === 'in'
       ? `<button class="small" data-ch="${esc(c.id)}" data-act="accept">${ic('check')}Accept</button> <button class="small danger" data-ch="${esc(c.id)}" data-act="decline">${ic('x')}Decline</button>`
@@ -870,12 +875,12 @@ function historyTable(list, b, live = []) {
   const kind = (r) => `${esc(r.rated ? 'rated' : 'casual')} ${esc(r.variant)} ${tcLabel(r)}`;
   const liveRows = live.map((g) => `
     <tr class="liverow"><td><span class="pill playing">playing</span></td>
-    <td>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
+    <td>${titleHTML(g.opponent_title)}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
     <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span>${openingLine(g)}</td>
-    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
+    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? g.rating || '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
   const doneRows = list.map((r) => `
     <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
-    <td>${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
+    <td>${nameHTML(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
     <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
     <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
   return `<table class="hist"><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
@@ -910,6 +915,45 @@ function tcLabel(g) {
   return `${g.time_control ? esc(g.time_control) + ' ' : ''}${esc(g.speed)}`;
 }
 
+// takenHTML is the row of pieces one side ('w' or 'b') has captured. It is
+// there even when empty, so the first capture does not move the board.
+const PIECE_NAMES = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+function takenHTML(g, side) {
+  const list = [...((side === 'w' ? g.white_took : g.black_took) || '')];
+  const other = side === 'w' ? 'b' : 'w';
+  const n = {};
+  for (const t of list) n[t] = (n[t] || 0) + 1;
+  const label = `Captured: ${Object.entries(n).map(([t, c]) => `${c} ${PIECE_NAMES[t]}${c > 1 ? 's' : ''}`).join(', ')}`;
+  return `<div class="taken"${list.length ? ` role="img" aria-label="${label}" title="${label}"` : ''}>${list.map((t, i) => `<i class="${other}${t}${i && list[i - 1] !== t ? ' next' : ''}"></i>`).join('')}</div>`;
+}
+
+// h2hHTML is the history with the opponent as lichess draws it: the last
+// games, oldest first, then the score of the current match and of all games.
+// Each game is one column with both results. Newest come first in the markup:
+// the row fills from the right and games that do not fit wrap out of sight.
+const fmtPoints = (n) => `${n === 0.5 ? '' : Math.floor(n)}${n % 1 ? '½' : ''}`;
+function h2hHTML(b, g) {
+  const h = g.h2h;
+  if (!h) return '';
+  const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
+  const mark = { win: ['1', 'w'], loss: ['0', 'l'], draw: ['½', 'd'] };
+  const games = [...(h.games || [])].reverse().map((x) => {
+    const [us, them] = { win: [mark.win, mark.loss], loss: [mark.loss, mark.win] }[x.result] || [mark.draw, mark.draw];
+    return `<a href="${esc(base)}/${esc(x.id)}" target="_blank" rel="noopener" title="${esc({ win: 'Won', loss: 'Lost' }[x.result] || 'Drawn')}"><i class="${them[1]}">${them[0]}</i><i class="${us[1]}">${us[0]}</i></a>`;
+  }).join('');
+  const score = (s, cls, title) => {
+    if (!s) return '';
+    const c = (a, z) => (a > z ? 'w' : a < z ? 'lost' : 'd');
+    return `<div class="h2h-score ${cls}" title="${title}"><b class="${c(s.them, s.us)}">${fmtPoints(s.them)}</b><b class="${c(s.us, s.them)}">${fmtPoints(s.us)}</b></div>`;
+  };
+  return `<div class="h2h" aria-label="Match history">
+      <div class="h2h-games">${games}</div>
+      ${score(h.match, 'match', 'Score of the current match')}
+      <div class="h2h-names"><span>${titleHTML(g.opponent_title)}${esc(g.opponent)}</span><span>${titleHTML(b.title)}${esc(b.username)}</span></div>
+      ${score(h.score, 'total', 'Score over all games')}
+    </div>`;
+}
+
 function gameHTML(b, g) {
   const flip = g.color === 'black';
   const last = g.moves && g.moves.length ? g.moves[g.moves.length - 1] : '';
@@ -921,9 +965,11 @@ function gameHTML(b, g) {
   const chat = (g.chat || []).slice(-30);
   return `<div class="game">
     <div class="g-main">
-    <div class="players"><span>${esc(g.opponent_title ? g.opponent_title + ' ' : '')}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
+    <div class="players"><span>${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
+    ${takenHTML(g, oppClock)}
     ${board}
-    <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">(${esc(g.color)})</span></span>${clock(myClock)}</div>
+    ${takenHTML(g, myClock)}
+    <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${clock(myClock)}</div>
     </div>
     <div class="g-side">
     <div class="info">
@@ -933,6 +979,7 @@ function gameHTML(b, g) {
       ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
       <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
     </div>
+    ${h2hHTML(b, g)}
     ${engineStatsHTML(g.live)}
     <div class="chat" data-chat="${esc(g.id)}">${chat.length ? chat.map((c) => `<div><span class="room">[${esc(c.room === 'spectator' ? 'spec' : 'game')}]</span> <b>${esc(c.username)}</b>: ${esc(c.text)}</div>`).join('') : '<span class="subtle">No chat</span>'}</div>
     <form class="chatform" data-game="${esc(g.id)}">
@@ -955,7 +1002,7 @@ function gameHTML(b, g) {
 // as many columns as keep boards at 300px or more, all in one row when they
 // fit, scrolling for the rest.
 const GAME_PAD_X = 26; // card padding and border
-const GAME_PLAYERS_Y = 84; // the two player rows and card padding around the board
+const GAME_PLAYERS_Y = 128; // the player and captured-piece rows and card padding around the board
 const GAME_SIDE_W = 360; // the details column beside the board
 const GAME_GAP = 16;
 const GAME_MIN_BOARD = 300;
@@ -1143,7 +1190,7 @@ const PIECE_URL = {};
         + (d.lines ? `<path d="${d.lines}" fill="${t === 'n' ? line : 'none'}" stroke="${line}"${t === 'n' ? ' stroke-width="1"' : ''}/>` : '')
         + '</g></svg>';
       PIECE_URL[c + t] = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-      css += `.board .pc.${c}${t}{background-image:${PIECE_URL[c + t]}}`;
+      css += `.board .pc.${c}${t},.taken .${c}${t}{background-image:${PIECE_URL[c + t]}}`;
     }
   }
   const st = document.createElement('style');
@@ -1419,7 +1466,7 @@ function renderLosses(el, b) {
         <input type="checkbox" class="loss-sel" ${S.lossSel.has(k) ? 'checked' : ''} title="Select for copying several reports at once">
         <span class="pill ${incomplete ? 'aborted' : 'loss'}">${incomplete ? 'incomplete' : 'loss'}</span>
         <b>${esc(r.termination || r.status)}</b>
-        <span>vs ${esc(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
+        <span>vs ${nameHTML(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
         <span class="subtle">${r.time_control ? esc(r.time_control) + ' ' : ''}${esc(r.speed)} ${esc(r.variant)} · as ${esc(r.color)} · ${Math.ceil(r.plies / 2)} moves${S.lossAll ? ` · ${esc(r.bot)}` : ''}</span>
         <span class="subtle loss-when">${esc(new Date(r.ended_at).toLocaleString())}</span>
       </div>
@@ -2221,7 +2268,7 @@ function settingsExtraHTML(b) {
 
 function accountSummary(a) {
   if (a.error) return `<span style="color:var(--red)">${esc(a.error)}</span>`;
-  return `<b>${esc(a.title ? a.title + ' ' : '')}${esc(a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">${ic('bot')}Upgrade to BOT…</button>`}`;
+  return `<b>${titleHTML(a.title)}${esc(a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">${ic('bot')}Upgrade to BOT…</button>`}`;
 }
 
 function dangerHTML() {
@@ -2703,9 +2750,11 @@ function tvTileHTML(b, g) {
   const mode = st?.mode === 'thinking' ? '<span class="estat-mode on" title="thinking">●</span>'
     : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
   return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
-    <div class="players"><span class="who">${esc(g.opponent_title ? g.opponent_title + ' ' : '')}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
+    <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
+    ${takenHTML(g, oppClock)}
     <div class="tv-boardwrap">${board}${bar}</div>
-    <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b>${mode}</span>${clock(myClock)}</div>
+    ${takenHTML(g, myClock)}
+    <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b> <span class="subtle">${g.rating || ''}</span>${mode}</span>${clock(myClock)}</div>
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
       <span>move ${Math.floor(moves.length / 2) + 1}</span>
@@ -3154,7 +3203,7 @@ function anOpponents(d) {
   const multi = S.bots.length > 1;
   return anMore(id, anSorted(id, rows), 20, (list) => `<div class="an-scroll"><table class="an-table">
     <tr>${anTh(id, 'name', 'Opponent', '', '')}${anTh(id, 'n', 'Games')}<th class="wdl-h">W / D / L</th>${anTh(id, 'score', 'Score')}${anTh(id, 'avg', 'Rating', 'Their average rating over these games')}${anTh(id, 'perf', 'Perf.', 'Our performance rating against them')}${anTh(id, 'diff', '± Rating', 'Net rating change from games against them')}${anTh(id, 'white', 'As white')}${anTh(id, 'black', 'As black')}${multi ? '<th>Bots</th>' : ''}${anTh(id, 'last', 'Last played', '', '')}</tr>
-    ${list.map((g) => `<tr><td class="an-name"><a href="${esc(base)}/@/${encodeURIComponent(g.name || g.key)}" target="_blank" rel="noopener">${esc(g.name || g.key)}</a></td>
+    ${list.map((g) => `<tr><td class="an-name"><a href="${esc(base)}/@/${encodeURIComponent(g.name || g.key)}" target="_blank" rel="noopener">${nameHTML(g.name || g.key)}</a></td>
       <td class="num">${nOf(g.wdl)}</td><td class="wdl-cell">${wdlBar(g.wdl)}</td><td class="num"><b>${pct(scoreOf(g.wdl))}</b> <span class="subtle">${g.wdl.win}/${g.wdl.draw}/${g.wdl.loss}</span></td>
       <td class="num">${g.wdl.avg_opp || '—'}</td><td class="num">${g.wdl.perf || '—'}</td><td class="num">${g.wdl.rated ? ratingDiffHTML(g.wdl.rating_diff) : '<span class="subtle">—</span>'}</td>
       ${anColorCell(g.as?.white)}${anColorCell(g.as?.black)}
