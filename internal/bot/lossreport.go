@@ -634,7 +634,9 @@ func (g *gameRunner) buildLossReport(s *lichess.GameState, incomplete, panicMsg 
 	}
 	g.mu.Lock()
 	r.StartedAt = g.view_.StartedAt
-	r.FinalFEN = g.view_.FEN
+	if g.livePos != nil { // else the view's FEN is for display, without castling rights
+		r.FinalFEN = g.view_.FEN
+	}
 	r.Chat = append([]ChatMessage(nil), g.chat...)
 	g.mu.Unlock()
 	r.SAN = g.sanMovetext()

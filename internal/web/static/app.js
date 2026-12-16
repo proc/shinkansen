@@ -917,7 +917,7 @@ function tcLabel(g) {
 
 // takenHTML is the row of pieces one side ('w' or 'b') has captured. It is
 // there even when empty, so the first capture does not move the board.
-const PIECE_NAMES = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+const PIECE_NAMES = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn', k: 'king' };
 function takenHTML(g, side) {
   const list = [...((side === 'w' ? g.white_took : g.black_took) || '')];
   const other = side === 'w' ? 'b' : 'w';

@@ -635,6 +635,8 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		if g.board != nil {
 			v.FEN = g.board.Position().String()
 			v.WhiteTook, v.BlackTook = capturedPieces(g.board)
+		} else if fen, white, black, ok := displayPosition(g.full.Variant.Key, g.full.InitialFEN, moves); ok {
+			v.FEN, v.WhiteTook, v.BlackTook = fen, white, black
 		}
 		if name := g.openingName(); name != "" || len(moves) == 0 {
 			v.Opening = name
