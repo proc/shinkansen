@@ -17,6 +17,7 @@ import (
 
 	"shinkansen/internal/bot"
 	"shinkansen/internal/config"
+	"shinkansen/internal/schedule"
 	"shinkansen/internal/store"
 	"shinkansen/internal/web"
 )
@@ -79,9 +80,20 @@ func main() {
 		}
 	}
 
+	bg, stopBg := context.WithCancel(context.Background())
+	defer stopBg()
+	sched, err := schedule.New(st, func() { mgr.Hub.Publish(bot.Event{Kind: "schedules", Time: time.Now()}) })
+	if err != nil {
+		// Carry on without it rather than overwrite a file that can be fixed.
+		log.Printf("warning: tournament scheduler is off: %v", err)
+		sched = nil
+	} else {
+		go sched.Run(bg)
+	}
+
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           webHandler(mgr, st, *tlsCert != "", *behindProx),
+		Handler:           webHandler(mgr, st, sched, *tlsCert != "", *behindProx),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -104,6 +116,7 @@ func main() {
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
+	stopBg()
 	log.Printf("Shutting down: finishing running games (press Ctrl-C again to quit now)")
 	done := make(chan struct{})
 	go func() { mgr.StopAll(true); close(done) }()
@@ -183,8 +196,9 @@ func importConfig(mgr *bot.Manager, path, name string) error {
 	return nil
 }
 
-func webHandler(mgr *bot.Manager, st *store.Store, secure, behindProxy bool) http.Handler {
+func webHandler(mgr *bot.Manager, st *store.Store, sched *schedule.Scheduler, secure, behindProxy bool) http.Handler {
 	ws := web.New(mgr, st, secure)
 	ws.TrustProxy = behindProxy
+	ws.Schedules = sched
 	return ws.Handler()
 }

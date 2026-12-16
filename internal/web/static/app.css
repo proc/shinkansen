@@ -456,6 +456,18 @@ div.opening { font-size: 12px; margin-top: 2px; }
 .an-search input { padding-left: 30px; }
 .an-more { text-align: center; margin-top: 10px; }
 
+/* tournaments */
+.tn-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.card > .tn-head { margin-bottom: 10px; }
+.tn-what { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+.tn-acts { display: flex; gap: 8px; }
+.tn-err { margin: 10px 0 0; overflow-wrap: anywhere; }
+.tn-list { margin-top: 10px; }
+.card > details { margin-top: 10px; }
+.tn-form { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.tn-form .field.check { align-items: center; }
+.tn-form [hidden] { display: none; }
+
 /* ---- small screens and touch ----
    Last, so it wins over the rules above. Up to 900px (phones either way up,
    small tablets) the bot list is a drawer and the bars show icons only; up

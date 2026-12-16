@@ -21,6 +21,7 @@ import (
 
 	"shinkansen/internal/bot"
 	"shinkansen/internal/config"
+	"shinkansen/internal/schedule"
 )
 
 type Store struct {
@@ -463,6 +464,30 @@ func (s *Store) SaveSettings(v bot.Settings) error {
 		return err
 	}
 	return writeFileAtomic(filepath.Join(s.dir, "settings.json"), b, 0o600)
+}
+
+// ---- tournament schedules (with their lichess token) ----
+
+func (s *Store) schedulesPath() string { return filepath.Join(s.dir, "schedules.json") }
+
+func (s *Store) LoadSchedules() (schedule.State, error) {
+	var out schedule.State
+	b, err := os.ReadFile(s.schedulesPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(b, &out)
+}
+
+func (s *Store) SaveSchedules(v schedule.State) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.schedulesPath(), b, 0o600)
 }
 
 func (s *Store) LoadSessions() map[string]Session {

@@ -46,6 +46,8 @@ const ICONS = {
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
+  calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  pencil: '<path d="M21.2 6.8a1 1 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6L7 20.7a2 2 0 0 0 .8-.5z"/><path d="m15 5 4 4"/>',
   chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   tv: '<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>',
@@ -84,9 +86,9 @@ const S = {
   view: viewOf(location.pathname),
 };
 
-// The page's views, by path: the control panel, TV and analytics.
-function viewOf(path) { return path === '/tv' ? 'tv' : path === '/analytics' ? 'analytics' : 'panel'; }
-function pathOf(view) { return view === 'tv' ? '/tv' : view === 'analytics' ? '/analytics' : '/'; }
+// The page's views, by path: the control panel, TV, analytics and tournaments.
+function viewOf(path) { return ['tv', 'analytics', 'tournaments'].find((v) => path === `/${v}`) || 'panel'; }
+function pathOf(view) { return view === 'panel' ? '/' : `/${view}`; }
 
 // ---------- API ----------
 async function api(method, path, body) {
@@ -168,6 +170,8 @@ function connectEvents() {
         if (S.logs.length > 3000) S.logs.splice(0, S.logs.length - 3000);
         if (S.tab === 'activity') appendLogRow(e);
       }
+    } else if (e.kind === 'schedules') {
+      if (S.view === 'tournaments') loadTournaments();
     } else if (e.kind === 'history') {
       // A game finished: reload the full history now if it is on screen,
       // otherwise the next visit to the tab fetches it fresh.
@@ -225,6 +229,7 @@ async function resync() {
     await refreshBots();
   } catch { return; }
   renderLive();
+  if (S.view === 'tournaments') loadTournaments();
   if (S.tab === 'activity' || S.tab === 'games' || S.tab === 'losses') renderBody();
 }
 
@@ -276,6 +281,11 @@ function render() {
     renderAnBar(); renderAnalytics();
     return;
   }
+  if (S.view === 'tournaments') {
+    app.innerHTML = '<div class="an"><div class="tvbar" id="tnbar"></div><div class="an-body" id="tnbody"></div></div>';
+    renderTnBar(); renderTournaments(); loadTournaments();
+    return;
+  }
   app.innerHTML = `
     <div class="shell">
       <div class="topbar" id="topbar"></div>
@@ -301,6 +311,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer
 function renderLive() {
   if (S.me && S.view === 'tv') { renderTVBar(); renderTV(); return; }
   if (S.me && S.view === 'analytics') { renderAnBar(); return; }
+  if (S.me && S.view === 'tournaments') { renderTnBar(); return; }
   if (!S.me || !$('#sidebar')) return;
   renderTopbar(); renderSidebar(); renderHead();
   if (S.tab === 'overview' || (S.tab === 'games' && S.history)) preserveFocus(renderBody);
@@ -620,6 +631,7 @@ function countsHTML() {
 function renderTopbar() {
   if (S.view === 'tv') { renderTVBar(); return; }
   if (S.view === 'analytics') { renderAnBar(); return; }
+  if (S.view === 'tournaments') { renderTnBar(); return; }
   const el = $('#topbar'); if (!el) return;
   patchHTML(el, `
     <button class="small icon-only drawer-btn" id="drawerBtn" aria-label="Bots" aria-controls="sidebar" aria-expanded="${S.drawer ? 'true' : 'false'}">${ic('menu')}</button>
@@ -628,6 +640,7 @@ function renderTopbar() {
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <a class="tv-link" href="/tournaments" id="tnBtn" title="Create lichess tournaments on a schedule">${ic('calendar')}<span class="lbl">Tournaments</span></a>
     <a class="tv-link" href="/analytics" id="anBtn" title="Statistics over every bot's finished games">${ic('chart')}<span class="lbl">Analytics</span></a>
     <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}<span class="lbl">TV</span></a>
     <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`);
@@ -635,6 +648,7 @@ function renderTopbar() {
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
   bindViewLink($('#anBtn'), 'analytics');
+  bindViewLink($('#tnBtn'), 'tournaments');
   if (S.menuOpen) placeMenu();
   bindLatencyHeader();
 
@@ -2622,7 +2636,7 @@ window.addEventListener('popstate', () => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (S.view === 'analytics' && S.me && !$('.modal-bg') && e.key === 'Escape' && !e.target.closest?.('input, select')) { setView('panel'); return; }
+  if ((S.view === 'analytics' || S.view === 'tournaments') && S.me && !$('.modal-bg') && e.key === 'Escape' && !e.target.closest?.('input, select')) { setView('panel'); return; }
   if (S.view !== 'tv' || !S.me || $('.modal-bg')) return;
   if (e.key === 'Escape' && !document.fullscreenElement) setView('panel');
   else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFullscreen();
@@ -3180,6 +3194,204 @@ function bindAnalytics(el, d) {
   });
   bindActivityHover($('#anAct', el), d.days);
   bindRatingHover($('#anRating', el), d);
+}
+
+// ---------- tournaments: created on lichess on a schedule ----------
+const TN = { data: null, err: '', account: null, accountErr: '' };
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const WEEK = [1, 2, 3, 4, 5, 6, 0]; // Monday first
+const myZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+function renderTnBar() {
+  const el = $('#tnbar'); if (!el) return;
+  const n = TN.data?.schedules.length;
+  patchHTML(el, `
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span>Tournaments</span></div>
+    <div class="subtle">${n ? plural(n, 'schedule') : ''}</div>
+    <div class="spacer"></div>
+    <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <a class="tv-link" href="/" id="tnPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
+  bindViewLink($('#tnPanelBtn'), 'panel');
+}
+
+async function loadTournaments() {
+  try {
+    TN.data = await api('GET', '/api/schedules'); TN.err = '';
+  } catch (e) { TN.err = e.message; }
+  if (S.view !== 'tournaments') return;
+  renderTnBar(); renderTournaments();
+  if (TN.data?.token_hint && !TN.account && !TN.accountErr) loadTnAccount();
+}
+
+async function loadTnAccount() {
+  try {
+    TN.account = await api('GET', '/api/schedules/account'); TN.accountErr = '';
+  } catch (e) { TN.account = null; TN.accountErr = e.message; }
+  if (S.view === 'tournaments') renderTournaments();
+}
+
+const fmtStart = (t) => new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const clockText = (limit, inc) => `${{ 15: '¼', 30: '½', 45: '¾', 90: '1½' }[limit] || limit / 60}+${inc}`;
+const ordinal = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+
+function whenText(s) {
+  const day = s.repeat === 'daily' ? 'Every day'
+    : s.repeat === 'weekly' ? (s.weekdays.length === 7 ? 'Every day' : `Every ${WEEK.filter((d) => s.weekdays.includes(d)).map((d) => DAY_NAMES[d]).join(', ')}`)
+      : s.repeat === 'monthly' ? `Monthly on the ${ordinal(s.month_day)}`
+        : new Date(`${s.date}T12:00`).toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  return `${day} at ${s.time}${s.timezone === myZone() ? '' : ` (${s.timezone})`}`;
+}
+
+function whatText(s) {
+  return [s.kind === 'swiss' ? 'Swiss' : 'Arena', clockText(s.limit, s.increment), s.variant === 'standard' ? '' : s.variant, s.rated ? 'rated' : 'casual',
+    s.kind === 'swiss' ? `${s.rounds} rounds` : `${s.minutes} min`, s.team && `team ${s.team}`, s.bots_allowed && 'bots allowed',
+    s.min_rating && `${s.min_rating}+`, s.max_rating && `up to ${s.max_rating}`].filter(Boolean).join(' · ');
+}
+
+function scheduleHTML(s) {
+  const now = Date.now();
+  const ahead = s.created.filter((t) => new Date(t.start) > now);
+  const past = s.created.filter((t) => new Date(t.start) <= now).reverse();
+  const made = new Set(ahead.map((t) => +new Date(t.start)));
+  const next = s.next.filter((t) => !made.has(+new Date(t)));
+  const link = (t) => `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.name || t.id)}</a> <span class="subtle">${esc(fmtStart(t.start))}</span>`;
+  return `<div class="card" data-sid="${esc(s.id)}">
+    <div class="tn-head">
+      <label class="switch" title="${s.enabled ? 'On' : 'Off: creates nothing'}"><input type="checkbox" data-toggle ${s.enabled ? 'checked' : ''} aria-label="Enable ${esc(s.name || 'schedule')}"><span></span></label>
+      <div class="tn-what"><b>${esc(s.name || 'Name picked by lichess')}</b><div class="subtle">${esc(whatText(s))}</div></div>
+      <div class="tn-acts"><button class="small" data-edit>${ic('pencil')}Edit</button><button class="small danger" data-del>${ic('trash')}Delete</button></div>
+    </div>
+    <div>${esc(whenText(s))} <span class="subtle">· created ${esc(leadText(s.lead_hours))} ahead</span></div>
+    ${s.error ? `<div class="banner err tn-err">${esc(s.error)}${s.retry_at && s.enabled ? `<div class="subtle">Tries again ${esc(fmtStart(s.retry_at))}</div>` : ''}</div>` : ''}
+    ${ahead.length ? `<div class="tn-list"><span class="subtle">On lichess</span>${ahead.map((t) => `<div>${link(t)}</div>`).join('')}</div>` : ''}
+    ${next.length ? `<div class="tn-list"><span class="subtle">Next</span>${next.map((t) => `<div>${esc(fmtStart(t))}</div>`).join('')}</div>` : ''}
+    ${past.length ? `<details><summary class="subtle">Past (${past.length})</summary>${past.map((t) => `<div>${link(t)}</div>`).join('')}</details>` : ''}
+  </div>`;
+}
+
+function tnTokenHTML(d) {
+  const who = TN.account ? `Creates tournaments as <b>${esc(TN.account.username)}</b>` : TN.accountErr ? `<span class="c-loss">${esc(TN.accountErr)}</span>` : d.token_hint ? 'Checking the token…' : 'Add a lichess API token with the <code>tournament:write</code> scope to create tournaments.';
+  return `<div class="card tn-head"><div class="tn-what">${who}${d.token_hint ? ` <span class="subtle mono">${esc(d.token_hint)}</span>` : ''}</div>
+    <button class="small" id="tnToken">${ic('key')}${d.token_hint ? 'Change token' : 'Add token'}</button></div>`;
+}
+
+function renderTournaments() {
+  const el = $('#tnbody'); if (!el) return;
+  const d = TN.data;
+  if (!d) { el.innerHTML = TN.err ? `<div class="banner err">${esc(TN.err)}</div>` : '<div class="empty">Loading…</div>'; return; }
+  const open = $$('details[open]', el).map((n) => n.closest('[data-sid]').dataset.sid);
+  el.innerHTML = `${TN.err ? `<div class="banner err">${esc(TN.err)}</div>` : ''}
+    ${tnTokenHTML(d)}
+    <div class="header"><h2>Schedules</h2><div class="actions"><button class="primary" id="tnNew">${ic('plus')}New schedule</button></div></div>
+    ${d.schedules.map(scheduleHTML).join('') || '<div class="card"><div class="empty">No schedules yet. A schedule creates an Arena or Swiss tournament every day, on certain weekdays, monthly, or once on a date.</div></div>'}`;
+  $('#tnToken', el).onclick = tnTokenModal;
+  $('#tnNew', el).onclick = () => scheduleModal(null);
+  for (const s of d.schedules) {
+    const c = $(`[data-sid="${s.id}"]`, el);
+    if (open.includes(s.id)) { const n = $('details', c); if (n) n.open = true; }
+    $('[data-edit]', c).onclick = () => scheduleModal(s);
+    $('[data-toggle]', c).onchange = async (e) => {
+      try { await act(() => api('PUT', `/api/schedules/${s.id}`, { ...s, enabled: e.target.checked }), e.target.checked ? 'Schedule on' : 'Schedule off'); } catch { /* shown */ }
+      loadTournaments();
+    };
+    $('[data-del]', c).onclick = async () => {
+      if (!confirm(`Delete the schedule "${s.name || whenText(s)}"? Tournaments it already created stay on lichess.`)) return;
+      await act(() => api('DELETE', `/api/schedules/${s.id}`), 'Schedule deleted');
+      loadTournaments();
+    };
+  }
+}
+
+function tnTokenModal() {
+  modal(`<h2>Lichess token for tournaments</h2>
+    <div class="row"><label for="tnTok">API token (tournament:write scope)</label><input id="tnTok" type="password" autocomplete="off" placeholder="lip_…">
+      <div class="help">Tournaments are created by this token's account. For a Swiss, or an arena for a team's members, it must be allowed to create tournaments for that team.</div></div>
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="tnTokGo">${ic('save')}Save</button></div>`, (m, close) => {
+    $('#tnTokGo', m).onclick = async () => {
+      const token = $('#tnTok', m).value.trim();
+      if (!token) { toast('Paste a token', 'err'); return; }
+      await act(() => api('PUT', '/api/schedules/token', { token }), 'Token saved');
+      TN.account = null; TN.accountErr = '';
+      close(); loadTournaments();
+    };
+  });
+}
+
+const LEADS = [1, 2, 3, 6, 12, 24, 48, 72, 168];
+const leadText = (h) => (h % 24 ? plural(h, 'hour') : plural(h / 24, 'day'));
+const secsText = (n) => (!n ? 'Automatic' : n < 60 ? `${n} seconds` : n < 3600 ? plural(n / 60, 'minute') : n < 86400 ? plural(n / 3600, 'hour') : plural(n / 86400, 'day'));
+
+function scheduleModal(s) {
+  const ch = TN.data.choices;
+  const d = s || { enabled: true, kind: 'arena', repeat: 'daily', weekdays: [], month_day: 1, date: '', time: '18:00', timezone: myZone(), lead_hours: 24,
+    name: '', description: '', team: '', limit: 180, increment: 2, variant: 'standard', rated: true, min_rating: 0, max_rating: 0, min_rated_games: 0,
+    minutes: 60, berserk: true, bots_allowed: true, rounds: 7, round_interval: 0 };
+  // Every value stays selectable, even one no longer on offer.
+  const sel = (id, label, list, cur, text = String, cls = '') => `<div class="field ${cls}"><label class="lbl" for="${id}">${label}</label><select id="${id}">${(list.includes(cur) ? list : [...list, cur]).map((v) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(text(v))}</option>`).join('')}</select></div>`;
+  const box = (id, label, on, cls = '') => `<div class="field check ${cls}"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><label class="lbl" for="${id}">${label}</label></div>`;
+  const input = (id, label, attrs, cur, cls = '', help = '') => `<div class="field ${cls}"><label class="lbl" for="${id}">${label}</label><input id="${id}" ${attrs} value="${esc(cur)}">${help ? `<div class="help">${help}</div>` : ''}</div>`;
+  const orAny = (list) => [0, ...list];
+  const mins = (n) => ({ 15: '¼', 30: '½', 45: '¾', 90: '1½' }[n] || n / 60) + ' min';
+  const zones = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : [];
+  modal(`<h2>${s ? 'Edit schedule' : 'New schedule'}</h2>
+    <div class="form tn-form">
+      ${sel('tnKind', 'Type', ['arena', 'swiss'], d.kind, (v) => (v === 'arena' ? 'Arena (regular)' : 'Swiss'))}
+      ${input('tnName', 'Name', 'maxlength="30" placeholder="Empty: lichess picks one"', d.name)}
+      ${sel('tnRepeat', 'Repeat', ['daily', 'weekly', 'monthly', 'once'], d.repeat, (v) => ({ daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', once: 'Once, on a date' }[v]))}
+      ${input('tnMonthDay', 'Day of the month', 'type="number" min="1" max="31"', d.month_day || 1, 'r-monthly', 'The last day in shorter months')}
+      ${input('tnDate', 'Date', 'type="date"', d.date, 'r-once')}
+      <div class="field wide r-weekly"><span class="lbl subtle">On</span><div class="checks">${WEEK.map((n) => `<label><input type="checkbox" data-day="${n}" ${d.weekdays.includes(n) ? 'checked' : ''}>${DAY_NAMES[n].slice(0, 3)}</label>`).join('')}</div></div>
+      ${input('tnTime', 'Starts at', 'type="time" required', d.time)}
+      ${input('tnZone', 'Time zone', 'list="tnZones" autocomplete="off"', d.timezone)}
+      <datalist id="tnZones">${zones.map((z) => `<option value="${esc(z)}">`).join('')}</datalist>
+      ${sel('tnLead', 'Create it on lichess', LEADS, d.lead_hours, (v) => `${leadText(v)} before`)}
+      ${sel('tnLimitA', 'Clock', ch.arena_limits, ch.arena_limits.includes(d.limit) ? d.limit : 180, mins, 'k-arena')}
+      ${sel('tnLimitS', 'Clock', ch.swiss_limits, d.limit, mins, 'k-swiss')}
+      ${sel('tnIncA', 'Increment', ch.arena_increments, ch.arena_increments.includes(d.increment) ? d.increment : 0, (v) => `${v} s`, 'k-arena')}
+      ${input('tnIncS', 'Increment (seconds)', 'type="number" min="0" max="120"', d.increment, 'k-swiss')}
+      ${sel('tnMinutes', 'Duration', ch.arena_minutes, d.minutes || 60, (v) => `${v} minutes`, 'k-arena')}
+      ${input('tnRounds', 'Rounds', 'type="number" min="3" max="100"', d.rounds || 7, 'k-swiss')}
+      ${sel('tnInterval', 'Between rounds', ch.round_intervals, d.round_interval, secsText, 'k-swiss')}
+      ${sel('tnVariant', 'Variant', ch.variants, d.variant)}
+      ${input('tnTeam', '<span class="k-swiss">Team</span><span class="k-arena">Team members only (optional)</span>', 'list="tnTeams" autocomplete="off" placeholder="team id or URL"', d.team)}
+      <datalist id="tnTeams">${(TN.account?.teams || []).map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</datalist>
+      ${sel('tnMin', 'Minimum rating', orAny(ch.min_ratings), d.min_rating, (v) => v || 'None')}
+      ${sel('tnMax', 'Maximum rating', orAny(ch.max_ratings), d.max_rating, (v) => v || 'None')}
+      ${sel('tnGames', 'Minimum rated games', orAny(ch.rated_games), d.min_rated_games, (v) => v || 'None')}
+      <div class="field wide"><label class="lbl" for="tnDesc">Description</label><textarea id="tnDesc" rows="3">${esc(d.description)}</textarea></div>
+      ${box('tnRated', 'Rated', d.rated)}
+      ${box('tnBerserk', 'Berserk allowed', d.berserk, 'k-arena')}
+      ${box('tnBots', 'Bots may join', d.bots_allowed, 'k-arena')}
+    </div>
+    <p class="help" id="tnNote"></p>
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="tnGo">${ic('save')}Save</button></div>`, (m, close) => {
+    $('.modal', m).classList.add('wide');
+    const val = (id) => $(`#${id}`, m).value, num = (id) => Number(val(id)), on = (id) => $(`#${id}`, m).checked;
+    const sync = () => {
+      const kind = val('tnKind'), rep = val('tnRepeat');
+      for (const k of ['arena', 'swiss']) $$(`.k-${k}`, m).forEach((n) => { n.hidden = k !== kind; });
+      for (const k of ['weekly', 'monthly', 'once']) $$(`.r-${k}`, m).forEach((n) => { n.hidden = k !== rep; });
+      $('#tnNote', m).textContent = `If the next start is less than ${leadText(num('tnLead'))} away, the tournament is created on lichess as soon as you save.${s?.created.some((t) => new Date(t.start) > Date.now()) ? ' Tournaments already created are not changed; cancel those on lichess if they no longer fit.' : ''}`;
+    };
+    for (const id of ['tnKind', 'tnRepeat', 'tnLead']) $(`#${id}`, m).onchange = sync;
+    sync();
+    $('#tnGo', m).onclick = async (ev) => {
+      const btn = ev.currentTarget, kind = val('tnKind'), sw = kind === 'swiss';
+      const body = {
+        enabled: d.enabled, kind, name: val('tnName'), description: val('tnDesc'), team: val('tnTeam'),
+        repeat: val('tnRepeat'), weekdays: $$('[data-day]:checked', m).map((n) => Number(n.dataset.day)), month_day: num('tnMonthDay'), date: val('tnDate'),
+        time: val('tnTime').slice(0, 5), timezone: val('tnZone').trim(), lead_hours: num('tnLead'),
+        limit: num(sw ? 'tnLimitS' : 'tnLimitA'), increment: num(sw ? 'tnIncS' : 'tnIncA'), variant: val('tnVariant'), rated: on('tnRated'),
+        min_rating: num('tnMin'), max_rating: num('tnMax'), min_rated_games: num('tnGames'),
+        minutes: num('tnMinutes'), berserk: on('tnBerserk'), bots_allowed: on('tnBots'), rounds: num('tnRounds'), round_interval: num('tnInterval'),
+      };
+      btn.disabled = true; // a second click would add a second schedule
+      try {
+        await act(() => (s ? api('PUT', `/api/schedules/${s.id}`, body) : api('POST', '/api/schedules', body)), 'Schedule saved');
+      } catch { btn.disabled = false; return; }
+      close(); loadTournaments();
+    };
+  });
 }
 
 boot();

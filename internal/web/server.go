@@ -28,6 +28,7 @@ import (
 	"shinkansen/internal/config"
 	"shinkansen/internal/engine"
 	"shinkansen/internal/lichess"
+	"shinkansen/internal/schedule"
 	"shinkansen/internal/store"
 )
 
@@ -48,6 +49,9 @@ type Server struct {
 	// TrustProxy: requests arriving from a loopback address come through a
 	// reverse proxy (Caddy) that sets X-Forwarded-For / X-Forwarded-Proto.
 	TrustProxy bool
+
+	// Schedules is the tournament scheduler; without one its API is absent.
+	Schedules *schedule.Scheduler
 
 	mu       sync.Mutex
 	sessions map[string]store.Session // keyed by sha256(token)
@@ -105,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", index)
 	mux.HandleFunc("GET /tv", index) // all live games at once; the page picks the view from the path
 	mux.HandleFunc("GET /analytics", index)
+	mux.HandleFunc("GET /tournaments", index)
 
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
@@ -145,6 +150,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bots/{id}/challenges/{cid}/{action}", s.auth(s.withBot(s.handleChallengeAction)))
 	mux.HandleFunc("POST /api/bots/{id}/arenas/{aid}/leave", s.auth(s.withBot(s.handleLeaveArena)))
 	mux.HandleFunc("POST /api/bots/{id}/games/{gid}/{action}", s.auth(s.withBot(s.handleGameAction)))
+
+	if s.Schedules != nil {
+		mux.HandleFunc("GET /api/schedules", s.auth(s.handleSchedules))
+		mux.HandleFunc("POST /api/schedules", s.auth(s.handlePutSchedule))
+		mux.HandleFunc("PUT /api/schedules/{sid}", s.auth(s.handlePutSchedule))
+		mux.HandleFunc("DELETE /api/schedules/{sid}", s.auth(s.handleDeleteSchedule))
+		mux.HandleFunc("GET /api/schedules/account", s.auth(s.handleScheduleAccount))
+		mux.HandleFunc("PUT /api/schedules/token", s.auth(s.handleScheduleToken))
+	}
 
 	return securityHeaders(mux)
 }

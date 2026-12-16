@@ -65,6 +65,19 @@ sharing is on it replaces the `Threads` value in each bot's engine options. **Th
 every CPU core; set it lower to leave cores free. Only UCI engines with a `Threads` option take part; any
 other engine is counted as using one thread.
 
+## Scheduled tournaments
+
+The **Tournaments** page (top bar) creates lichess tournaments on a schedule: Arena or Swiss, daily, on chosen
+weekdays, monthly, or once on a date, at a time in the time zone you pick. Add a lichess API token with the
+`tournament:write` scope there first; it is separate from the bots' tokens, and its account is the tournaments'
+creator. A Swiss needs a team that account may create tournaments for.
+
+Each tournament is created some time ahead of its start (a day by default) so players can find it, and shinkansen
+must be running at some point in that window: a start it was down for is skipped, not made up. If lichess refuses
+one, the reason is shown on the schedule and it is tried again later. Lichess allows about 12 new tournaments per
+day. Changing or deleting a schedule leaves the tournaments it already created as they are. Schedules and the token
+are kept in `data/schedules.json` (`0600`).
+
 ## Loss reports
 
 Every lost game leaves a JSON report in `data/losses/<bot>/` (`<ended>_<game>.json`, with one summary line per
@@ -164,6 +177,7 @@ internal/lichess   Bot API client (NDJSON streams, rate limits)
 internal/engine    UCI / XBoard / homemade engines
 internal/book      Polyglot reader (hash verified against the spec)
 internal/bot       bot runtime: challenges, games, sources, chat, matchmaking
+internal/schedule  tournament scheduler
 internal/store     data dir persistence
 internal/web       JSON API + SSE + embedded single-page UI
 ```
