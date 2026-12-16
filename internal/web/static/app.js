@@ -7,8 +7,20 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 // A player's title, with a space after it; BOT in lichess's purple.
 const titleHTML = (t) => (t ? `<span class="title${t === 'BOT' ? ' bot' : ''}">${esc(t)}</span> ` : '');
-// nameHTML is for names that come with the title in front ("BOT name").
-const nameHTML = (n) => (String(n ?? '').startsWith('BOT ') ? titleHTML('BOT') + esc(n.slice(4)) : esc(n));
+const siteOf = (b) => (b?.url || 'https://lichess.org/').replace(/\/$/, '');
+// playerHTML is a player's name as a link to their profile on b's site, with
+// a card on hover (see "player card"). Names that are no account ("AI level
+// 5") stay plain text.
+function playerHTML(b, title, name) {
+  const label = `${titleHTML(title)}<span class="pname">${esc(name)}</span>`;
+  if (!b || !/^[\w-]{2,30}$/.test(name || '')) return label;
+  return `<a class="player" href="${esc(siteOf(b))}/@/${esc(name)}" target="_blank" rel="noopener" data-player="${esc(name)}" data-pbot="${esc(b.id)}">${label}</a>`;
+}
+// The same for names that come with the title in front ("BOT name").
+function fullNameHTML(b, full) {
+  const m = /^([A-Z]{2,3}) ([\w-]+)$/.exec(full || '');
+  return m ? playerHTML(b, m[1], m[2]) : playerHTML(b, '', full);
+}
 
 // ---------- icons ----------
 // Inline SVG icons drawn on Lucide's 24px grid (lucide.dev, ISC licence):
@@ -55,6 +67,13 @@ const ICONS = {
   pencil: '<path d="M21.2 6.8a1 1 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6L7 20.7a2 2 0 0 0 .8-.5z"/><path d="m15 5 4 4"/>',
   chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  bullet: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+  blitz: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  rapid: '<path d="M13 16a3 3 0 0 1 2.24 5"/><path d="M18 12h.01"/><path d="M18 21h-8a4 4 0 0 1-4-4 7 7 0 0 1 7-7h.2L9.6 6.4a1 1 0 1 1 2.8-2.8L15.8 7h.2c3.3 0 6 2.7 6 6v1a2 2 0 0 1-2 2h-1a3 3 0 0 0-3 3"/><path d="M20 8.54V4a2 2 0 1 0-4 0v3"/><path d="M7.61 12.52a3 3 0 1 0-1.6 4.3"/>',
+  classical: '<path d="m12 10 2 4v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3a8 8 0 1 0-16 0v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3l2-4z"/><path d="M4.82 7.9 8 10"/><path d="M15.18 7.9 12 10"/><path d="M16.93 10H20a2 2 0 0 1 0 4H2"/>',
+  dice: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 8h.01M16 8h.01M8 12h.01M16 12h.01M8 16h.01M16 16h.01"/>',
   tv: '<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>',
   dashboard: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
   history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
@@ -758,13 +777,12 @@ function renderHead() {
   }
   const running = b.status === 'running' || b.status === 'starting';
   const stopping = b.status === 'stopping';
-  const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
   patchHTML(el, `
     <div class="header">
       <h2>${esc(b.name)}</h2>
       <span class="pill ${esc(b.status)}">${esc(b.status)}${b.quitting ? ' (finishing games)' : ''}${b.paused ? ' (paused)' : ''}</span>
       ${b.paused ? `<span class="subtle" title="Plays its games in progress, takes no new ones">${esc(b.paused)}</span>` : ''}
-      ${b.username ? `<a href="${esc(base)}/@/${esc(b.username)}" target="_blank" rel="noopener">${titleHTML(b.title)}${esc(b.username)}</a>` : ''}
+      ${b.username ? `${playerHTML(b, b.title, b.username)}` : ''}
       <span class="subtle">engine: ${esc(b.engine)}</span>
       <div class="actions">
         <button id="cloneBtn" title="Create a new bot with the same settings">${ic('copy')}Clone</button>
@@ -840,8 +858,8 @@ function overviewHTML(b) {
     <h3>Games in progress</h3>
     ${b.games.length ? `<div class="games${gamesLayout(b.games.length).wide ? ' wide' : ''}" style="${gamesLayoutStyle(b.games.length)}">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
     <div class="grid cols2" style="margin-top:16px">
-      <div class="card"><h3>Challenge queue</h3>${challengeTable(b.queue, 'in')}</div>
-      <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b.outgoing, 'out')}</div>
+      <div class="card"><h3>Challenge queue</h3>${challengeTable(b, b.queue, 'in')}</div>
+      <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b, b.outgoing, 'out')}</div>
     </div>
     <div class="card"><h3>Recent games</h3>${historyTable(b.recent.slice(0, 10), b, b.games)}</div>`;
 }
@@ -857,10 +875,10 @@ function challengeBreakdown(c) {
   return parts.join(' · ');
 }
 
-function challengeTable(list, dir) {
+function challengeTable(b, list, dir) {
   if (!list.length) return `<div class="empty">None</div>`;
   return `<table class="chal"><tr><th>${dir === 'in' ? 'From' : 'To'}</th><th>Game</th><th></th></tr>${list.map((c) => `
-    <tr><td>${dir === 'in' ? `${titleHTML(c.title)}${esc(c.challenger)} <span class="subtle">${c.rating || ''}</span>` : nameHTML(c.opponent)}</td>
+    <tr><td>${dir === 'in' ? `${playerHTML(b, c.title, c.challenger)} <span class="subtle">${c.rating || ''}</span>` : fullNameHTML(b, c.opponent)}</td>
     <td>${esc(c.rated ? 'rated' : 'casual')} ${esc(c.variant)} ${esc(c.time_control)}</td>
     <td style="text-align:right">${dir === 'in'
       ? `<button class="small" data-ch="${esc(c.id)}" data-act="accept">${ic('check')}Accept</button> <button class="small danger" data-ch="${esc(c.id)}" data-act="decline">${ic('x')}Decline</button>`
@@ -875,12 +893,12 @@ function historyTable(list, b, live = []) {
   const kind = (r) => `${esc(r.rated ? 'rated' : 'casual')} ${esc(r.variant)} ${tcLabel(r)}`;
   const liveRows = live.map((g) => `
     <tr class="liverow"><td><span class="pill playing">playing</span></td>
-    <td>${titleHTML(g.opponent_title)}${esc(g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
+    <td>${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
     <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span>${openingLine(g)}</td>
     <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? g.rating || '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
   const doneRows = list.map((r) => `
     <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
-    <td>${nameHTML(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
+    <td>${fullNameHTML(b, r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
     <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
     <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
   return `<table class="hist"><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
@@ -959,7 +977,7 @@ function h2hHTML(b, g) {
   return `<div class="h2h" aria-label="Match history">
       <div class="h2h-games">${games}</div>
       ${score(h.match, 'match', 'Score of the current match')}
-      <div class="h2h-names"><span>${titleHTML(g.opponent_title)}${esc(g.opponent)}</span><span>${titleHTML(b.title)}${esc(b.username)}</span></div>
+      <div class="h2h-names"><span>${playerHTML(b, g.opponent_title, g.opponent)}</span><span>${playerHTML(b, b.title, b.username)}</span></div>
       ${score(h.score, 'total', 'Score over all games')}
     </div>`;
 }
@@ -975,9 +993,9 @@ function gameHTML(b, g) {
   const chat = (g.chat || []).slice(-30);
   return `<div class="game">
     <div class="g-main">
-    <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
+    <div class="players"><span class="who">${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
     ${board}
-    <div class="players"><span class="who"><b>${esc(b.username)}</b> <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${materialHTML(g, myClock)}${clock(myClock)}</div>
+    <div class="players"><span class="who">${playerHTML(b, '', b.username)} <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${materialHTML(g, myClock)}${clock(myClock)}</div>
     </div>
     <div class="g-side">
     <div class="info">
@@ -1410,6 +1428,106 @@ function since(t) {
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
 }
 
+// ---------- player card ----------
+// Hovering over a player's name (playerHTML) shows their profile, as on
+// lichess. The mouse can move onto the card to use its links; touch just
+// follows the name's link.
+const CARD_PERFS = [['bullet', 'Bullet'], ['blitz', 'Blitz'], ['rapid', 'Rapid'], ['classical', 'Classical'], ['correspondence', 'Correspondence', 'send'], ['chess960', 'Chess960', 'dice']];
+const CARD_VARIANTS = { ultraBullet: 'UltraBullet', crazyhouse: 'Crazyhouse', antichess: 'Antichess', atomic: 'Atomic', horde: 'Horde', kingOfTheHill: 'King of the Hill', racingKings: 'Racing Kings', threeCheck: 'Three-check' };
+const playerSeen = new Map(); // bot id/name -> { at, p: promise of the profile }
+const card = { el: null, key: '', timer: 0 };
+
+function loadPlayer(bot, name) {
+  const key = `${bot}/${name.toLowerCase()}`;
+  const hit = playerSeen.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.p;
+  const p = api('GET', `/api/bots/${encodeURIComponent(bot)}/player/${encodeURIComponent(name)}`);
+  if (playerSeen.size > 200) playerSeen.clear();
+  playerSeen.set(key, { at: Date.now(), p });
+  p.catch(() => playerSeen.delete(key)); // try again next time
+  return p;
+}
+
+function agoLong(ms) {
+  const d = Math.floor((Date.now() - ms) / 86400000);
+  const [n, unit] = d >= 365 ? [Math.floor(d / 365), 'year'] : d >= 30 ? [Math.floor(d / 30), 'month'] : d >= 7 ? [Math.floor(d / 7), 'week'] : [d, 'day'];
+  return n ? `${n} ${unit}${n > 1 ? 's' : ''} ago` : 'today';
+}
+
+function playerCardHTML(site, name, p, err) {
+  const url = `${site}/@/${name}`;
+  const link = (href, icon, label, text = '') => `<a href="${esc(href)}" target="_blank" rel="noopener" title="${label}" aria-label="${label}">${ic(icon)}${text}</a>`;
+  const head = `<div class="pc-head"><i class="pc-dot${p?.online ? ' on' : ''}" title="${p ? (p.online ? 'Online' : 'Offline') : ''}"></i>${titleHTML(p?.title)}<b>${esc(p?.username || name)}</b></div>`;
+  const actions = `<div class="pc-actions">${link(p?.playing || `${url}/tv`, 'tv', p?.playing ? 'Watch the current game' : 'Watch games')}${link(`${site}/inbox/${name}`, 'message', 'Message')}${link(`${site}/?user=${name}#friend`, 'swords', 'Challenge')}${link(url, 'user', 'Profile', 'Profile')}</div>`;
+  if (!p) return `${head}<div class="pc-note">${err ? esc(err) : `${spinner()}Loading…`}</div>${actions}`;
+  if (p.disabled) return `${head}<div class="pc-note">This account is closed</div>`;
+  const perfs = p.perfs || {};
+  const played = (k) => perfs[k]?.games > 0;
+  const rating = (k) => (played(k) ? `${perfs[k].rating}${perfs[k].prov ? '?' : ''}` : '–');
+  const title = (k, label) => `${label}${played(k) ? `: ${perfs[k].games.toLocaleString()} games` : ': not played'}`;
+  const main = CARD_PERFS.map(([k, label, icon]) => `<span class="${played(k) ? '' : 'none'}" title="${esc(title(k, label))}">${ic(icon || k)}${rating(k)}</span>`).join('');
+  const others = Object.entries(CARD_VARIANTS).filter(([k]) => played(k)).map(([k, label]) => `<span title="${esc(title(k, label))}">${label} <b>${rating(k)}</b></span>`).join('');
+  const hours = Math.round((p.playTime?.total || 0) / 3600);
+  const row = (k, v) => `<div><span>${k}</span><span>${v}</span></div>`;
+  return `${head}
+    <div class="pc-perfs">${main}</div>${others ? `<div class="pc-variants">${others}</div>` : ''}
+    ${p.tosViolation ? '<div class="pc-note bad">Marked for violating the terms of service</div>' : ''}
+    ${actions}
+    <div class="pc-rows">${row('Games played', `${(p.count?.all || 0).toLocaleString()} (${(p.count?.rated || 0).toLocaleString()} rated)`)}
+      ${row('Time spent playing', `${hours.toLocaleString()} hour${hours === 1 ? '' : 's'}`)}
+      ${p.createdAt ? row('Joined', agoLong(p.createdAt)) : ''}</div>`;
+}
+
+function hidePlayerCard() {
+  clearTimeout(card.timer);
+  card.key = '';
+  if (card.el) card.el.hidden = true;
+}
+
+function showPlayerCard(a) {
+  const { player: name, pbot } = a.dataset;
+  const key = `${pbot}/${name}`;
+  if (card.key === key) return;
+  card.key = key;
+  if (!card.el) {
+    card.el = document.createElement('div');
+    card.el.className = 'player-card';
+    document.body.appendChild(card.el);
+  }
+  const at = a.getBoundingClientRect(); // the panel may redraw the name later
+  const site = siteOf(S.bots.find((b) => b.id === pbot));
+  const draw = (p, err) => {
+    if (card.key !== key) return; // left, or over another name by now
+    const el = card.el;
+    el.innerHTML = playerCardHTML(site, name, p, err);
+    el.hidden = false;
+    const w = el.offsetWidth, h = el.offsetHeight, gap = 6;
+    const below = at.bottom + gap + h <= innerHeight - 8 || at.top - gap - h < 8;
+    el.style.left = `${Math.max(8, Math.min(at.left, innerWidth - w - 8))}px`;
+    el.style.top = `${Math.max(8, below ? Math.min(at.bottom + gap, innerHeight - h - 8) : at.top - gap - h)}px`;
+  };
+  draw();
+  loadPlayer(pbot, name).then((p) => draw(p), (e) => draw(null, e.message));
+}
+
+document.addEventListener('pointerover', (ev) => {
+  if (ev.pointerType === 'touch' || !ev.target.closest) return;
+  const a = ev.target.closest('[data-player]');
+  if (!a && !card.key && !card.timer) return;
+  clearTimeout(card.timer);
+  card.timer = 0;
+  if (a) card.timer = setTimeout(() => { card.timer = 0; if (a.isConnected) showPlayerCard(a); }, 250);
+  else if (!ev.target.closest('.player-card')) card.timer = setTimeout(() => { card.timer = 0; hidePlayerCard(); }, 200);
+});
+document.documentElement.addEventListener('pointerleave', hidePlayerCard);
+document.addEventListener('focusin', (ev) => {
+  const a = ev.target.closest('[data-player]');
+  if (a && a.matches(':focus-visible')) showPlayerCard(a);
+  else if (!ev.target.closest('.player-card')) hidePlayerCard();
+});
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hidePlayerCard(); });
+document.addEventListener('scroll', (ev) => { if (card.key && !ev.target.closest?.('.chat')) hidePlayerCard(); }, true);
+
 // ---------- history ----------
 async function loadHistory() {
   const b = cur(); if (!b) return;
@@ -1480,7 +1598,7 @@ function renderLosses(el, b) {
         <input type="checkbox" class="loss-sel" ${S.lossSel.has(k) ? 'checked' : ''} title="Select for copying several reports at once">
         <span class="pill ${incomplete ? 'aborted' : 'loss'}">${incomplete ? 'incomplete' : 'loss'}</span>
         <b>${esc(r.termination || r.status)}</b>
-        <span>vs ${nameHTML(r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
+        <span>vs ${fullNameHTML(S.bots.find((x) => x.id === r.bot) || cur(), r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
         <span class="subtle">${r.time_control ? esc(r.time_control) + ' ' : ''}${esc(r.speed)} ${esc(r.variant)} · as ${esc(r.color)} · ${Math.ceil(r.plies / 2)} moves${S.lossAll ? ` · ${esc(r.bot)}` : ''}</span>
         <span class="subtle loss-when">${esc(new Date(r.ended_at).toLocaleString())}</span>
       </div>
@@ -2282,7 +2400,7 @@ function settingsExtraHTML(b) {
 
 function accountSummary(a) {
   if (a.error) return `<span style="color:var(--red)">${esc(a.error)}</span>`;
-  return `<b>${titleHTML(a.title)}${esc(a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">${ic('bot')}Upgrade to BOT…</button>`}`;
+  return `<b>${playerHTML(cur(), a.title, a.username)}</b> ${a.title === 'BOT' ? '<span class="pill running">BOT account</span>' : `<span class="pill error">not a BOT account</span> <button class="small danger" id="upgradeBtn">${ic('bot')}Upgrade to BOT…</button>`}`;
 }
 
 function dangerHTML() {
@@ -2764,9 +2882,9 @@ function tvTileHTML(b, g) {
   const mode = st?.mode === 'thinking' ? '<span class="estat-mode on" title="thinking">●</span>'
     : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
   return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
-    <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
+    <div class="players"><span class="who">${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
     <div class="tv-boardwrap">${board}${bar}</div>
-    <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b> <span class="subtle">${g.rating || ''}</span>${mode}</span>${materialHTML(g, myClock)}${clock(myClock)}</div>
+    <div class="players"><span class="who">${playerHTML(b.username ? b : null, '', b.username || b.name)} <span class="subtle">${g.rating || ''}</span>${mode}</span>${materialHTML(g, myClock)}${clock(myClock)}</div>
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
       <span>move ${Math.floor(moves.length / 2) + 1}</span>
@@ -3211,11 +3329,10 @@ function anOpponents(d) {
   const rows = d.opponents.filter((g) => anMatch('opponents', g.name, g.key));
   if (!rows.length) return `<div class="empty">${AN.q.opponents ? 'No opponent matches' : 'No opponents yet'}</div>`;
   const id = 'opponents';
-  const base = (S.bots.find((b) => b.url)?.url || 'https://lichess.org/').replace(/\/$/, '');
   const multi = S.bots.length > 1;
   return anMore(id, anSorted(id, rows), 20, (list) => `<div class="an-scroll"><table class="an-table">
     <tr>${anTh(id, 'name', 'Opponent', '', '')}${anTh(id, 'n', 'Games')}<th class="wdl-h">W / D / L</th>${anTh(id, 'score', 'Score')}${anTh(id, 'avg', 'Rating', 'Their average rating over these games')}${anTh(id, 'perf', 'Perf.', 'Our performance rating against them')}${anTh(id, 'diff', '± Rating', 'Net rating change from games against them')}${anTh(id, 'white', 'As white')}${anTh(id, 'black', 'As black')}${multi ? '<th>Bots</th>' : ''}${anTh(id, 'last', 'Last played', '', '')}</tr>
-    ${list.map((g) => `<tr><td class="an-name"><a href="${esc(base)}/@/${encodeURIComponent(g.name || g.key)}" target="_blank" rel="noopener">${nameHTML(g.name || g.key)}</a></td>
+    ${list.map((g) => `<tr><td class="an-name">${fullNameHTML(S.bots.find((b) => b.url) || S.bots[0], g.name || g.key)}</td>
       <td class="num">${nOf(g.wdl)}</td><td class="wdl-cell">${wdlBar(g.wdl)}</td><td class="num"><b>${pct(scoreOf(g.wdl))}</b> <span class="subtle">${g.wdl.win}/${g.wdl.draw}/${g.wdl.loss}</span></td>
       <td class="num">${g.wdl.avg_opp || '—'}</td><td class="num">${g.wdl.perf || '—'}</td><td class="num">${g.wdl.rated ? ratingDiffHTML(g.wdl.rating_diff) : '<span class="subtle">—</span>'}</td>
       ${anColorCell(g.as?.white)}${anColorCell(g.as?.black)}

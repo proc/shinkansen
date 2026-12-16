@@ -42,9 +42,10 @@ const (
 )
 
 type Server struct {
-	mgr    *bot.Manager
-	store  *store.Store
-	secure bool // set Secure on cookies (TLS)
+	players playerCache
+	mgr     *bot.Manager
+	store   *store.Store
+	secure  bool // set Secure on cookies (TLS)
 
 	// TrustProxy: requests arriving from a loopback address come through a
 	// reverse proxy (Caddy) that sets X-Forwarded-For / X-Forwarded-Proto.
@@ -143,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/analytics", s.auth(s.handleAnalytics))
 	mux.HandleFunc("GET /api/bots/{id}/losses", s.auth(s.withBot(s.handleLosses)))
 	mux.HandleFunc("GET /api/bots/{id}/losses/{gid}", s.auth(s.withBot(s.handleLossReport)))
+	mux.HandleFunc("GET /api/bots/{id}/player/{name}", s.auth(s.withBot(s.handlePlayer)))
 	mux.HandleFunc("GET /api/bots/{id}/account", s.auth(s.withBot(s.handleAccount)))
 	mux.HandleFunc("POST /api/bots/{id}/upgrade", s.auth(s.withBot(s.handleUpgrade)))
 	mux.HandleFunc("POST /api/bots/{id}/engine/probe", s.auth(s.withBot(s.handleProbe)))

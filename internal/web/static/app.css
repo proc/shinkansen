@@ -219,6 +219,31 @@ tr:last-child td { border-bottom: none; }
 .board .pc { position: absolute; inset: 0; background: center / 94% no-repeat; z-index: 1; will-change: transform; }
 .board .pc.moving { z-index: 3; }
 /* head-to-head table: opponent above, us below, as on the board */
+a.player { color: inherit; }
+a.player:hover { text-decoration: none; }
+a.player:hover .pname { color: var(--accent); }
+.players .pname { font-weight: 700; }
+/* player card, shown when hovering over a name */
+.player-card { position: fixed; z-index: 950; width: 300px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.5); overflow: hidden; font-size: 13px; }
+.player-card[hidden] { display: none; }
+.pc-head { display: flex; align-items: center; gap: 6px; padding: 11px 12px 8px; font-size: 15px; }
+.pc-head b { overflow: hidden; text-overflow: ellipsis; }
+.pc-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--line); margin-right: 2px; }
+.pc-dot.on { background: var(--green); }
+.pc-perfs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 2px 12px 11px; font-variant-numeric: tabular-nums; }
+.pc-perfs span { display: flex; align-items: center; gap: 7px; }
+.pc-perfs .none { color: var(--muted); opacity: .6; }
+.pc-variants { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 12px 11px; font-size: 12px; color: var(--muted); }
+.pc-variants b { color: var(--text); font-weight: 500; }
+.pc-note { padding: 2px 12px 11px; color: var(--muted); }
+.pc-note.bad { color: var(--red); }
+.pc-actions { display: grid; grid-template-columns: 1fr 1fr 1fr 2fr; border: solid var(--line); border-width: 1px 0; }
+.pc-actions a { display: flex; align-items: center; justify-content: center; gap: 7px; height: 34px; color: var(--text); }
+.pc-actions a + a { border-left: 1px solid var(--line); }
+.pc-actions a:hover { background: var(--line); text-decoration: none; }
+.pc-rows div { display: flex; justify-content: space-between; padding: 6px 12px; }
+.pc-rows div:nth-child(odd) { background: var(--panel); }
+.pc-rows span:first-child { color: var(--muted); }
 .title.bot { color: #cd63d9; font-weight: 600; }
 /* Full width like the panels below it: the game columns share the room. */
 .g-side { container-type: inline-size; }
