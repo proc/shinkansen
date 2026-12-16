@@ -668,7 +668,7 @@ function renderSidebar() {
     if (isSolo) meta.unshift('<span class="solo-tag">solo</span>');
     return `
     <div class="botitem ${b.id === S.sel ? 'active' : ''}" data-id="${esc(b.id)}">
-      <span class="dot ${esc(b.status)}"></span>
+      <span class="dot ${esc(b.status)} ${b.games.length ? 'playing' : ''}"></span>
       <div class="bi-text"><div class="bi-name">${esc(b.name)}</div>
       <div class="meta">${meta.join(' · ')}</div></div>
       <div class="bi-acts">

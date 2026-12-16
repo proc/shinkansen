@@ -154,6 +154,15 @@ textarea { resize: vertical; }
 .dot.running { background: var(--green); box-shadow: 0 0 6px var(--green); }
 .dot.starting, .dot.stopping { background: var(--yellow); }
 .dot.error { background: var(--red); }
+/* Playing: a gyroscope, two rings tumbling about crossed axes around a
+   glowing core. After the statuses, to win over them. The rings overhang the
+   dot's box, so the row does not shift when a game starts. */
+.dot.playing { position: relative; background: radial-gradient(circle, var(--red) 2.5px, transparent 4.5px); box-shadow: none; }
+.dot.playing::before, .dot.playing::after { content: ""; position: absolute; inset: -5px; border: 1.5px solid var(--red); border-radius: 50%; animation: gyro-a 1.8s linear infinite; }
+.dot.playing::after { inset: -3px; opacity: .65; animation: gyro-b 1.3s linear infinite; }
+@keyframes gyro-a { from { transform: rotate3d(1, 1, 0, 45deg); } to { transform: rotate3d(1, 1, 0, 405deg); } }
+@keyframes gyro-b { from { transform: rotate3d(1, -1, 0, 60deg); } to { transform: rotate3d(1, -1, 0, 420deg); } }
+@media (prefers-reduced-motion: reduce) { .dot.playing::before, .dot.playing::after { animation-play-state: paused; } }
 
 .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); }
 .pill.running { color: var(--green); border-color: #2b5a44; }
