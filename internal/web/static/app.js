@@ -2821,6 +2821,7 @@ function renderAnalytics() {
       <div class="card"><h3>Results</h3>${anResultsHTML(d)}</div>
       <div class="card"><h3>Streaks</h3>${anStreaksHTML(d.streaks)}</div>
     </div>
+    <div class="card"><h3>Openings ${anOpenToggle()}</h3>${anSearch('openings', 'Filter openings')}${anOpenings(d)}</div>
     <div class="card"><h3>Games per ${anActivityUnit(d.days)}</h3>${anActivityHTML(d.days)}</div>
     ${d.ratings.length ? `<div class="card"><h3>Rating</h3>${anRatingHTML(d)}</div>` : ''}
     ${d.bots.length > 1 ? `<div class="card"><h3>By bot</h3>${anTable('bots', d.bots, { name: (g) => `<span class="key" style="background:${botColor(g.key)}"></span>${esc(botName(g.key))}`, label: 'Bot' })}</div>` : ''}
@@ -2828,7 +2829,6 @@ function renderAnalytics() {
       <div class="card"><h3>By time control</h3>${anTable('speeds', d.speeds, { label: 'Speed', compact: true })}</div>
       <div class="card"><h3>By opponent rating</h3>${anTable('bands', d.bands, { label: 'Opponent rating', compact: true, fixed: true })}</div>
     </div>
-    <div class="card"><h3>Openings ${anOpenToggle()}</h3>${anSearch('openings', 'Filter openings')}${anOpenings(d)}</div>
     <div class="card"><h3>Opponents <span class="subtle h3-sub">${plural(d.opponent_count, 'opponent')}${d.opponent_count > d.opponents.length ? `, the ${d.opponents.length} most played shown` : ''}</span></h3>${anSearch('opponents', 'Filter opponents')}${anOpponents(d)}</div>
     <div class="grid cols2">
       <div class="card"><h3>How games ended</h3>${anTable('endings', d.endings, { label: 'Ending', compact: true, name: (g) => esc(anEnding(g.key)) })}</div>
@@ -3114,15 +3114,21 @@ function anOpenToggle() {
 }
 
 function anOpenings(d) {
-  const rows = (AN.open === 'family' ? d.families : d.openings).filter((g) => anMatch('openings', g.key, g.name));
+  const all = AN.open === 'family' ? d.families : d.openings;
+  const rows = all.filter((g) => anMatch('openings', g.key, g.name));
   if (!rows.length) return `<div class="empty">${AN.q.openings ? 'No opening matches' : 'No openings recorded yet: they are named from the moves as games are played.'}</div>`;
   const id = 'openings';
-  const named = rows.reduce((n, g) => n + nOf(g.wdl), 0);
-  return `<div class="subtle an-note">${plural(named, 'decided game')} with a named opening${AN.q.openings ? ' match' : ''}.</div>` + anMore(id, anSorted(id, rows), 20, (list) => `<div class="an-scroll"><table class="an-table">
-    <tr>${anTh(id, 'name', 'Opening', '', '')}${anTh(id, 'n', 'Games')}<th class="wdl-h">W / D / L</th>${anTh(id, 'win', 'Win')}${anTh(id, 'draw', 'Draw')}${anTh(id, 'loss', 'Loss')}${anTh(id, 'score', 'Score')}${anTh(id, 'white', 'As white', 'Games and score with white')}${anTh(id, 'black', 'As black', 'Games and score with black')}${anTh(id, 'perf', 'Perf.', 'Performance rating')}</tr>
-    ${list.map((g) => `<tr><td class="an-name">${esc(g.name || g.key)}</td><td class="num">${nOf(g.wdl)}</td><td class="wdl-cell">${wdlBar(g.wdl)}</td>
-      <td class="num">${pct(share('win', g.wdl))}</td><td class="num">${pct(share('draw', g.wdl))}</td><td class="num">${pct(share('loss', g.wdl))}</td><td class="num"><b>${pct(scoreOf(g.wdl))}</b></td>
-      ${anColorCell(g.as?.white)}${anColorCell(g.as?.black)}<td class="num">${g.wdl.perf || '—'}</td></tr>`).join('')}
+  // Usage is each opening's share of every game with a named opening.
+  const named = all.reduce((n, g) => n + nOf(g.wdl), 0);
+  const cell = (k, w) => `<td class="num" title="${anCount(w[k], k)}">${w[k]} <span class="subtle">· ${pct(share(k, w))}</span></td>`;
+  return `<div class="subtle an-note">${plural(all.length, AN.open === 'family' ? 'opening family' : 'opening line').replace('familys', 'families')} over ${plural(named, 'decided game')} with a named opening.</div>` + anMore(id, anSorted(id, rows), 20, (list) => `<div class="an-scroll"><table class="an-table">
+    <tr>${anTh(id, 'name', 'Opening', '', '')}${anTh(id, 'n', 'Used', 'Games played in this opening, and their share of all games with a named opening')}<th class="wdl-h">W / D / L</th>${anTh(id, 'win', 'Wins')}${anTh(id, 'draw', 'Draws')}${anTh(id, 'loss', 'Losses')}${anTh(id, 'score', 'Score', 'Points won out of points played')}${anTh(id, 'white', 'As white', 'Games and score with white')}${anTh(id, 'black', 'As black', 'Games and score with black')}${anTh(id, 'avg', 'Avg. opp.', 'Average opponent rating')}${anTh(id, 'perf', 'Perf.', 'Performance rating')}${anTh(id, 'diff', '± Rating', 'Net rating change from rated games in this opening')}${anTh(id, 'last', 'Last played', '', '')}</tr>
+    ${list.map((g) => `<tr><td class="an-name">${esc(g.name || g.key)}</td>
+      <td class="num"><b>${nOf(g.wdl)}</b> <span class="subtle">· ${pct(named ? nOf(g.wdl) / named : null, 1)}</span></td><td class="wdl-cell">${wdlBar(g.wdl)}</td>
+      ${cell('win', g.wdl)}${cell('draw', g.wdl)}${cell('loss', g.wdl)}<td class="num"><b>${pct(scoreOf(g.wdl))}</b></td>
+      ${anColorCell(g.as?.white)}${anColorCell(g.as?.black)}<td class="num">${g.wdl.avg_opp || '—'}</td><td class="num">${g.wdl.perf || '—'}</td>
+      <td class="num">${g.wdl.rated ? ratingDiffHTML(g.wdl.rating_diff) : '<span class="subtle">—</span>'}</td>
+      <td class="subtle" title="${esc(new Date(g.last).toLocaleString())}">${esc(since(g.last))} ago</td></tr>`).join('')}
   </table></div>`);
 }
 
