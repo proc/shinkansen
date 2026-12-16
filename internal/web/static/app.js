@@ -915,9 +915,9 @@ function tcLabel(g) {
   return `${g.time_control ? esc(g.time_control) + ' ' : ''}${esc(g.speed)}`;
 }
 
-// materialHTML is the row by a player ('w' or 'b') with the pieces they have
+// materialHTML goes beside a player's name ('w' or 'b'): the pieces they have
 // more of than the other side, and by how many points they lead. Even trades
-// cancel out. The row is there even when empty, so the board never moves.
+// cancel out.
 const PIECE_POINTS = { q: ['queen', 9], r: ['rook', 5], b: ['bishop', 3], n: ['knight', 3], p: ['pawn', 1] };
 function materialHTML(g, side) {
   const pieces = g.fen ? g.fen.split(' ')[0] : '';
@@ -939,6 +939,8 @@ function materialHTML(g, side) {
 // games, oldest first, then the score of the current match and of all games.
 // Each game is one column with both results. Newest come first in the markup:
 // the row fills from the right and games that do not fit wrap out of sight.
+// Dots stand in for games not played yet, so the table is always full width.
+const H2H_GAMES = 20;
 const fmtPoints = (n) => `${n === 0.5 ? '' : Math.floor(n)}${n % 1 ? '½' : ''}`;
 function h2hHTML(b, g) {
   const h = g.h2h;
@@ -948,7 +950,7 @@ function h2hHTML(b, g) {
   const games = [...(h.games || [])].reverse().map((x) => {
     const [us, them] = { win: [mark.win, mark.loss], loss: [mark.loss, mark.win] }[x.result] || [mark.draw, mark.draw];
     return `<a href="${esc(base)}/${esc(x.id)}" target="_blank" rel="noopener" title="${esc({ win: 'Won', loss: 'Lost' }[x.result] || 'Drawn')}"><i class="${them[1]}">${them[0]}</i><i class="${us[1]}">${us[0]}</i></a>`;
-  }).join('');
+  }).join('') + '<span><i>·</i><i>·</i></span>'.repeat(Math.max(0, H2H_GAMES - (h.games || []).length));
   const score = (s, cls, title) => {
     if (!s) return '';
     const c = (a, z) => (a > z ? 'w' : a < z ? 'lost' : 'd');
@@ -973,11 +975,9 @@ function gameHTML(b, g) {
   const chat = (g.chat || []).slice(-30);
   return `<div class="game">
     <div class="g-main">
-    <div class="players"><span>${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
-    ${materialHTML(g, oppClock)}
+    <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
     ${board}
-    ${materialHTML(g, myClock)}
-    <div class="players"><span><b>${esc(b.username)}</b> <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${clock(myClock)}</div>
+    <div class="players"><span class="who"><b>${esc(b.username)}</b> <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${materialHTML(g, myClock)}${clock(myClock)}</div>
     </div>
     <div class="g-side">
     <div class="info">
@@ -1010,7 +1010,7 @@ function gameHTML(b, g) {
 // as many columns as keep boards at 300px or more, all in one row when they
 // fit, scrolling for the rest.
 const GAME_PAD_X = 26; // card padding and border
-const GAME_PLAYERS_Y = 124; // the player and material rows and card padding around the board
+const GAME_PLAYERS_Y = 90; // the two player rows and card padding around the board
 const GAME_SIDE_W = 360; // the details column beside the board
 const GAME_GAP = 16;
 const GAME_MIN_BOARD = 300;
@@ -1185,19 +1185,21 @@ const PIECE_SVG = {
   },
 };
 
+// The view box fits every piece with its outline, and centres the set: a
+// tighter one cut the bishop's base off and sat all pieces low.
 // One data: URL per piece, e.g. PIECE_URL.wk; also set as CSS classes.
 const PIECE_URL = {};
 (() => {
   let css = '';
   for (const [t, d] of Object.entries(PIECE_SVG)) {
     // Flat silhouette for the material row, coloured by CSS.
-    const shape = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="4.5 4 36 37"><path d="${d.body}" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const shape = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="3.5 4.5 38 38"><path d="${d.body}" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     const mask = `url("data:image/svg+xml,${encodeURIComponent(shape)}") center / contain no-repeat`;
     css += `.material .${t}{-webkit-mask:${mask};mask:${mask}}`;
     for (const c of ['w', 'b']) {
       const fill = c === 'w' ? '#fff' : '#111', line = c === 'w' ? '#111' : '#ececec';
       // The king's cross is open strokes: fill none there.
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="4.5 4 36 37"><g stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">`
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="3.5 4.5 38 38"><g stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">`
         + `<path d="${d.body}" fill="${fill}" stroke="#111"/>`
         + (d.lines ? `<path d="${d.lines}" fill="${t === 'n' ? line : 'none'}" stroke="${line}"${t === 'n' ? ' stroke-width="1"' : ''}/>` : '')
         + '</g></svg>';
@@ -2762,11 +2764,9 @@ function tvTileHTML(b, g) {
   const mode = st?.mode === 'thinking' ? '<span class="estat-mode on" title="thinking">●</span>'
     : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
   return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
-    <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${clock(oppClock)}</div>
-    ${materialHTML(g, oppClock)}
+    <div class="players"><span class="who">${titleHTML(g.opponent_title)}<b>${esc(g.opponent)}</b> <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
     <div class="tv-boardwrap">${board}${bar}</div>
-    ${materialHTML(g, myClock)}
-    <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b> <span class="subtle">${g.rating || ''}</span>${mode}</span>${clock(myClock)}</div>
+    <div class="players"><span class="who"><b>${esc(b.username || b.name)}</b> <span class="subtle">${g.rating || ''}</span>${mode}</span>${materialHTML(g, myClock)}${clock(myClock)}</div>
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>
       <span>move ${Math.floor(moves.length / 2) + 1}</span>
