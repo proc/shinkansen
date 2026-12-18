@@ -40,7 +40,8 @@ type Tournament struct {
 	Name  string    `json:"name"`
 	URL   string    `json:"url"`
 	// Gone: it was deleted on lichess. The record stays, so that it is not
-	// created again for the same start.
+	// created again for the same start, unless the schedule asks for that
+	// (recreate_deleted): then the new one takes this record's place.
 	Gone bool `json:"gone,omitempty"`
 }
 
@@ -267,10 +268,18 @@ type job struct {
 	base   string
 }
 
-// pass creates every tournament that is due.
+// pass creates every tournament that is due, and those to create again
+// because they were found deleted on lichess.
 func (s *Scheduler) pass(ctx context.Context) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
+	s.createDue(ctx)
+	if s.verify(ctx) {
+		s.createDue(ctx)
+	}
+}
+
+func (s *Scheduler) createDue(ctx context.Context) {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.state.Schedules))
 	for _, e := range s.state.Schedules {
@@ -290,13 +299,13 @@ func (s *Scheduler) pass(ctx context.Context) {
 			}
 		}
 	}
-	s.verify(ctx)
 }
 
 // verify asks lichess, now and then, whether the tournaments still to come
 // exist, and marks those deleted there as gone: they are no longer listed
-// as on lichess, and are not created again.
-func (s *Scheduler) verify(ctx context.Context) {
+// as on lichess, and are created again only if their schedule says so. It
+// reports whether it found any.
+func (s *Scheduler) verify(ctx context.Context) bool {
 	type created struct {
 		schedule, id string
 		swiss        bool
@@ -306,7 +315,7 @@ func (s *Scheduler) verify(ctx context.Context) {
 	since := now.Sub(s.lastVerify)
 	if s.state.Token == "" || since < verifySoon || since < verifyEvery && !s.looking {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.lastVerify, s.looking = now, false
 	var check []created
@@ -332,14 +341,18 @@ func (s *Scheduler) verify(ctx context.Context) {
 		}
 	}
 	if len(gone) == 0 {
-		return
+		return false
 	}
 	s.mu.Lock()
 	for _, e := range s.state.Schedules {
 		for i, t := range e.Created {
 			if gone[e.ID+"/"+t.ID] {
 				e.Created[i].Gone = true
-				log.Printf("scheduler: %s for %s was deleted on lichess; it will not be created again", e.label(), t.Start.Format(time.RFC1123))
+				what := "it will not be created again"
+				if e.RecreateDeleted {
+					what = "creating it again"
+				}
+				log.Printf("scheduler: %s for %s was deleted on lichess; %s", e.label(), t.Start.Format(time.RFC1123), what)
 			}
 		}
 	}
@@ -348,6 +361,7 @@ func (s *Scheduler) verify(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	s.onChange()
+	return true
 }
 
 // begin picks the schedule's next due tournament and notes on disk that its
@@ -361,7 +375,9 @@ func (s *Scheduler) begin(id string) (job, bool) {
 		return job{}, false
 	}
 	for _, t := range e.Starts(now.Add(minNotice), now.Add(time.Duration(e.LeadHours)*time.Hour), maxAhead) {
-		if slices.ContainsFunc(e.Created, func(c Tournament) bool { return c.Start.Equal(t) }) {
+		// One deleted on lichess still counts as made, unless the schedule
+		// has them created again.
+		if slices.ContainsFunc(e.Created, func(c Tournament) bool { return c.Start.Equal(t) && !(c.Gone && e.RecreateDeleted) }) {
 			continue
 		}
 		j := job{sc: e.Schedule, start: t, check: e.Pending.Equal(t), client: s.client, base: s.baseURL()}
@@ -400,7 +416,9 @@ func (s *Scheduler) finish(j job, t Tournament, err error) {
 	}
 	if err == nil {
 		e.Error, e.RetryAt, e.Fails, e.Pending = "", time.Time{}, 0, time.Time{}
-		e.Created = prune(append(e.Created, t), s.now())
+		// The new one replaces the record of a deleted one it stands in for.
+		kept := slices.DeleteFunc(e.Created, func(c Tournament) bool { return c.Gone && c.Start.Equal(t.Start) })
+		e.Created = prune(append(kept, t), s.now())
 	} else {
 		e.Fails++
 		wait := min(time.Minute<<min(e.Fails-1, 5), maxRetry)

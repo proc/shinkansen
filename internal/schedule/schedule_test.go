@@ -417,6 +417,53 @@ func TestDeletedOnLichessIsDroppedNotRecreated(t *testing.T) {
 	}
 }
 
+// With recreate_deleted, a tournament deleted on lichess is made again, once.
+func TestDeletedOnLichessIsRecreatedIfAsked(t *testing.T) {
+	f := newFake(t)
+	sc := arena()
+	sc.LeadHours, sc.RecreateDeleted = 48, true
+	s, m, now := setup(t, f, sc)
+	ctx := context.Background()
+	s.pass(ctx)
+	f.deleted = map[string]bool{"t1": true}
+	*now = now.Add(10 * time.Minute)
+	s.pass(ctx)
+	if len(f.posts) != 3 || f.forms[2].Get("startDate") != f.forms[0].Get("startDate") {
+		t.Fatalf("posts %d, starts %v", len(f.posts), f.forms)
+	}
+	v := s.List()[0]
+	if len(v.Created) != 2 || v.Created[0].ID != "t3" || v.Created[0].Gone || v.Created[1].ID != "t2" {
+		t.Fatalf("created: %+v", v.Created)
+	}
+	*now = now.Add(10 * time.Minute)
+	s.pass(ctx)
+	open(t, m, now).pass(ctx)
+	if len(f.posts) != 3 {
+		t.Fatalf("created yet again: %d posts", len(f.posts))
+	}
+
+	// Turned on later, it also brings back one skipped before.
+	sc = s.List()[0].Schedule
+	sc.RecreateDeleted = false
+	if _, err := s.Put(sc); err != nil {
+		t.Fatal(err)
+	}
+	f.deleted["t2"] = true
+	*now = now.Add(10 * time.Minute)
+	s.pass(ctx)
+	if len(f.posts) != 3 {
+		t.Fatalf("recreated with the option off: %d posts", len(f.posts))
+	}
+	sc.RecreateDeleted = true
+	if _, err := s.Put(sc); err != nil {
+		t.Fatal(err)
+	}
+	s.pass(ctx)
+	if len(f.posts) != 4 || f.forms[3].Get("startDate") != f.forms[1].Get("startDate") {
+		t.Fatalf("option turned on: %d posts", len(f.posts))
+	}
+}
+
 // An error is not a deletion.
 func TestUnreachableLichessDeletesNothing(t *testing.T) {
 	f := newFake(t)

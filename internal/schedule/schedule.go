@@ -43,6 +43,9 @@ type Schedule struct {
 	// LeadHours is how long before its start a tournament is created on
 	// lichess, so players can see and join it.
 	LeadHours int `json:"lead_hours"`
+	// RecreateDeleted creates a tournament again when it was deleted on
+	// lichess before its start; without it the start is skipped.
+	RecreateDeleted bool `json:"recreate_deleted"`
 
 	// What.
 	Kind string `json:"kind"` // arena|swiss

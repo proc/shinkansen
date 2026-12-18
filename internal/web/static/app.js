@@ -3509,7 +3509,7 @@ function scheduleHTML(s) {
     <div>${esc(whenText(s))} <span class="subtle">· created ${esc(leadText(s.lead_hours))} ahead</span></div>
     ${s.error ? `<div class="banner err tn-err">${esc(s.error)}${s.retry_at && s.enabled ? `<div class="subtle">Tries again ${esc(fmtStart(s.retry_at))}</div>` : ''}</div>` : ''}
     ${ahead.length ? `<div class="tn-list"><span class="subtle">On lichess</span>${ahead.map((t) => `<div>${link(t)}</div>`).join('')}</div>` : ''}
-    ${gone.length ? `<div class="tn-list"><span class="subtle">Deleted on lichess, not created again</span>${gone.map((t) => `<div class="subtle">${esc(fmtStart(t.start))}</div>`).join('')}</div>` : ''}
+    ${gone.length ? `<div class="tn-list"><span class="subtle">Deleted on lichess, ${s.recreate_deleted ? 'being created again' : 'not created again'}</span>${gone.map((t) => `<div class="subtle">${esc(fmtStart(t.start))}</div>`).join('')}</div>` : ''}
     ${next.length ? `<div class="tn-list"><span class="subtle">Next</span>${next.map((t) => `<div>${esc(fmtStart(t))}</div>`).join('')}</div>` : ''}
     ${past.length ? `<details><summary class="subtle">Past (${past.length})</summary>${past.map((t) => `<div>${link(t)}</div>`).join('')}</details>` : ''}
   </div>`;
@@ -3569,7 +3569,7 @@ const secsText = (n) => (!n ? 'Automatic' : n < 60 ? `${n} seconds` : n < 3600 ?
 
 function scheduleModal(s) {
   const ch = TN.data.choices;
-  const d = s || { enabled: true, kind: 'arena', repeat: 'daily', weekdays: [], month_day: 1, date: '', time: '18:00', timezone: myZone(), lead_hours: 48,
+  const d = s || { enabled: true, kind: 'arena', repeat: 'daily', weekdays: [], month_day: 1, date: '', time: '18:00', timezone: myZone(), lead_hours: 48, recreate_deleted: false,
     name: '', description: '', team: '', limit: 180, increment: 2, clocks: [], variant: 'standard', rated: true, min_rating: 0, max_rating: 0, min_rated_games: 0,
     minutes: 60, berserk: true, bots_allowed: true, rounds: 7, round_interval: 0 };
   // Every value stays selectable, even one no longer on offer.
@@ -3609,6 +3609,7 @@ function scheduleModal(s) {
       ${box('tnRated', 'Rated', d.rated)}
       ${box('tnBerserk', 'Berserk allowed', d.berserk, 'k-arena')}
       ${box('tnBots', 'Bots may join', d.bots_allowed, 'k-arena')}
+      ${box('tnRecreate', 'Create again if deleted on lichess', d.recreate_deleted)}
     </div>
     <p class="help" id="tnNote"></p>
     <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="tnGo">${ic('save')}Save</button></div>`, (m, close) => {
@@ -3633,7 +3634,7 @@ function scheduleModal(s) {
       const body = {
         enabled: d.enabled, kind, name: val('tnName'), description: val('tnDesc'), team: val('tnTeam'),
         repeat: val('tnRepeat'), weekdays: $$('[data-day]:checked', m).map((n) => Number(n.dataset.day)), month_day: num('tnMonthDay'), date: val('tnDate'),
-        time: val('tnTime').slice(0, 5), timezone: val('tnZone').trim(), lead_hours: num('tnLead'),
+        time: val('tnTime').slice(0, 5), timezone: val('tnZone').trim(), lead_hours: num('tnLead'), recreate_deleted: on('tnRecreate'),
         limit: num(sw ? 'tnLimitS' : 'tnLimitA'), increment: num(sw ? 'tnIncS' : 'tnIncA'), clocks, variant: val('tnVariant'), rated: on('tnRated'),
         min_rating: num('tnMin'), max_rating: num('tnMax'), min_rated_games: num('tnGames'),
         minutes: num('tnMinutes'), berserk: on('tnBerserk'), bots_allowed: on('tnBots'), rounds: num('tnRounds'), round_interval: num('tnInterval'),
