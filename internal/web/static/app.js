@@ -1875,6 +1875,7 @@ const SCHEMA = {
     { title: 'Team tournaments', open: true, fields: [
       ['tournaments.auto_join', 'Join team arenas automatically', 'bool', null, 'Lichess only lets bots into arenas whose creator allowed bots. The API token needs the tournament:write scope.'],
       ['tournaments.teams', 'Only these teams', 'lines', null, 'Leave empty to join arenas of every team the bot is a member of (looked up on lichess). To limit it, list team ids or links, one per line (lichess.org/team/<id>).'],
+      ['tournaments.join_empty_teams', 'Be the first to join in these teams', 'lines', null, 'Team ids or links, one per line, e.g. active-bot-arena. In other teams an arena is joined only once it has at least one player.'],
       ['tournaments.variants', 'Only these variants', 'checks', () => VARIANTS().filter((v) => v !== 'fromPosition'), 'None checked = any variant. With the challenge option below on, an arena must also be a variant from the Challenges tab'],
       ['tournaments.join_within', 'Join arenas starting within (min)', 'int', null, 'Arenas further ahead are joined on a later check. 0 = no limit'],
       ['tournaments.join_started', 'Also join arenas already in progress', 'bool'],

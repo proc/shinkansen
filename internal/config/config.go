@@ -51,6 +51,10 @@ type TournamentConfig struct {
 	// JoinWithin joins only arenas starting within this many minutes, so
 	// the bot neither queries nor joins arenas days ahead. 0 = no limit.
 	JoinWithin int `yaml:"join_within" json:"join_within"`
+	// JoinEmptyTeams lists team ids whose arenas the bot joins even when
+	// no one else has yet, e.g. [active-bot-arena]. An empty arena of any
+	// other team is left until a player joins it.
+	JoinEmptyTeams []string `yaml:"join_empty_teams" json:"join_empty_teams"`
 	// Variants limits auto-join to arenas of these variants, e.g.
 	// [standard, chess960]. Empty = any variant (match_challenge_settings
 	// may still narrow it to challenge.variants).
@@ -363,6 +367,7 @@ func (c *Config) Validate() error {
 		c.Tournaments.JoinWithin = 0
 	}
 	c.Tournaments.Teams = normalizeTeams(c.Tournaments.Teams)
+	c.Tournaments.JoinEmptyTeams = normalizeTeams(c.Tournaments.JoinEmptyTeams)
 	// Empty enum values fall back to their defaults.
 	def := func(p *string, d string) {
 		if *p == "" {

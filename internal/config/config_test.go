@@ -145,6 +145,8 @@ tournaments:
     - bot-arena
     - "  other-team "
   check_period: 5
+  join_empty_teams:
+    - https://lichess.org/team/Active-Bot-Arena
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +154,9 @@ tournaments:
 	tc := c.Tournaments
 	if len(tc.Teams) != 2 || tc.Teams[0] != "bot-arena" || tc.Teams[1] != "other-team" {
 		t.Errorf("teams = %q", tc.Teams)
+	}
+	if len(tc.JoinEmptyTeams) != 1 || tc.JoinEmptyTeams[0] != "active-bot-arena" {
+		t.Errorf("join_empty_teams = %q", tc.JoinEmptyTeams)
 	}
 	if tc.CheckPeriod != 60 {
 		t.Errorf("check_period = %d, want raised to 60", tc.CheckPeriod)

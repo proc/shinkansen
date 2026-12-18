@@ -284,6 +284,33 @@ func TestTournamentAutoJoin(t *testing.T) {
 	}
 }
 
+// An arena no one has joined is left alone, except in a team listed in
+// tournaments.join_empty_teams.
+func TestTournamentJoinsEmptyArena(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("empty", 10, true, "standard", 180, 2, true, time.Hour, `,"nbPlayers":0`),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	cfg.Tournaments.JoinEmptyTeams = []string{"some-other-team"} // the fake's team is "bots"
+	b := tournamentBot(t, srv.URL, cfg)
+	joins := func() string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return strings.Join(f.joins, " | ")
+	}
+
+	b.tourneys.check(context.Background(), cfg)
+	if got := joins(); got != "" {
+		t.Fatalf("joined an empty arena of a team not listed: %q", got)
+	}
+	cfg.Tournaments.JoinEmptyTeams = []string{"some-other-team", "bots"}
+	b.tourneys.check(context.Background(), cfg)
+	if got := joins(); got != "empty" {
+		t.Fatalf("joins = %q, want the empty arena joined", got)
+	}
+}
+
 func TestTournamentLooksUpTeams(t *testing.T) {
 	f := &fakeArenas{teams: []string{"bots", "missing-team"}, arenas: []string{
 		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),

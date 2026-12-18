@@ -243,8 +243,10 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 		return true
 	}
 	// An empty arena has no one to pair the bot with; checked before the
-	// arena page is read, and again each check until someone joins.
-	if a.NbPlayers == 0 {
+	// arena page is read, and again each check until someone joins. Teams
+	// in tournaments.join_empty_teams are the exception: there the bot may
+	// be the first in.
+	if a.NbPlayers == 0 && !contains(cfg.Tournaments.JoinEmptyTeams, strings.ToLower(team)) {
 		return skip("no players have joined yet")
 	}
 	// The team arena list leaves out botsAllowed, the entry conditions and
