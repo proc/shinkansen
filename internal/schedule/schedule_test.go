@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,12 +87,80 @@ func TestNormalize(t *testing.T) {
 		"name":                func(s *Schedule) { s.Name = strings.Repeat("x", 31) },
 		"ratings":             func(s *Schedule) { s.MinRating, s.MaxRating = 2000, 1500 },
 		"lead":                func(s *Schedule) { s.LeadHours = 0 },
+		"bad random clock":    func(s *Schedule) { s.Clocks = []Clock{{180, 0}, {200, 0}} },
+		"random too slow":     func(s *Schedule) { s.Clocks = []Clock{{180, 0}, {3600, 0}} },
+		"random no clock":     func(s *Schedule) { s.Clocks = []Clock{{0, 0}} },
 	} {
 		s := arena()
 		set(&s)
 		if s.Normalize() == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestRandomClocks(t *testing.T) {
+	s := arena()
+	s.ID = "abc"
+	s.Clocks = []Clock{{60, 0}, {180, 0}, {180, 0}, {180, 2}, {300, 3}}
+	if err := s.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Clocks) != 4 || s.Limit != 60 || s.Increment != 0 || !s.Berserk {
+		t.Fatalf("normalized: %+v", s)
+	}
+	if got := s.Clocks[3].String(); got != "5+3" {
+		t.Errorf("clock text %q", got)
+	}
+	// One start always gets the same clock; over many starts, all of them.
+	start := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	seen := map[Clock]int{}
+	for i := range 200 {
+		at := start.AddDate(0, 0, i)
+		c := s.ClockFor(at)
+		if c != s.ClockFor(at) || !slices.Contains(s.Clocks, c) {
+			t.Fatalf("pick for %s: %v", at, c)
+		}
+		seen[c]++
+	}
+	if len(seen) != 4 {
+		t.Errorf("200 picks used %d of 4 clocks: %v", len(seen), seen)
+	}
+	// No list: the schedule's one clock.
+	s.Clocks = nil
+	if c := s.ClockFor(start); c != (Clock{60, 0}) {
+		t.Errorf("fixed clock: %v", c)
+	}
+}
+
+func TestSchedulerPicksAClock(t *testing.T) {
+	f := newFake(t)
+	sc := arena()
+	sc.LeadHours = 168
+	sc.Clocks = []Clock{{60, 0}, {60, 3}, {180, 2}, {300, 0}}
+	s, m, now := setup(t, f, sc)
+	ctx := context.Background()
+	s.pass(ctx)
+	open(t, m, now).pass(ctx) // a restart creates nothing more
+	if len(f.forms) != 7 {
+		t.Fatalf("created %d, want 7", len(f.forms))
+	}
+	e := s.List()[0]
+	used := map[string]bool{}
+	for i, form := range f.forms {
+		ms, _ := strconv.ParseInt(form.Get("startDate"), 10, 64)
+		c := e.ClockFor(time.UnixMilli(ms))
+		if got := form.Get("clockTime") + "+" + form.Get("clockIncrement"); got != c.String() {
+			t.Errorf("tournament %d: clock %s, want %s", i, got, c)
+		}
+		// Berserk only where lichess allows it: not 1+3.
+		if got, want := form.Get("berserkable"), strconv.FormatBool(c != Clock{60, 3}); got != want {
+			t.Errorf("tournament %d (%s): berserkable %s", i, c, got)
+		}
+		used[c.String()] = true
+	}
+	if len(used) < 2 {
+		t.Errorf("7 tournaments all got the same clock: %v", used)
 	}
 }
 

@@ -6,8 +6,11 @@ package schedule
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // schedules name time zones; servers may lack the database
@@ -41,23 +44,56 @@ type Schedule struct {
 	LeadHours int `json:"lead_hours"`
 
 	// What.
-	Kind          string `json:"kind"` // arena|swiss
-	Name          string `json:"name"`
-	Description   string `json:"description"`
-	Team          string `json:"team"`      // swiss: its team; arena: members only, empty for anyone
-	Limit         int    `json:"limit"`     // clock, seconds
-	Increment     int    `json:"increment"` // seconds
-	Variant       string `json:"variant"`
-	Rated         bool   `json:"rated"`
-	MinRating     int    `json:"min_rating"` // 0 = none, as for the next two
-	MaxRating     int    `json:"max_rating"`
-	MinRatedGames int    `json:"min_rated_games"`
-	Minutes       int    `json:"minutes"`        // arena
-	Berserk       bool   `json:"berserk"`        // arena
-	BotsAllowed   bool   `json:"bots_allowed"`   // arena
-	Rounds        int    `json:"rounds"`         // swiss
-	RoundInterval int    `json:"round_interval"` // swiss, seconds; 0 = automatic
+	Kind        string `json:"kind"` // arena|swiss
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Team        string `json:"team"`      // swiss: its team; arena: members only, empty for anyone
+	Limit       int    `json:"limit"`     // clock, seconds
+	Increment   int    `json:"increment"` // seconds
+	// Clocks, when not empty, are the time controls to pick from at random
+	// for each tournament; Limit and Increment then hold the first of them.
+	Clocks        []Clock `json:"clocks"`
+	Variant       string  `json:"variant"`
+	Rated         bool    `json:"rated"`
+	MinRating     int     `json:"min_rating"` // 0 = none, as for the next two
+	MaxRating     int     `json:"max_rating"`
+	MinRatedGames int     `json:"min_rated_games"`
+	Minutes       int     `json:"minutes"`        // arena
+	Berserk       bool    `json:"berserk"`        // arena
+	BotsAllowed   bool    `json:"bots_allowed"`   // arena
+	Rounds        int     `json:"rounds"`         // swiss
+	RoundInterval int     `json:"round_interval"` // swiss, seconds; 0 = automatic
 }
+
+// Clock is a time control: seconds on the clock and added per move.
+type Clock struct {
+	Limit     int `json:"limit"`
+	Increment int `json:"increment"`
+}
+
+// String is the clock as lichess writes it, e.g. "3+2" or "0.5+0".
+func (c Clock) String() string {
+	return strconv.FormatFloat(float64(c.Limit)/60, 'f', -1, 64) + "+" + strconv.Itoa(c.Increment)
+}
+
+// maxClocks bounds a schedule's list of clocks to pick from.
+const maxClocks = 30
+
+// ClockFor is the time control of the tournament starting at start: the
+// schedule's own, or one of Clocks. The pick is random from one tournament
+// to the next, yet always the same for a given start, so that a creation
+// that is retried or looked up on lichess asks for the same clock.
+func (s *Schedule) ClockFor(start time.Time) Clock {
+	if len(s.Clocks) == 0 {
+		return Clock{s.Limit, s.Increment}
+	}
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%s|%d", s.ID, start.Unix())
+	return s.Clocks[rand.New(rand.NewPCG(h.Sum64(), 0)).IntN(len(s.Clocks))]
+}
+
+// berserkOK reports whether lichess lets players berserk with clock c.
+func berserkOK(c Clock) bool { return c.Increment <= c.Limit/30 }
 
 // Choices are the values lichess accepts where it takes only some.
 type Choices struct {
@@ -133,6 +169,20 @@ func (s *Schedule) Normalize() error {
 	if err := s.checkWhen(); err != nil {
 		return err
 	}
+	if len(s.Clocks) > maxClocks {
+		return fmt.Errorf("pick from at most %d clocks", maxClocks)
+	}
+	var clocks []Clock
+	for _, c := range s.Clocks {
+		if !slices.Contains(clocks, c) {
+			clocks = append(clocks, c)
+		}
+	}
+	if s.Clocks = clocks; len(clocks) > 0 {
+		s.Limit, s.Increment = clocks[0].Limit, clocks[0].Increment
+	} else {
+		s.Clocks = []Clock{}
+	}
 	if s.Limit+s.Increment <= 0 {
 		return errors.New("the clock needs time or an increment")
 	}
@@ -157,21 +207,14 @@ func (s *Schedule) Normalize() error {
 	switch s.Kind {
 	case Arena:
 		s.Rounds, s.RoundInterval = 0, 0
-		if !slices.Contains(Allowed.ArenaLimits, s.Limit) || !slices.Contains(Allowed.ArenaIncrements, s.Increment) {
-			return errors.New("lichess does not offer that clock for arenas")
-		}
 		if !slices.Contains(Allowed.ArenaMinutes, s.Minutes) {
 			return fmt.Errorf("lichess does not offer arenas of %d minutes", s.Minutes)
 		}
-		// Lichess wants room for 3 to 150 games, by its own estimate.
-		games := float64(s.Minutes*60) / (1.6*float64(s.Limit) + 48*float64(s.Increment) + 15)
-		if games < 3 {
-			return errors.New("the arena is too short for that clock")
+		if err := s.eachClock(s.arenaClock); err != nil {
+			return err
 		}
-		if games > 150 {
-			return errors.New("the arena is too long for that clock")
-		}
-		if s.Berserk && s.Increment > s.Limit/30 {
+		// With several clocks it is decided for each tournament's own.
+		if len(s.Clocks) == 0 && !berserkOK(Clock{s.Limit, s.Increment}) {
 			s.Berserk = false // lichess refuses it with so large an increment
 		}
 	case Swiss:
@@ -179,8 +222,13 @@ func (s *Schedule) Normalize() error {
 		if s.Team == "" {
 			return errors.New("a swiss needs a team")
 		}
-		if !slices.Contains(Allowed.SwissLimits, s.Limit) || s.Increment < 0 || s.Increment > 120 {
-			return errors.New("lichess does not offer that clock for swisses")
+		if err := s.eachClock(func(c Clock) error {
+			if c.Limit+c.Increment <= 0 || !slices.Contains(Allowed.SwissLimits, c.Limit) || c.Increment < 0 || c.Increment > 120 {
+				return errors.New("lichess does not offer that clock for swisses")
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		if s.Rounds < 3 || s.Rounds > 100 {
 			return errors.New("a swiss has 3 to 100 rounds")
@@ -190,6 +238,35 @@ func (s *Schedule) Normalize() error {
 		}
 	default:
 		return fmt.Errorf("unknown tournament type %q", s.Kind)
+	}
+	return nil
+}
+
+// eachClock checks every clock the schedule may use, naming the one at
+// fault when there are several.
+func (s *Schedule) eachClock(check func(Clock) error) error {
+	if len(s.Clocks) == 0 {
+		return check(Clock{s.Limit, s.Increment})
+	}
+	for _, c := range s.Clocks {
+		if err := check(c); err != nil {
+			return fmt.Errorf("clock %s: %w", c, err)
+		}
+	}
+	return nil
+}
+
+func (s *Schedule) arenaClock(c Clock) error {
+	if c.Limit+c.Increment <= 0 || !slices.Contains(Allowed.ArenaLimits, c.Limit) || !slices.Contains(Allowed.ArenaIncrements, c.Increment) {
+		return errors.New("lichess does not offer that clock for arenas")
+	}
+	// Lichess wants room for 3 to 150 games, by its own estimate.
+	games := float64(s.Minutes*60) / (1.6*float64(c.Limit) + 48*float64(c.Increment) + 15)
+	if games < 3 {
+		return errors.New("the arena is too short for that clock")
+	}
+	if games > 150 {
+		return errors.New("the arena is too long for that clock")
 	}
 	return nil
 }

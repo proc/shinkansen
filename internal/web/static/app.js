@@ -3423,7 +3423,7 @@ function whenText(s) {
 }
 
 function whatText(s) {
-  return [s.kind === 'swiss' ? 'Swiss' : 'Arena', clockText(s.limit, s.increment), s.variant === 'standard' ? '' : s.variant, s.rated ? 'rated' : 'casual',
+  return [s.kind === 'swiss' ? 'Swiss' : 'Arena', s.clocks?.length ? `random clock: ${s.clocks.map((c) => clockText(c.limit, c.increment)).join(', ')}` : clockText(s.limit, s.increment), s.variant === 'standard' ? '' : s.variant, s.rated ? 'rated' : 'casual',
     s.kind === 'swiss' ? `${s.rounds} rounds` : `${s.minutes} min`, s.team && `team ${s.team}`, s.bots_allowed && 'bots allowed',
     s.min_rating && `${s.min_rating}+`, s.max_rating && `up to ${s.max_rating}`].filter(Boolean).join(' · ');
 }
@@ -3503,8 +3503,8 @@ const secsText = (n) => (!n ? 'Automatic' : n < 60 ? `${n} seconds` : n < 3600 ?
 
 function scheduleModal(s) {
   const ch = TN.data.choices;
-  const d = s || { enabled: true, kind: 'arena', repeat: 'daily', weekdays: [], month_day: 1, date: '', time: '18:00', timezone: myZone(), lead_hours: 24,
-    name: '', description: '', team: '', limit: 180, increment: 2, variant: 'standard', rated: true, min_rating: 0, max_rating: 0, min_rated_games: 0,
+  const d = s || { enabled: true, kind: 'arena', repeat: 'daily', weekdays: [], month_day: 1, date: '', time: '18:00', timezone: myZone(), lead_hours: 48,
+    name: '', description: '', team: '', limit: 180, increment: 2, clocks: [], variant: 'standard', rated: true, min_rating: 0, max_rating: 0, min_rated_games: 0,
     minutes: 60, berserk: true, bots_allowed: true, rounds: 7, round_interval: 0 };
   // Every value stays selectable, even one no longer on offer.
   const sel = (id, label, list, cur, text = String, cls = '') => `<div class="field ${cls}"><label class="lbl" for="${id}">${label}</label><select id="${id}">${(list.includes(cur) ? list : [...list, cur]).map((v) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(text(v))}</option>`).join('')}</select></div>`;
@@ -3529,6 +3529,7 @@ function scheduleModal(s) {
       ${sel('tnLimitS', 'Clock', ch.swiss_limits, d.limit, mins, 'k-swiss')}
       ${sel('tnIncA', 'Increment', ch.arena_increments, ch.arena_increments.includes(d.increment) ? d.increment : 0, (v) => `${v} s`, 'k-arena')}
       ${input('tnIncS', 'Increment (seconds)', 'type="number" min="0" max="120"', d.increment, 'k-swiss')}
+      ${input('tnClocks', 'Random clocks (optional)', 'autocomplete="off" placeholder="e.g. 1+0, 3+0, 3+2, 5+3"', (d.clocks || []).map((c) => `${c.limit / 60}+${c.increment}`).join(', '), 'wide', 'Minutes+seconds, comma separated. When filled in, each tournament gets one of these at random instead of the clock above.')}
       ${sel('tnMinutes', 'Duration', ch.arena_minutes, d.minutes || 60, (v) => `${v} minutes`, 'k-arena')}
       ${input('tnRounds', 'Rounds', 'type="number" min="3" max="100"', d.rounds || 7, 'k-swiss')}
       ${sel('tnInterval', 'Between rounds', ch.round_intervals, d.round_interval, secsText, 'k-swiss')}
@@ -3557,11 +3558,17 @@ function scheduleModal(s) {
     sync();
     $('#tnGo', m).onclick = async (ev) => {
       const btn = ev.currentTarget, kind = val('tnKind'), sw = kind === 'swiss';
+      const clocks = [];
+      for (const part of val('tnClocks').split(/[\s,;]+/).filter(Boolean)) {
+        const c = /^(\d*\.?\d+|[¼½¾])\+(\d+)$/.exec(part);
+        if (!c) { toast(`"${part}" is not a clock: write minutes+seconds, like 3+2`, 'err'); return; }
+        clocks.push({ limit: Math.round(({ '¼': 0.25, '½': 0.5, '¾': 0.75 }[c[1]] ?? Number(c[1])) * 60), increment: Number(c[2]) });
+      }
       const body = {
         enabled: d.enabled, kind, name: val('tnName'), description: val('tnDesc'), team: val('tnTeam'),
         repeat: val('tnRepeat'), weekdays: $$('[data-day]:checked', m).map((n) => Number(n.dataset.day)), month_day: num('tnMonthDay'), date: val('tnDate'),
         time: val('tnTime').slice(0, 5), timezone: val('tnZone').trim(), lead_hours: num('tnLead'),
-        limit: num(sw ? 'tnLimitS' : 'tnLimitA'), increment: num(sw ? 'tnIncS' : 'tnIncA'), variant: val('tnVariant'), rated: on('tnRated'),
+        limit: num(sw ? 'tnLimitS' : 'tnLimitA'), increment: num(sw ? 'tnIncS' : 'tnIncA'), clocks, variant: val('tnVariant'), rated: on('tnRated'),
         min_rating: num('tnMin'), max_rating: num('tnMax'), min_rated_games: num('tnGames'),
         minutes: num('tnMinutes'), berserk: on('tnBerserk'), bots_allowed: on('tnBots'), rounds: num('tnRounds'), round_interval: num('tnInterval'),
       };
