@@ -733,6 +733,51 @@ func (b *Bot) LeaveArena(ctx context.Context, id string) error {
 	return nil
 }
 
+// JoinArena joins one of the bot's teams' arenas at the user's request,
+// whatever the auto-join settings say; lichess still decides who may enter.
+func (b *Bot) JoinArena(ctx context.Context, id string) error {
+	client := b.runningClient()
+	if client == nil || b.tourneys == nil {
+		return errors.New("bot is not running")
+	}
+	if err := b.tourneys.join(ctx, client, id); err != nil {
+		return err
+	}
+	b.publishState()
+	return nil
+}
+
+// JoinTeam has the bot's account join a lichess team (id or URL), so that
+// the team's arenas are listed and may be joined. It returns the team's id
+// and a note for the user, if there is something to tell.
+func (b *Bot) JoinTeam(ctx context.Context, team, message, password string) (id, note string, err error) {
+	client := b.runningClient()
+	if client == nil || b.tourneys == nil {
+		return "", "", errors.New("bot is not running")
+	}
+	ids := config.TeamIDs([]string{team})
+	if len(ids) == 0 {
+		return "", "", errors.New("name the team: its id or its lichess.org/team/… link")
+	}
+	id = ids[0]
+	if err := client.JoinTeam(ctx, id, strings.TrimSpace(message), password); err != nil {
+		var he *lichess.HTTPError
+		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
+			return id, "", fmt.Errorf("lichess refused (HTTP %d): the API token needs the team:write scope to join teams", he.Status)
+		}
+		return id, "", err
+	}
+	b.logf("info", "Joined team %s (or asked to, if it reviews requests)", id)
+	b.mu.Lock()
+	only := b.cfg.Tournaments.Teams
+	b.mu.Unlock()
+	if len(only) > 0 && !contains(only, id) {
+		note = "Its arenas will not be listed: “Only these teams” is set and does not name it."
+	}
+	b.tourneys.refresh()
+	return id, note, nil
+}
+
 func (b *Bot) onChallengeDeclined(c *lichess.Challenge) {
 	b.mu.Lock()
 	og := b.outgoing[c.ID]
@@ -1208,12 +1253,13 @@ func (b *Bot) Snapshot() Snapshot {
 	if b.mm != nil {
 		s.Matchmaking = b.mm.statusString()
 	}
-	s.Arenas = []TournamentView{}
+	s.Arenas, s.Upcoming, s.ArenaTeams = []TournamentView{}, []TournamentView{}, []string{}
 	if b.tourneys != nil {
 		b.tourneys.mu.Lock()
 		s.Tournaments = b.tourneys.status
 		b.tourneys.mu.Unlock()
 		s.Arenas = b.tourneys.views(b)
+		s.Upcoming, s.ArenaTeams = b.tourneys.upcomingViews(b, b.cfg.Tournaments.AutoJoin)
 	}
 	if b.client != nil {
 		if t := b.client.RateLimitedUntil(); !t.IsZero() {

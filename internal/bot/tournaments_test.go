@@ -110,6 +110,7 @@ type fakeArenas struct {
 	// teams lichess reports the bot ("mybot") is in
 	teams       []string
 	teamLookups int
+	teamJoins   []string // "team message password"
 }
 
 func (f *fakeArenas) server(t *testing.T) *httptest.Server {
@@ -197,6 +198,18 @@ func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 			return
 		}
 		f.joins = append(f.joins, strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", r.PathValue("id"), r.Form.Get("team"), r.Form.Get("pairMeAsap"))), " "))
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("POST /api/team/{id}/join", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.refuse != 0 {
+			w.WriteHeader(f.refuse)
+			return
+		}
+		f.teamJoins = append(f.teamJoins, fmt.Sprintf("%s %s %s", r.PathValue("id"), r.Form.Get("message"), r.Form.Get("password")))
+		f.teams = append(f.teams, r.PathValue("id"))
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 	mux.HandleFunc("POST /api/tournament/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
@@ -498,6 +511,129 @@ func TestTournamentLeave(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.joins) != 1 || len(f.withdrw) != 1 || len(b.tourneys.views(b)) != 0 {
 		t.Fatalf("joins %v, withdrawals %v", f.joins, f.withdrw)
+	}
+}
+
+// With auto_join off the teams' arenas are still listed, and the panel can
+// join and leave them, whatever the auto-join rules would say.
+func TestTournamentUpcomingByHand(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("later", 10, true, "atomic", 180, 2, true, 5*time.Hour, ""),
+		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("old", 30, true, "standard", 180, 2, true, -3*time.Hour, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	cfg.Tournaments.AutoJoin = false
+	b := tournamentBot(t, srv.URL, cfg)
+	b.status = StatusRunning
+	ctx := context.Background()
+	b.tourneys.check(ctx, cfg)
+	up, teams := b.tourneys.upcomingViews(b, false)
+	if len(up) != 2 || up[0].ID != "soon" || up[1].ID != "later" || up[0].Joined || up[0].Clock != "3+2" || up[1].Variant != "atomic" || up[0].Note != "" {
+		t.Fatalf("upcoming = %+v", up)
+	}
+	if len(teams) != 1 || teams[0] != "bots" {
+		t.Errorf("teams = %v", teams)
+	}
+	f.mu.Lock()
+	joins, details := len(f.joins), f.details
+	f.mu.Unlock()
+	if joins != 0 || details != 0 {
+		t.Fatalf("auto_join off, yet %d joins and %d arena pages read", joins, details)
+	}
+
+	// Joined by hand, though atomic and beyond join_within.
+	if err := b.JoinArena(ctx, "later"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.JoinArena(ctx, "later"); err == nil {
+		t.Error("joined twice")
+	}
+	if err := b.JoinArena(ctx, "old"); err == nil {
+		t.Error("joined a finished arena")
+	}
+	if up, _ := b.tourneys.upcomingViews(b, false); !up[1].Joined || up[0].Joined {
+		t.Fatalf("after joining: %+v", up)
+	}
+	if err := b.LeaveArena(ctx, "later"); err != nil {
+		t.Fatal(err)
+	}
+	if up, _ := b.tourneys.upcomingViews(b, false); up[1].Joined || !strings.HasPrefix(up[1].Note, "left") {
+		t.Fatalf("after leaving: %+v", up)
+	}
+	// And joined again: leaving does not bar the user.
+	if err := b.JoinArena(ctx, "later"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := strings.Join(f.joins, " | "); got != "later | later" || len(f.withdrw) != 1 {
+		t.Fatalf("joins %q, withdrawals %v", got, f.withdrw)
+	}
+}
+
+// With auto_join on, the list says why an arena was not joined.
+func TestTournamentUpcomingNotes(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),
+		arenaJSON("atomic", 10, true, "atomic", 180, 2, true, 2*time.Hour, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	b := tournamentBot(t, srv.URL, cfg)
+	b.tourneys.check(context.Background(), cfg)
+	up, _ := b.tourneys.upcomingViews(b, true)
+	if len(up) != 2 || !up[0].Joined || up[0].Note != "" || up[1].Joined || !strings.Contains(up[1].Note, "variant atomic") {
+		t.Fatalf("upcoming = %+v", up)
+	}
+}
+
+// Joining a team looks the bot's teams up again, so its arenas are listed.
+func TestJoinTeam(t *testing.T) {
+	f := &fakeArenas{arenas: []string{
+		arenaJSON("soon", 10, true, "standard", 180, 2, true, time.Hour, ""),
+	}}
+	srv := f.server(t)
+	cfg := tournamentConfig()
+	cfg.Tournaments.AutoJoin, cfg.Tournaments.Teams = false, nil
+	b := tournamentBot(t, srv.URL, cfg)
+	b.status = StatusRunning
+	b.account = &lichess.User{ID: "mybot", Username: "mybot"}
+	ctx := context.Background()
+	b.tourneys.check(ctx, cfg)
+	if up, _ := b.tourneys.upcomingViews(b, false); len(up) != 0 {
+		t.Fatalf("in no team, yet upcoming = %+v", up)
+	}
+	if _, _, err := b.JoinTeam(ctx, "  ", "", ""); err == nil {
+		t.Error("joined a team with no name")
+	}
+	id, note, err := b.JoinTeam(ctx, "https://lichess.org/team/Bots", "hello", "secret")
+	if err != nil || id != "bots" || note != "" {
+		t.Fatalf("JoinTeam: %q %q %v", id, note, err)
+	}
+	b.tourneys.check(ctx, cfg)
+	up, teams := b.tourneys.upcomingViews(b, false)
+	if len(up) != 1 || up[0].ID != "soon" || len(teams) != 1 || teams[0] != "bots" {
+		t.Fatalf("after joining the team: %+v, teams %v", up, teams)
+	}
+	f.mu.Lock()
+	got := strings.Join(f.teamJoins, " | ")
+	f.refuse = 403
+	f.mu.Unlock()
+	if got != "bots hello secret" {
+		t.Errorf("team joins = %q", got)
+	}
+	if _, _, err := b.JoinTeam(ctx, "other", "", ""); err == nil || !strings.Contains(err.Error(), "team:write") {
+		t.Errorf("refused join: %v", err)
+	}
+	// A team outside tournaments.teams is joined, with a word of warning.
+	f.mu.Lock()
+	f.refuse = 0
+	f.mu.Unlock()
+	b.cfg.Tournaments.Teams = []string{"bots"}
+	if _, note, err := b.JoinTeam(ctx, "other", "", ""); err != nil || note == "" {
+		t.Errorf("team outside the list: note %q, err %v", note, err)
 	}
 }
 

@@ -123,6 +123,22 @@ func (c *Client) UserTeams(ctx context.Context, username string) ([]Team, error)
 	return out, err
 }
 
+// JoinTeam joins a team, or asks to when the team reviews requests. message
+// goes to the team's leaders with such a request; password is the entry
+// code of a team that has one. Needs a token with the team:write scope.
+func (c *Client) JoinTeam(ctx context.Context, teamID, message, password string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	form := url.Values{}
+	if message != "" {
+		form.Set("message", message)
+	}
+	if password != "" {
+		form.Set("password", password)
+	}
+	return c.do(ctx, http.MethodPost, "api/team/"+url.PathEscape(teamID)+"/join", form, nil)
+}
+
 // TeamArenas lists a team's Arena tournaments, newest start first.
 func (c *Client) TeamArenas(ctx context.Context, teamID string, max int) ([]Arena, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

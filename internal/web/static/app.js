@@ -769,7 +769,7 @@ function renderHead() {
   const b = cur();
   if (!b) {
     patchHTML(el, `<div class="card"><h2>No bots yet</h2><p class="subtle">Create a bot to get started. You will need a
-      <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
+      <a href="https://lichess.org/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&scopes[]=team:write&description=shinkansen" target="_blank" rel="noopener">lichess API token with the bot:play scope</a>
       for a BOT account (you can upgrade a fresh account from the Settings tab).</p>
       <button class="primary" id="nb2">${ic('plus')}New bot</button></div>`);
     $('#nb2').onclick = newBotModal;
@@ -853,7 +853,6 @@ function overviewHTML(b) {
       <div style="margin-top:8px" class="subtle">Matchmaking: ${esc(b.matchmaking || 'n/a')}</div>
       ${b.challenges?.sent ? `<div style="margin-top:4px" class="subtle">Challenges sent: ${esc(challengeBreakdown(b.challenges))}</div>` : ''}
       ${b.tournaments && b.tournaments !== 'off' ? `<div style="margin-top:4px" class="subtle">Team arenas: ${esc(b.tournaments)}</div>` : ''}
-      ${(b.arenas || []).length ? `<ul class="arenas">${b.arenas.map((a) => `<li><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a> <span class="subtle">· ${esc(a.team)} · ${new Date(a.starts_at) > new Date() ? `starts ${esc(new Date(a.starts_at).toLocaleString())}` : `until ${esc(new Date(a.finishes_at).toLocaleTimeString())}`}</span> <button class="small danger" data-arena="${esc(a.id)}" data-arena-name="${esc(a.name)}">${ic('x')}Leave</button></li>`).join('')}</ul>` : ''}
     </div>
     <h3>Games in progress</h3>
     ${b.games.length ? `<div class="games${gamesLayout(b.games.length).wide ? ' wide' : ''}" style="${gamesLayoutStyle(b.games.length)}">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
@@ -861,7 +860,61 @@ function overviewHTML(b) {
       <div class="card"><h3>Challenge queue</h3>${challengeTable(b, b.queue, 'in')}</div>
       <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b, b.outgoing, 'out')}</div>
     </div>
+    ${upcomingHTML(b)}
     <div class="card"><h3>Recent games</h3>${historyTable(b.recent.slice(0, 10), b, b.games)}</div>`;
+}
+
+// The arenas of the bot's teams that are not over, to join or leave.
+function upcomingHTML(b) {
+  const list = b.upcoming || [], teams = b.arena_teams || [], running = b.status === 'running';
+  const off = running ? '' : 'disabled';
+  const site = (b.url || 'https://lichess.org/').replace(/\/$/, '');
+  const row = (a) => {
+    const started = new Date(a.starts_at) <= new Date();
+    const when = started ? `in progress until ${new Date(a.finishes_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `starts ${fmtStart(a.starts_at)}`;
+    const what = [a.clock, a.variant !== 'standard' && a.variant, a.rated ? 'rated' : 'casual', plural(a.players, 'player'), a.team && `team ${a.team}`].filter(Boolean).join(' · ');
+    const button = a.joined
+      ? `<button class="small danger" data-arena="${esc(a.id)}" data-arena-name="${esc(a.name)}" ${off}>${ic('x')}Leave</button>`
+      : `<button class="small" data-arena-join="${esc(a.id)}" ${off}>${ic('plus')}Join</button>`;
+    return `<div class="up-row">
+      <div class="up-what"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>${a.joined ? ' <span class="up-in">joined</span>' : ''}
+        <div class="subtle">${esc(when)} · ${esc(what)}</div>
+        ${a.note ? `<div class="subtle">Not joined automatically: ${esc(a.note)}</div>` : ''}</div>
+      ${button}
+    </div>`;
+  };
+  const empty = !running ? 'Start the bot to list its teams’ arenas.'
+    : teams.length ? 'No upcoming arenas in the bot’s teams.'
+      : 'The bot’s teams have not been listed yet, or it is in none. Join a team to see its arenas here.';
+  const rows = list.length
+    ? list.slice(0, 8).map(row).join('') + (list.length > 8 ? `<details><summary class="subtle">${list.length - 8} more</summary>${list.slice(8).map(row).join('')}</details>` : '')
+    : `<div class="empty">${empty}</div>`;
+  return `<div class="card"><h3>Upcoming tournaments <button class="small" id="teamBtn" style="float:right" ${off}>${ic('plus')}Join a team</button></h3>
+    ${teams.length ? `<div class="subtle" style="margin-bottom:6px">Teams: ${teams.map((t) => `<a href="${esc(site)}/team/${encodeURIComponent(t)}" target="_blank" rel="noopener">${esc(t)}</a>`).join(', ')}</div>` : ''}
+    ${rows}
+  </div>`;
+}
+
+function teamJoinModal(b) {
+  modal(`<h2>Join a team</h2>
+    <div class="row"><label for="tjTeam">Team</label><input id="tjTeam" autocomplete="off" placeholder="team id or lichess.org/team/… link">
+      <div class="help">The bot’s lichess account joins the team, and the team’s arenas then show under Upcoming tournaments. The API token needs the team:write scope.</div></div>
+    <div class="row"><label for="tjMsg">Message to the team’s leaders (optional)</label><input id="tjMsg" autocomplete="off" maxlength="2000">
+      <div class="help">For a team that reviews requests: the bot is in once a leader accepts, and its arenas appear after that.</div></div>
+    <div class="row"><label for="tjPass">Team password (optional)</label><input id="tjPass" type="password" autocomplete="off">
+      <div class="help">Only for a team that asks for an entry code.</div></div>
+    <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="tjGo">${ic('plus')}Join</button></div>`, (m, close) => {
+    $('#tjGo', m).onclick = async (ev) => {
+      const team = $('#tjTeam', m).value.trim(), btn = ev.currentTarget;
+      if (!team) { toast('Name the team', 'err'); return; }
+      btn.disabled = true;
+      try {
+        const r = await act(() => api('POST', `/api/bots/${b.id}/teams`, { team, message: $('#tjMsg', m).value, password: $('#tjPass', m).value }));
+        toast(`Joined team ${r.team}, or asked to. ${r.note || 'Its arenas are listed in a moment.'}`, 'ok');
+      } catch { btn.disabled = false; return; }
+      close();
+    };
+  });
 }
 
 // challengeBreakdown says how the challenges a bot sent went, e.g.
@@ -1156,6 +1209,11 @@ function bindOverview(b) {
     if (!confirm(`Leave ${n.dataset.arenaName}? Auto-join won't rejoin it.`)) return;
     act(() => api('POST', `/api/bots/${b.id}/arenas/${encodeURIComponent(n.dataset.arena)}/leave`, {}), 'Left arena');
   });
+  $$('[data-arena-join]').forEach((n) => n.onclick = () => {
+    n.disabled = true;
+    act(() => api('POST', `/api/bots/${b.id}/arenas/${encodeURIComponent(n.dataset.arenaJoin)}/join`, {}), 'Joined arena').catch(() => { n.disabled = false; });
+  });
+  if ($('#teamBtn')) $('#teamBtn').onclick = () => teamJoinModal(b);
   $$('[data-ch]').forEach((n) => n.onclick = () => act(() => api('POST', `/api/bots/${b.id}/challenges/${n.dataset.ch}/${n.dataset.act}`, {})));
   $$('[data-game-act]').forEach((n) => n.onclick = () => {
     const what = n.dataset.gameAct === 'reload-engine' ? `Reload the engine in game ${n.dataset.g}? A search in progress starts over.` : `${n.dataset.gameAct} game ${n.dataset.g}?`;
@@ -1873,7 +1931,7 @@ const SCHEMA = {
       ['matchmaking.include_challenge_block_list', 'Also use the challenge block list', 'bool'],
     ] },
     { title: 'Team tournaments', open: true, fields: [
-      ['tournaments.auto_join', 'Join team arenas automatically', 'bool', null, 'Lichess only lets bots into arenas whose creator allowed bots. The API token needs the tournament:write scope.'],
+      ['tournaments.auto_join', 'Join team arenas automatically', 'bool', null, 'Lichess only lets bots into arenas whose creator allowed bots. The API token needs the tournament:write scope. With this off, arenas can still be joined by hand under Upcoming tournaments on the Overview.'],
       ['tournaments.teams', 'Only these teams', 'lines', null, 'Leave empty to join arenas of every team the bot is a member of (looked up on lichess). To limit it, list team ids or links, one per line (lichess.org/team/<id>).'],
       ['tournaments.join_empty_teams', 'Be the first to join in these teams', 'lines', null, 'Team ids or links, one per line, e.g. active-bot-arena. In other teams an arena is joined only once it has at least one player.'],
       ['tournaments.variants', 'Only these variants', 'checks', () => VARIANTS().filter((v) => v !== 'fromPosition'), 'None checked = any variant. With the challenge option below on, an arena must also be a variant from the Challenges tab'],
@@ -2394,7 +2452,7 @@ function settingsExtraHTML(b) {
     <div class="form">
       <div class="field wide"><label class="lbl">API token ${S.tokenHint ? `<span class="subtle">(current: ${esc(S.tokenHint)})</span>` : '<span style="color:var(--yellow)">(none set)</span>'}</label>
         <div style="display:flex;gap:8px"><input id="tokenIn" type="password" placeholder="lip_…" autocomplete="off"><button id="tokenBtn">${ic('shield-check')}Save & verify</button></div>
-        <div class="help">Create one at <a href="${esc((b.url || 'https://lichess.org/').replace(/\/$/, ''))}/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&description=shinkansen" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> with the <code>bot:play</code> scope, plus <code>tournament:write</code> if the bot should join team arenas. Stored in the data directory with owner-only permissions.</div></div>
+        <div class="help">Create one at <a href="${esc((b.url || 'https://lichess.org/').replace(/\/$/, ''))}/account/oauth/token/create?scopes[]=bot:play&scopes[]=tournament:write&scopes[]=team:write&description=shinkansen" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> with the <code>bot:play</code> scope, plus <code>tournament:write</code> if the bot should join team arenas. Stored in the data directory with owner-only permissions.</div></div>
     </div>
     <div style="margin-top:12px"><button id="acctBtn" class="small">${ic('user-check')}Check account</button> <span id="acctOut">${acct ? accountSummary(acct) : ''}</span></div>
   </div>`;

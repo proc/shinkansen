@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,8 +33,10 @@ type tourneys struct {
 
 	mu         sync.Mutex
 	joined     map[string]joinedArena
-	retryAt    map[string]time.Time // arena id -> no join attempt before
-	skipped    map[string]string    // arena id -> reason last logged
+	upcoming   map[string]joinedArena // every arena not over that the last checks listed
+	listed     []string               // the teams the last check listed arenas of
+	retryAt    map[string]time.Time   // arena id -> no join attempt before
+	skipped    map[string]string      // arena id -> reason last logged
 	details    map[string]*lichess.ArenaDetails
 	left       map[string]bool // arenas left from the panel: never rejoined
 	authUntil  time.Time       // token lacks tournament:write: wait
@@ -63,7 +66,7 @@ type joinedArena struct {
 }
 
 func newTourneys(b *Bot) *tourneys {
-	return &tourneys{b: b, joined: map[string]joinedArena{}, retryAt: map[string]time.Time{}, skipped: map[string]string{}, details: map[string]*lichess.ArenaDetails{}, left: map[string]bool{}, status: "off"}
+	return &tourneys{b: b, joined: map[string]joinedArena{}, retryAt: map[string]time.Time{}, skipped: map[string]string{}, upcoming: map[string]joinedArena{}, details: map[string]*lichess.ArenaDetails{}, left: map[string]bool{}, status: "off"}
 }
 
 func (t *tourneys) setStatus(s string) {
@@ -74,16 +77,16 @@ func (t *tourneys) setStatus(s string) {
 
 // tick runs a check when one is due; called from the control loop.
 func (t *tourneys) tick(ctx context.Context, cfg *config.Config) {
+	// With auto_join off the teams' arenas are still listed, for the panel
+	// and for joining by hand; nothing is joined.
 	tc := cfg.Tournaments
-	if !tc.AutoJoin {
-		t.setStatus("off")
-		return
-	}
 	t.b.mu.Lock()
 	paused := t.b.paused
 	t.b.mu.Unlock()
 	if paused != "" {
-		t.setStatus("paused: " + paused)
+		if tc.AutoJoin {
+			t.setStatus("paused: " + paused)
+		}
 		return
 	}
 	t.mu.Lock()
@@ -106,7 +109,7 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 	t.mu.Lock()
 	authWait, rateWait := now.Before(t.authUntil), now.Before(t.rateUntil)
 	t.mu.Unlock()
-	if authWait {
+	if authWait && cfg.Tournaments.AutoJoin {
 		t.setStatus("waiting: the token lacks the tournament:write scope")
 		return
 	}
@@ -137,7 +140,13 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 				continue
 			}
 			seen[a.ID] = true
+			if a.Status != lichess.ArenaFinished {
+				t.mu.Lock()
+				t.upcoming[a.ID] = joinedArena{a: a, team: team}
+				t.mu.Unlock()
+			}
 			if !t.consider(ctx, cfg, team, &a) {
+				b.publishState()
 				return // stop for now (auth failure or shutting down)
 			}
 		}
@@ -153,9 +162,33 @@ func (t *tourneys) check(ctx context.Context, cfg *config.Config) {
 			delete(t.left, id)
 		}
 	}
+	for id, u := range t.upcoming {
+		if !seen[id] || u.a.Status == lichess.ArenaFinished {
+			delete(t.upcoming, id)
+		}
+	}
+	for id := range t.skipped {
+		if !seen[id] {
+			delete(t.skipped, id)
+		}
+	}
+	t.listed = append([]string{}, teams...)
 	t.mu.Unlock()
 	t.forgetFinished(now)
-	t.setStatus(t.summary())
+	if cfg.Tournaments.AutoJoin {
+		t.setStatus(t.summary())
+	} else {
+		t.setStatus("off")
+	}
+	b.publishState()
+}
+
+// refresh makes the next tick look the bot's teams up again and list their
+// arenas, without waiting out the check period.
+func (t *tourneys) refresh() {
+	t.mu.Lock()
+	t.teamsAt, t.lastCheck = time.Time{}, time.Time{}
+	t.mu.Unlock()
 }
 
 // teamList gives the teams whose arenas to check: tournaments.teams when
@@ -225,7 +258,7 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	retry := time.Now().Before(t.retryAt[a.ID])
 	left := t.left[a.ID]
 	t.mu.Unlock()
-	if joined || retry || left || a.Status == lichess.ArenaFinished {
+	if joined || retry || left || a.Status == lichess.ArenaFinished || !cfg.Tournaments.AutoJoin {
 		return true
 	}
 	skip := func(reason string) bool {
@@ -308,6 +341,7 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	if a.Status == lichess.ArenaStarted && (ownFull || b.slots.soloFull()) {
 		t.mu.Lock()
 		t.waiting++
+		t.skipped[a.ID] = "waiting for a free game slot"
 		t.mu.Unlock()
 		return true
 	}
@@ -337,6 +371,7 @@ func (t *tourneys) consider(ctx context.Context, cfg *config.Config, team string
 	}
 	t.mu.Lock()
 	t.joined[a.ID] = joinedArena{a: *a, team: team}
+	delete(t.skipped, a.ID)
 	t.mu.Unlock()
 	when := "starts " + a.Starts().Format("Jan 2 15:04 MST")
 	if a.Status == lichess.ArenaStarted {
@@ -505,6 +540,85 @@ func (t *tourneys) views(b *Bot) []TournamentView {
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].StartsAt.Before(out[k].StartsAt) })
 	return out
+}
+
+// upcomingViews lists every arena of the bot's teams that is not over,
+// soonest first, and the teams they were listed for. auto is the bot's
+// tournaments.auto_join (the caller holds b.mu, so it is not read here).
+func (t *tourneys) upcomingViews(b *Bot, auto bool) ([]TournamentView, []string) {
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := []TournamentView{}
+	add := func(j joinedArena, joined bool) {
+		a := j.a
+		if a.FinishesAt > 0 && now.After(a.Finishes()) {
+			return
+		}
+		v := TournamentView{
+			ID: a.ID, Name: a.FullName, Team: j.team, URL: arenaURL(b, a.ID), StartsAt: a.Starts(), FinishesAt: a.Finishes(),
+			Joined: joined, Variant: orStr(a.Variant.Key, "standard"), Rated: a.Rated, Players: a.NbPlayers,
+			Clock: strconv.FormatFloat(float64(a.Clock.Limit)/60, 'f', -1, 64) + "+" + strconv.Itoa(a.Clock.Increment),
+		}
+		switch {
+		case joined:
+		case t.left[a.ID]:
+			v.Note = "left: auto-join will not rejoin it"
+		case auto:
+			v.Note = t.skipped[a.ID]
+		}
+		out = append(out, v)
+	}
+	for id, u := range t.upcoming {
+		_, joined := t.joined[id]
+		add(u, joined)
+	}
+	for id, j := range t.joined {
+		if _, ok := t.upcoming[id]; !ok {
+			add(j, true)
+		}
+	}
+	sort.Slice(out, func(i, k int) bool {
+		if !out[i].StartsAt.Equal(out[k].StartsAt) {
+			return out[i].StartsAt.Before(out[k].StartsAt)
+		}
+		return out[i].ID < out[k].ID
+	})
+	return out, append([]string{}, t.listed...)
+}
+
+// join enters one listed arena at the user's request. The auto-join rules
+// are not applied: lichess alone decides whether the bot may enter.
+func (t *tourneys) join(ctx context.Context, client *lichess.Client, id string) error {
+	t.mu.Lock()
+	u, ok := t.upcoming[id]
+	_, in := t.joined[id]
+	t.mu.Unlock()
+	switch {
+	case in:
+		return fmt.Errorf("the bot is already in arena %s", id)
+	case !ok:
+		return fmt.Errorf("arena %s is not among the bot's teams' upcoming arenas", id)
+	}
+	battleTeam := ""
+	if u.a.TeamBattle != nil {
+		battleTeam = u.team
+	}
+	started := u.a.Status == lichess.ArenaStarted || !time.Now().Before(u.a.Starts())
+	if err := client.JoinArena(ctx, id, battleTeam, started); err != nil {
+		var he *lichess.HTTPError
+		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
+			return fmt.Errorf("lichess refused (HTTP %d): the API token needs the tournament:write scope, and the arena must admit this bot", he.Status)
+		}
+		return err
+	}
+	t.mu.Lock()
+	t.joined[id] = u
+	delete(t.left, id)
+	delete(t.skipped, id)
+	t.mu.Unlock()
+	t.b.logf("info", "Joined arena %s of team %s by hand: %s", u.a.FullName, u.team, arenaURL(t.b, id))
+	return nil
 }
 
 // leave withdraws from one joined arena at the user's request; auto-join

@@ -128,9 +128,13 @@ type Snapshot struct {
 	// joined.
 	Tournaments string           `json:"tournaments"`
 	Arenas      []TournamentView `json:"arenas"`
+	// Upcoming lists every arena of the bot's teams that is not over,
+	// joined or not; ArenaTeams, the teams they were looked up for.
+	Upcoming   []TournamentView `json:"upcoming"`
+	ArenaTeams []string         `json:"arena_teams"`
 }
 
-// TournamentView is a joined arena, for the panel.
+// TournamentView is an arena of one of the bot's teams, for the panel.
 type TournamentView struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
@@ -138,6 +142,13 @@ type TournamentView struct {
 	URL        string    `json:"url"`
 	StartsAt   time.Time `json:"starts_at"`
 	FinishesAt time.Time `json:"finishes_at"`
+	Joined     bool      `json:"joined"`
+	// Note says why auto-join has not joined it, if it has not.
+	Note    string `json:"note,omitempty"`
+	Clock   string `json:"clock,omitempty"` // "3+2"
+	Variant string `json:"variant,omitempty"`
+	Rated   bool   `json:"rated"`
+	Players int    `json:"players"`
 }
 
 func challengeView(c *lichess.Challenge) ChallengeView {

@@ -421,6 +421,9 @@ func (c *Config) Clone() *Config {
 	return n
 }
 
+// TeamIDs tidies team ids or URLs as the tournaments.teams list is tidied.
+func TeamIDs(in []string) []string { return normalizeTeams(in) }
+
 // normalizeTeams turns team URLs ("https://lichess.org/team/my-team") into
 // ids, drops blanks and duplicates, and lowercases them as lichess does.
 func normalizeTeams(in []string) []string {

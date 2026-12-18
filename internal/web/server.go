@@ -151,6 +151,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bots/{id}/challenges", s.auth(s.withBot(s.handleSendChallenge)))
 	mux.HandleFunc("POST /api/bots/{id}/challenges/{cid}/{action}", s.auth(s.withBot(s.handleChallengeAction)))
 	mux.HandleFunc("POST /api/bots/{id}/arenas/{aid}/leave", s.auth(s.withBot(s.handleLeaveArena)))
+	mux.HandleFunc("POST /api/bots/{id}/arenas/{aid}/join", s.auth(s.withBot(s.handleJoinArena)))
+	mux.HandleFunc("POST /api/bots/{id}/teams", s.auth(s.withBot(s.handleJoinTeam)))
 	mux.HandleFunc("POST /api/bots/{id}/games/{gid}/{action}", s.auth(s.withBot(s.handleGameAction)))
 
 	if s.Schedules != nil {
@@ -970,6 +972,33 @@ func (s *Server) handleLeaveArena(w http.ResponseWriter, r *http.Request, b *bot
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleJoinArena(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	if err := b.JoinArena(r.Context(), r.PathValue("aid")); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleJoinTeam has the bot's account join a lichess team.
+func (s *Server) handleJoinTeam(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	var req struct {
+		Team     string `json:"team"`
+		Message  string `json:"message"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id, note, err := b.JoinTeam(r.Context(), req.Team, req.Message, req.Password)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"team": id, "note": note})
 }
 
 func (s *Server) handleGameAction(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
