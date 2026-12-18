@@ -644,11 +644,17 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 		return false
 	}
 
-	// Opponent draw offers: accept only if our own draw criteria hold.
+	// Opponent draw offers: accept only if our own draw criteria hold. An
+	// offer usually comes with the opponent's move, so it is our turn then:
+	// accept, and move anyway. Should the draw not end the game (the offer
+	// was withdrawn), nothing else would play our move; if it did, lichess
+	// just refuses the move.
 	oppDraw := (g.me == "white" && s.BDraw) || (g.me == "black" && s.WDraw)
-	if oppDraw && !g.isMyTurn() && g.shouldOfferDraw(cfg) {
+	if oppDraw && g.shouldOfferDraw(cfg) {
 		g.logf("info", "Accepting draw offer")
-		_ = g.b.client.HandleDraw(ctx, g.id, true)
+		if err := g.b.client.HandleDraw(ctx, g.id, true); err != nil {
+			g.logf("warn", "accept draw: %v", err)
+		}
 	}
 
 	if g.isMyTurn() {

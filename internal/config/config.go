@@ -51,6 +51,10 @@ type TournamentConfig struct {
 	// JoinWithin joins only arenas starting within this many minutes, so
 	// the bot neither queries nor joins arenas days ahead. 0 = no limit.
 	JoinWithin int `yaml:"join_within" json:"join_within"`
+	// Variants limits auto-join to arenas of these variants, e.g.
+	// [standard, chess960]. Empty = any variant (match_challenge_settings
+	// may still narrow it to challenge.variants).
+	Variants []string `yaml:"variants" json:"variants"`
 	// MatchChallengeSettings joins only arenas this bot would accept as a
 	// challenge: variant, speed, mode and the base/increment limits.
 	MatchChallengeSettings bool `yaml:"match_challenge_settings" json:"match_challenge_settings"`

@@ -398,6 +398,9 @@ func arenaSkipReason(cfg *config.Config, a *lichess.Arena, now time.Time) string
 	case tc.JoinWithin > 0 && a.Starts().Sub(now) > time.Duration(tc.JoinWithin)*time.Minute:
 		return fmt.Sprintf("starts in more than %d minutes (tournaments.join_within)", tc.JoinWithin)
 	}
+	if v := orStr(a.Variant.Key, "standard"); len(tc.Variants) > 0 && !contains(tc.Variants, v) {
+		return fmt.Sprintf("variant %s is not in tournaments.variants", v)
+	}
 	if !tc.MatchChallengeSettings {
 		return ""
 	}

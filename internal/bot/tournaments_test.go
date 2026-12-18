@@ -72,6 +72,25 @@ func TestArenaSkipReason(t *testing.T) {
 	if got := arenaSkipReason(cfg, parse(cases[3].arena), now); got != "" {
 		t.Errorf("variant filter applied with match_challenge_settings off: %q", got)
 	}
+	// tournaments.variants applies on its own, whatever the challenge settings.
+	cfg.Tournaments.Variants = []string{"standard", "chess960"}
+	if got := arenaSkipReason(cfg, parse(cases[3].arena), now); !strings.Contains(got, "tournaments.variants") {
+		t.Errorf("atomic arena with variants [standard chess960]: %q", got)
+	}
+	if got := arenaSkipReason(cfg, parse(cases[6].arena), now); got != "already started" {
+		t.Errorf("standard arena with variants [standard chess960]: %q", got)
+	}
+	cfg.Tournaments.JoinStarted = true
+	for _, v := range []string{"standard", "chess960"} {
+		if got := arenaSkipReason(cfg, parse(arenaJSON("v", 10, true, v, 180, 2, true, time.Hour, "")), now); got != "" {
+			t.Errorf("%s arena with variants [standard chess960]: %q", v, got)
+		}
+	}
+	// Both filters on: the arena's variant must pass each.
+	cfg.Tournaments.MatchChallengeSettings = true
+	if got := arenaSkipReason(cfg, parse(arenaJSON("v", 10, true, "chess960", 180, 2, true, time.Hour, "")), now); !strings.Contains(got, "challenge.variants") {
+		t.Errorf("chess960 arena, not in challenge.variants: %q", got)
+	}
 }
 
 // fakeArenas serves a team's arenas and records joins.
