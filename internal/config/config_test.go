@@ -158,21 +158,14 @@ greeting:
 	if len(g.Hello) != 1 || g.Hello[0] != "Hi {opponent}!" {
 		t.Errorf("hello = %q", g.Hello)
 	}
-	if len(g.Goodbye) != 2 || g.Goodbye[1] != "Well played!" {
+	if len(g.Goodbye) != 2 || g.Goodbye[0] != "gg" || g.Goodbye[1] != "Well played!" {
 		t.Errorf("goodbye = %q", g.Goodbye)
 	}
-	if len(g.HelloSpectators) != 0 || g.HelloSpectators.Pick() != "" {
+	if len(g.HelloSpectators) != 0 {
 		t.Errorf("hello_spectators = %q, want none", g.HelloSpectators)
 	}
 	if len(g.GoodbyeSpectators) != 1 || g.GoodbyeSpectators[0] != "Thanks for watching!" {
 		t.Errorf("goodbye_spectators = %q, want the default", g.GoodbyeSpectators)
-	}
-	seen := map[string]bool{}
-	for range 200 {
-		seen[g.Goodbye.Pick()] = true
-	}
-	if len(seen) != 2 || !seen["gg"] || !seen["Well played!"] {
-		t.Errorf("picks: %v", seen)
 	}
 
 	// Saved and cloned, it comes back the same: one message as a string,

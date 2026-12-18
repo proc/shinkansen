@@ -455,16 +455,19 @@ func (g *gameRunner) fmtGreeting(s string) string {
 	return r.Replace(s)
 }
 
-// sendGreeting says one of each room's messages, picked at random.
+// sendGreeting says each room's messages, one after the other in order.
 func (g *gameRunner) sendGreeting(ctx context.Context, player, spectators config.Messages) {
-	if msg := player.Pick(); msg != "" {
-		_ = g.b.client.Chat(ctx, g.id, "player", g.fmtGreeting(msg))
-		g.addChat("player", g.b.username(), g.fmtGreeting(msg))
+	say := func(room string, msgs config.Messages) {
+		for _, msg := range msgs {
+			if ctx.Err() != nil {
+				return
+			}
+			_ = g.b.client.Chat(ctx, g.id, room, g.fmtGreeting(msg))
+			g.addChat(room, g.b.username(), g.fmtGreeting(msg))
+		}
 	}
-	if msg := spectators.Pick(); msg != "" {
-		_ = g.b.client.Chat(ctx, g.id, "spectator", g.fmtGreeting(msg))
-		g.addChat("spectator", g.b.username(), g.fmtGreeting(msg))
-	}
+	say("player", player)
+	say("spectator", spectators)
 }
 
 func (g *gameRunner) isMyTurn() bool {

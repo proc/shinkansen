@@ -1962,7 +1962,7 @@ const SCHEMA = {
       ['pgn_file_grouping', 'PGN files', 'select', ['game', 'opponent', 'all']],
     ] },
     { title: 'Greetings', fields: [
-      ['greeting.hello', 'Hello (to opponent)', 'lines', null, 'One message per line; with several, one is picked at random each game. Placeholders: {me}, {opponent}. Empty: says nothing'],
+      ['greeting.hello', 'Hello (to opponent)', 'lines', null, 'One message per line; several are sent one after the other, in this order. Placeholders: {me}, {opponent}. Empty: says nothing'],
       ['greeting.goodbye', 'Goodbye (to opponent)', 'lines'],
       ['greeting.hello_spectators', 'Hello (spectators)', 'lines'],
       ['greeting.goodbye_spectators', 'Goodbye (spectators)', 'lines'],

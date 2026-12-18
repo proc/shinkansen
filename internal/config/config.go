@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -195,7 +194,7 @@ type ChallengeConfig struct {
 }
 
 // GreetingConfig holds what the bot says in a game's chat. Each greeting
-// may be several messages, of which one is picked at random every time.
+// may be several messages, sent one after the other in the order given.
 type GreetingConfig struct {
 	Hello             Messages `yaml:"hello" json:"hello"`
 	Goodbye           Messages `yaml:"goodbye" json:"goodbye"`
@@ -203,17 +202,9 @@ type GreetingConfig struct {
 	GoodbyeSpectators Messages `yaml:"goodbye_spectators" json:"goodbye_spectators"`
 }
 
-// Messages is one or more messages to pick from. In YAML and JSON it is
-// read from a single string, as lichess-bot writes a greeting, or a list.
+// Messages is one or more messages to send in order. In YAML and JSON it
+// is read from a single string, as lichess-bot writes a greeting, or a list.
 type Messages []string
-
-// Pick returns one of the messages at random, or "" when there are none.
-func (m Messages) Pick() string {
-	if len(m) == 0 {
-		return ""
-	}
-	return m[rand.IntN(len(m))]
-}
 
 // tidy drops blank messages and the space around the others.
 func tidy(in []string) Messages {

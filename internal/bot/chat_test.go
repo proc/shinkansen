@@ -1,7 +1,11 @@
 package bot
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,5 +90,33 @@ func TestChatHelpFitsChat(t *testing.T) {
 		if len(f) > chatLimit {
 			t.Errorf("fortune too long: %q", f)
 		}
+	}
+}
+
+// A greeting of several messages is sent whole, in the order written.
+func TestGreetingSendsEveryMessageInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		sent = append(sent, r.Form.Get("room")+": "+r.Form.Get("text"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	b := New("t", config.Default(), NewHub())
+	b.client = lichess.New(srv.URL, "tok")
+	b.account = &lichess.User{ID: "mybot", Username: "MyBot"}
+	g := &gameRunner{b: b, id: "game1", me: "white", full: &lichess.GameFull{}}
+	g.sendGreeting(context.Background(),
+		config.Messages{"Hi, I'm {me}.", "Good luck!", "Type !help for commands."},
+		config.Messages{"Welcome.", "Enjoy the game."})
+	g.sendGreeting(context.Background(), nil, config.Messages{}) // none: says nothing
+	mu.Lock()
+	defer mu.Unlock()
+	want := "player: Hi, I'm MyBot. | player: Good luck! | player: Type !help for commands. | spectator: Welcome. | spectator: Enjoy the game."
+	if got := strings.Join(sent, " | "); got != want {
+		t.Errorf("sent %q\nwant %q", got, want)
 	}
 }
