@@ -115,9 +115,17 @@ func chatChunks(msg string) []string {
 
 // onChat implements lichess-bot's conversation commands, and a few more.
 func (g *gameRunner) onChat(ctx context.Context, line *lichess.ChatLine) {
-	g.addChat(line.Room, line.Username, line.Text)
 	me := g.b.username()
-	if strings.EqualFold(line.Username, me) || strings.EqualFold(line.Username, "lichess") {
+	if strings.EqualFold(line.Username, me) {
+		// Our own message coming back: shown already when we sent it, unless
+		// it was posted from elsewhere (lichess's site, another program).
+		if !g.takeEcho(line.Room, line.Text) {
+			g.addChat(line.Room, line.Username, line.Text)
+		}
+		return
+	}
+	g.addChat(line.Room, line.Username, line.Text)
+	if strings.EqualFold(line.Username, "lichess") {
 		return
 	}
 	msg := g.chatReply(line.Room, line.Text)
@@ -126,7 +134,7 @@ func (g *gameRunner) onChat(ctx context.Context, line *lichess.ChatLine) {
 			g.logf("warn", "chat: %v", err)
 			return
 		}
-		g.addChat(line.Room, me, m)
+		g.sentChat(line.Room, m)
 	}
 }
 

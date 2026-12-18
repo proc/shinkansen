@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.11.11"
+const Version = "1.11.12"
 
 type Bot struct {
 	id  string
@@ -1206,7 +1206,7 @@ func (b *Bot) GameAction(ctx context.Context, id, action, text string) error {
 			return err
 		}
 		if g := b.game(id); g != nil {
-			g.addChat(room, b.username(), text)
+			g.sentChat(room, text)
 		}
 		return nil
 	}

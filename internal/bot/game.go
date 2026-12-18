@@ -60,8 +60,11 @@ type gameRunner struct {
 	opponentGoneAt time.Time
 	claimWinAt     time.Time
 	greeted        bool
-	h2hAsked       bool
-	lastEGTBWDL    *int
+	// echoes are messages we posted that the stream has yet to echo back.
+	// Guarded by mu.
+	echoes      []ChatMessage
+	h2hAsked    bool
+	lastEGTBWDL *int
 	// movedAt is the ply count of the position we last sent a move in (-1:
 	// none). Lichess repeats the game state when only draw or takeback
 	// offers change; moving again there resent the old move into a newer
@@ -135,16 +138,38 @@ func (g *gameRunner) opponent() lichess.Player {
 	return g.full.White
 }
 
-func (g *gameRunner) addChat(room, user, text string) {
+// sentChat adds a message we posted to the game's chat. The stream echoes
+// our own messages back: the echo is expected, and takeEcho drops it.
+func (g *gameRunner) sentChat(room, text string) {
 	g.mu.Lock()
-	// Our own messages are echoed back by the stream; skip the duplicate.
-	for i := len(g.chat) - 1; i >= 0 && i >= len(g.chat)-5; i-- {
-		c := g.chat[i]
-		if c.Room == room && strings.EqualFold(c.Username, user) && c.Text == text && time.Since(c.Time) < 10*time.Second {
-			g.mu.Unlock()
-			return
+	now := time.Now()
+	keep := g.echoes[:0]
+	for _, e := range g.echoes {
+		if now.Sub(e.Time) < 2*time.Minute {
+			keep = append(keep, e)
 		}
 	}
+	g.echoes = append(keep, ChatMessage{Time: now, Room: room, Text: text})
+	g.mu.Unlock()
+	g.addChat(room, g.b.username(), text)
+}
+
+// takeEcho reports whether a chat line of ours from the stream is the echo
+// of a message sentChat already added, and stops expecting it.
+func (g *gameRunner) takeEcho(room, text string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, e := range g.echoes {
+		if e.Room == room && e.Text == text {
+			g.echoes = append(g.echoes[:i], g.echoes[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func (g *gameRunner) addChat(room, user, text string) {
+	g.mu.Lock()
 	g.chat = append(g.chat, ChatMessage{Time: time.Now(), Room: room, Username: user, Text: text})
 	if len(g.chat) > 100 {
 		g.chat = g.chat[len(g.chat)-100:]
@@ -470,7 +495,7 @@ func (g *gameRunner) sendGreeting(ctx context.Context, player, spectators config
 				return
 			}
 			_ = g.b.client.Chat(ctx, g.id, room, g.fmtGreeting(msg))
-			g.addChat(room, g.b.username(), g.fmtGreeting(msg))
+			g.sentChat(room, g.fmtGreeting(msg))
 		}
 	}
 	say("player", player)

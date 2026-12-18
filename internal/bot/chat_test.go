@@ -155,3 +155,37 @@ func TestGreetingOncePerGame(t *testing.T) {
 		t.Error("a game without a checkpoint counted as greeted")
 	}
 }
+
+// The stream echoes our own chat messages back. Each is shown once, however
+// many we sent before the first echo arrived (a greeting of several lines in
+// both rooms), and a message we really said twice is shown twice.
+func TestOwnChatEchoShownOnce(t *testing.T) {
+	b := New("t", config.Default(), NewHub())
+	b.account = &lichess.User{ID: "testbot", Username: "TestBot"}
+	g := newGameRunner(b, "g1")
+	type msg struct{ room, text string }
+	var sent []msg
+	for _, room := range []string{"player", "spectator"} {
+		for _, text := range []string{"Hi!", "Join this team", "We have daily tournaments"} {
+			sent = append(sent, msg{room, text})
+			g.sentChat(room, text)
+		}
+	}
+	ctx := context.Background()
+	for _, m := range sent {
+		g.onChat(ctx, &lichess.ChatLine{Room: m.room, Username: "testbot", Text: m.text})
+	}
+	if len(g.chat) != len(sent) {
+		t.Fatalf("%d messages sent, %d shown: %+v", len(sent), len(g.chat), g.chat)
+	}
+	// Said from lichess's site, not by us: shown, and not taken for an echo.
+	g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: "Hi!"})
+	// The same line sent twice is two messages.
+	g.sentChat("player", "gg")
+	g.sentChat("player", "gg")
+	g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: "gg"})
+	g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: "gg"})
+	if len(g.chat) != len(sent)+3 {
+		t.Errorf("want %d messages, got %d: %+v", len(sent)+3, len(g.chat), g.chat)
+	}
+}
