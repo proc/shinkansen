@@ -455,14 +455,15 @@ func (g *gameRunner) fmtGreeting(s string) string {
 	return r.Replace(s)
 }
 
-func (g *gameRunner) sendGreeting(ctx context.Context, player, spectators string) {
-	if player != "" {
-		_ = g.b.client.Chat(ctx, g.id, "player", g.fmtGreeting(player))
-		g.addChat("player", g.b.username(), g.fmtGreeting(player))
+// sendGreeting says one of each room's messages, picked at random.
+func (g *gameRunner) sendGreeting(ctx context.Context, player, spectators config.Messages) {
+	if msg := player.Pick(); msg != "" {
+		_ = g.b.client.Chat(ctx, g.id, "player", g.fmtGreeting(msg))
+		g.addChat("player", g.b.username(), g.fmtGreeting(msg))
 	}
-	if spectators != "" {
-		_ = g.b.client.Chat(ctx, g.id, "spectator", g.fmtGreeting(spectators))
-		g.addChat("spectator", g.b.username(), g.fmtGreeting(spectators))
+	if msg := spectators.Pick(); msg != "" {
+		_ = g.b.client.Chat(ctx, g.id, "spectator", g.fmtGreeting(msg))
+		g.addChat("spectator", g.b.username(), g.fmtGreeting(msg))
 	}
 }
 

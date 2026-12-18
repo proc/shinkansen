@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // A trimmed lichess-bot config.yml, including keys this port ignores.
 const lichessBotYAML = `
@@ -132,6 +136,69 @@ func TestPonderOnByDefault(t *testing.T) {
 	c, _ = Parse([]byte("engine:\n  name: stockfish\n  ponder: false\n"))
 	if c.Engine.Ponder {
 		t.Fatal("explicit ponder: false must be kept")
+	}
+}
+
+func TestGreetingMessages(t *testing.T) {
+	// A string, as lichess-bot has it, or a list; unset ones keep the default.
+	c, err := Parse([]byte(`
+engine: {name: stockfish}
+greeting:
+  hello: "Hi {opponent}!"
+  goodbye:
+    - gg
+    - "  Well played!  "
+    - ""
+  hello_spectators: ""
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Greeting
+	if len(g.Hello) != 1 || g.Hello[0] != "Hi {opponent}!" {
+		t.Errorf("hello = %q", g.Hello)
+	}
+	if len(g.Goodbye) != 2 || g.Goodbye[1] != "Well played!" {
+		t.Errorf("goodbye = %q", g.Goodbye)
+	}
+	if len(g.HelloSpectators) != 0 || g.HelloSpectators.Pick() != "" {
+		t.Errorf("hello_spectators = %q, want none", g.HelloSpectators)
+	}
+	if len(g.GoodbyeSpectators) != 1 || g.GoodbyeSpectators[0] != "Thanks for watching!" {
+		t.Errorf("goodbye_spectators = %q, want the default", g.GoodbyeSpectators)
+	}
+	seen := map[string]bool{}
+	for range 200 {
+		seen[g.Goodbye.Pick()] = true
+	}
+	if len(seen) != 2 || !seen["gg"] || !seen["Well played!"] {
+		t.Errorf("picks: %v", seen)
+	}
+
+	// Saved and cloned, it comes back the same: one message as a string,
+	// none as none (not the default again).
+	out, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "hello: Hi {opponent}!") {
+		t.Errorf("a single message is not written as a string:\n%s", out)
+	}
+	n := c.Clone().Greeting
+	if len(n.Hello) != 1 || len(n.Goodbye) != 2 || len(n.HelloSpectators) != 0 || len(n.GoodbyeSpectators) != 1 {
+		t.Errorf("clone: %+v", n)
+	}
+
+	// The panel sends lists; an older one, strings.
+	var j GreetingConfig
+	if err := json.Unmarshal([]byte(`{"hello":["a"," b ",""],"goodbye":"bye","hello_spectators":[]}`), &j); err != nil {
+		t.Fatal(err)
+	}
+	if len(j.Hello) != 2 || j.Hello[1] != "b" || len(j.Goodbye) != 1 || j.Goodbye[0] != "bye" || len(j.HelloSpectators) != 0 {
+		t.Errorf("json: %+v", j)
+	}
+	if b, _ := json.Marshal(GreetingConfig{Hello: Messages{"a"}}); !strings.Contains(string(b), `"hello":["a"]`) || !strings.Contains(string(b), `"goodbye":[]`) {
+		t.Errorf("json out: %s", b)
 	}
 }
 

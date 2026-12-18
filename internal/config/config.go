@@ -4,8 +4,10 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -192,11 +194,81 @@ type ChallengeConfig struct {
 	RatingDifference int `yaml:"rating_difference" json:"rating_difference"` // max distance from the bot's own rating
 }
 
+// GreetingConfig holds what the bot says in a game's chat. Each greeting
+// may be several messages, of which one is picked at random every time.
 type GreetingConfig struct {
-	Hello             string `yaml:"hello" json:"hello"`
-	Goodbye           string `yaml:"goodbye" json:"goodbye"`
-	HelloSpectators   string `yaml:"hello_spectators" json:"hello_spectators"`
-	GoodbyeSpectators string `yaml:"goodbye_spectators" json:"goodbye_spectators"`
+	Hello             Messages `yaml:"hello" json:"hello"`
+	Goodbye           Messages `yaml:"goodbye" json:"goodbye"`
+	HelloSpectators   Messages `yaml:"hello_spectators" json:"hello_spectators"`
+	GoodbyeSpectators Messages `yaml:"goodbye_spectators" json:"goodbye_spectators"`
+}
+
+// Messages is one or more messages to pick from. In YAML and JSON it is
+// read from a single string, as lichess-bot writes a greeting, or a list.
+type Messages []string
+
+// Pick returns one of the messages at random, or "" when there are none.
+func (m Messages) Pick() string {
+	if len(m) == 0 {
+		return ""
+	}
+	return m[rand.IntN(len(m))]
+}
+
+// tidy drops blank messages and the space around the others.
+func tidy(in []string) Messages {
+	out := Messages{}
+	for _, s := range in {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (m *Messages) UnmarshalYAML(n *yaml.Node) error {
+	var list []string
+	if n.Kind == yaml.SequenceNode {
+		if err := n.Decode(&list); err != nil {
+			return err
+		}
+	} else {
+		var one string
+		if err := n.Decode(&one); err != nil {
+			return err
+		}
+		list = []string{one}
+	}
+	*m = tidy(list)
+	return nil
+}
+
+// MarshalYAML writes a single message as lichess-bot does, as a string.
+func (m Messages) MarshalYAML() (any, error) {
+	switch len(m) {
+	case 0:
+		return "", nil
+	case 1:
+		return m[0], nil
+	}
+	return []string(m), nil
+}
+
+func (m *Messages) UnmarshalJSON(b []byte) error {
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		var one string
+		if err := json.Unmarshal(b, &one); err != nil {
+			return errors.New("a greeting is a message or a list of messages")
+		}
+		list = []string{one}
+	}
+	*m = tidy(list)
+	return nil
+}
+
+func (m Messages) MarshalJSON() ([]byte, error) {
+	return json.Marshal(append([]string{}, m...))
 }
 
 type MatchmakingConfig struct {
@@ -293,10 +365,10 @@ func Default() *Config {
 			MaxSimultaneousGamesPerUser: 5,
 		},
 		Greeting: GreetingConfig{
-			Hello:             "Hi! I'm {me}. Good luck! Type !help for a list of commands I can respond to.",
-			Goodbye:           "Good game!",
-			HelloSpectators:   "Hi! I'm {me}. Type !help for a list of commands I can respond to.",
-			GoodbyeSpectators: "Thanks for watching!",
+			Hello:             Messages{"Hi! I'm {me}. Good luck! Type !help for a list of commands I can respond to."},
+			Goodbye:           Messages{"Good game!"},
+			HelloSpectators:   Messages{"Hi! I'm {me}. Type !help for a list of commands I can respond to."},
+			GoodbyeSpectators: Messages{"Thanks for watching!"},
 		},
 		Tournaments: TournamentConfig{
 			CheckPeriod: 300, JoinStarted: true, JoinWithin: 720, MatchChallengeSettings: true, WithdrawOnStop: true,
