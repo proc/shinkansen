@@ -29,6 +29,9 @@ type Config struct {
 	QuitAfterAllGamesFinish bool   `yaml:"quit_after_all_games_finish" json:"quit_after_all_games_finish"`
 	PGNDirectory            string `yaml:"pgn_directory" json:"pgn_directory"`
 	PGNFileGrouping         string `yaml:"pgn_file_grouping" json:"pgn_file_grouping"` // game|opponent|all
+	// LogGames keeps a report of every finished game (what a loss report
+	// holds, compact, for wins and draws too) and a PGN of them all.
+	LogGames bool `yaml:"log_games" json:"log_games"`
 
 	Correspondence CorrespondenceConfig `yaml:"correspondence" json:"correspondence"`
 	Challenge      ChallengeConfig      `yaml:"challenge" json:"challenge"`
@@ -334,6 +337,7 @@ func Default() *Config {
 		MoveOverhead:         2000,
 		MaxTakebacksAccepted: 0,
 		PGNFileGrouping:      "game",
+		LogGames:             true,
 		Correspondence: CorrespondenceConfig{
 			MoveTime: 60, CheckinPeriod: 300, DisconnectTime: 150, Ponder: false,
 		},

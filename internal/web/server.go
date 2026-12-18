@@ -144,6 +144,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/analytics", s.auth(s.handleAnalytics))
 	mux.HandleFunc("GET /api/bots/{id}/losses", s.auth(s.withBot(s.handleLosses)))
 	mux.HandleFunc("GET /api/bots/{id}/losses/{gid}", s.auth(s.withBot(s.handleLossReport)))
+	mux.HandleFunc("GET /api/gamelog", s.auth(s.handleAllGameLogs))
+	mux.HandleFunc("GET /api/games.pgn", s.auth(s.handleAllGamesPGN))
+	mux.HandleFunc("GET /api/bots/{id}/gamelog", s.auth(s.withBot(s.handleGameLog)))
+	mux.HandleFunc("GET /api/bots/{id}/gamelog/{gid}", s.auth(s.withBot(s.handleGameReport)))
+	mux.HandleFunc("GET /api/bots/{id}/games.pgn", s.auth(s.withBot(s.handleGamesPGN)))
 	mux.HandleFunc("GET /api/bots/{id}/player/{name}", s.auth(s.withBot(s.handlePlayer)))
 	mux.HandleFunc("GET /api/bots/{id}/account", s.auth(s.withBot(s.handleAccount)))
 	mux.HandleFunc("POST /api/bots/{id}/upgrade", s.auth(s.withBot(s.handleUpgrade)))
@@ -820,8 +825,86 @@ func (s *Server) handleLossReport(w http.ResponseWriter, r *http.Request, b *bot
 	} else {
 		data, err = s.store.LoadLossReport(b.ID(), gid)
 	}
+	s.serveReport(w, r, b, "loss", data, err)
+}
+
+// handleGameLog lists the reports in the bot's game log (every finished
+// game while log_games is on), newest first.
+func (s *Server) handleGameLog(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	l, err := s.store.GameSummaries(b.ID(), 500)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	dir := s.store.GameDir(b.ID())
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dir": dir, "reports": l})
+}
+
+// handleAllGameLogs lists every bot's game log, newest first.
+func (s *Server) handleAllGameLogs(w http.ResponseWriter, r *http.Request) {
+	all := []bot.LossSummary{}
+	for _, b := range s.mgr.List() {
+		l, err := s.store.GameSummaries(b.ID(), 1000)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		all = append(all, l...)
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].EndedAt.After(all[j].EndedAt) })
+	dir := filepath.Join(s.store.Dir(), "games")
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dir": dir, "reports": all})
+}
+
+// handleGameReport serves one report from the game log, with the options
+// of handleLossReport.
+func (s *Server) handleGameReport(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	data, err := s.store.LoadGameReport(b.ID(), r.PathValue("gid"), r.URL.Query().Get("file"))
+	s.serveReport(w, r, b, "game", data, err)
+}
+
+// handleGamesPGN downloads the bot's logged games as one PGN, oldest first.
+func (s *Server) handleGamesPGN(w http.ResponseWriter, r *http.Request, b *bot.Bot) {
+	data, err := s.store.GamesPGN(b.ID())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	servePGN(w, b.ID()+"-games.pgn", data)
+}
+
+// handleAllGamesPGN downloads every bot's logged games as one PGN.
+func (s *Server) handleAllGamesPGN(w http.ResponseWriter, r *http.Request) {
+	var all []byte
+	for _, b := range s.mgr.List() {
+		data, err := s.store.GamesPGN(b.ID())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		all = append(all, data...)
+	}
+	servePGN(w, "shinkansen-games.pgn", all)
+}
+
+func servePGN(w http.ResponseWriter, name string, data []byte) {
+	w.Header().Set("Content-Type", "application/x-chess-pgn; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+	_, _ = w.Write(data)
+}
+
+// serveReport writes a stored report (kind: loss or game) as the request
+// asks: compact, as a download, or as it is.
+func (s *Server) serveReport(w http.ResponseWriter, r *http.Request, b *bot.Bot, kind string, data []byte, err error) {
+	gid := r.PathValue("gid")
 	if errors.Is(err, os.ErrNotExist) {
-		writeErr(w, http.StatusNotFound, errors.New("no loss report for that game"))
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no %s report for that game", kind))
 		return
 	}
 	if err != nil {
@@ -839,7 +922,7 @@ func (s *Server) handleLossReport(w http.ResponseWriter, r *http.Request, b *bot
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.URL.Query().Get("download") != "" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="loss-%s-%s.json"`, b.ID(), gid))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-%s.json"`, kind, b.ID(), gid))
 	}
 	_, _ = w.Write(data)
 }

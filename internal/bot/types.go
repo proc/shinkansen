@@ -80,6 +80,8 @@ type GameRecord struct {
 	// settled; nil until then).
 	Rating     int  `json:"rating,omitempty"`
 	RatingDiff *int `json:"rating_diff,omitempty"`
+	// Logged: the game has a full report in the game log (log_games).
+	Logged bool `json:"logged,omitempty"`
 }
 
 type ChallengeView struct {

@@ -726,12 +726,14 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 		ID: g.id, Opponent: opp.DisplayName(), OpponentRating: opp.Rating, Color: g.me,
 		Result: result, Status: s.Status, Variant: g.full.Variant.Key, Speed: g.full.Speed,
 		TimeControl: gameTimeControl(g.full), Opening: openingName, Rated: g.full.Rated, Moves: len(s.MoveList()), EndedAt: time.Now(), Rating: us.Rating,
+		Logged: result != "aborted" && cfg.LogGames && g.gameLogSaver() != nil,
 	})
 	if cfg.PGNDirectory != "" && result != "aborted" {
 		go g.savePGN(cfg)
 	}
-	if result == "loss" {
-		g.writeLossReport(s, "", "")
+	if result != "aborted" {
+		// A report for a loss, and one in the game log for every game.
+		g.writeReport(s, result, "", "")
 	}
 	g.dropCheckpoint()
 }

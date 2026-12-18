@@ -253,11 +253,21 @@ func (b *Bot) reportOrphan(ctx context.Context, cs CheckpointStore, id string) {
 	if meta.Status == "" || meta.Status == "started" || meta.Status == "created" {
 		return // not over: a runner will pick it up
 	}
-	if meta.Winner == "" || meta.Winner == cp.Color {
+	// A loss gets its loss report; a win or a draw is only for the game log.
+	result := "loss"
+	switch {
+	case meta.Status == "aborted" || meta.Status == "noStart":
+		result = "aborted"
+	case meta.Winner == "":
+		result = "draw"
+	case meta.Winner == cp.Color:
+		result = "win"
+	}
+	g := newGameRunner(b, id)
+	if result == "aborted" || (result != "loss" && g.gameLogSaver() == nil) {
 		_ = cs.DeleteCheckpoint(b.id, id)
 		return
 	}
-	g := newGameRunner(b, id)
 	g.full, g.me = cp.Full, cp.Color
 	if cp.Full.CreatedAt > 0 {
 		g.view_.StartedAt = time.UnixMilli(cp.Full.CreatedAt)
@@ -282,6 +292,6 @@ func (b *Bot) reportOrphan(ctx context.Context, cs CheckpointStore, id string) {
 		"the trace ends at the last ply a runner saw; lichess_export has the whole game with lichess's clocks")
 	g.trace.skipCurrentRun = true
 	g.over = true
-	g.writeLossReport(&g.state, "", "")
+	g.writeReport(&g.state, result, "", "")
 	_ = cs.DeleteCheckpoint(b.id, id)
 }

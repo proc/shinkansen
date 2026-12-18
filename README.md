@@ -111,6 +111,21 @@ The trace is checkpointed to `data/losses/<bot>/inprogress/` while a game is pla
 restarted or crashed in still gets a whole report, and a game that was lost while it was down is reported at
 the next start. A runner that crashes or gives up mid-game also writes an `_incomplete` report.
 
+### Game log
+
+With **Settings → Log every game** on (`log_games`, on by default), every finished game, won, drawn or lost,
+leaves the same report in `data/games/<bot>/` (aborted games are not logged). To keep the log small, these
+reports are stored compact, as **Copy compact** trims them: no raw telemetry lines, engine options, chat or
+debug log lines, and the last 6 iterations per search. Tick **All games** in the
+**Loss reports** tab to list them, with the same copy, view and download actions; every game in **Game
+history** then links to its report. A lost game has both its full loss report and its compact entry in the game log.
+
+**Export PGN** (in **Game history**, and in the **Loss reports** tab with **All games** ticked) downloads every
+logged game as one PGN, oldest first, from `data/games/<bot>/games.pgn`; with **All bots** ticked, every bot's.
+The PGN has the engine's eval (`[%eval]`, on our moves) and the clocks (`[%clk]`) as comments, as lichess
+writes them, and says which moves came from a book or an online source. Variants shinkansen keeps no board
+for have a report but no PGN.
+
 
 Anyone who can log in can make the server run any executable, because the engine path is configurable.
 The panel binds to localhost by default. To reach it remotely, put it behind TLS (`-tls-cert`/`-tls-key`

@@ -156,6 +156,7 @@ func (s *Store) DeleteBot(id string) error {
 	_ = os.Remove(s.histPath(id))
 	_ = os.Remove(s.challengesPath(id))
 	_ = os.RemoveAll(s.lossDir(id))
+	_ = os.RemoveAll(s.gameDir(id))
 	return os.Remove(s.botPath(id))
 }
 
@@ -217,41 +218,107 @@ func (s *Store) lossDir(id string) string { return filepath.Join(s.dir, "losses"
 var gameIDRe = regexp.MustCompile(`^[A-Za-z0-9]{1,16}$`)
 
 func (s *Store) SaveLossReport(id string, r *bot.LossReport) (string, error) {
+	path, _, err := s.saveReport(s.lossDir(id), id, r)
+	return path, err
+}
+
+// saveReport writes a report into dir and indexes it. fresh is false when
+// the report was there already and has been rewritten.
+func (s *Store) saveReport(dir, id string, r *bot.LossReport) (path string, fresh bool, err error) {
 	if !ValidID(id) || !gameIDRe.MatchString(r.GameID) {
-		return "", fmt.Errorf("bad bot or game id")
+		return "", false, fmt.Errorf("bad bot or game id")
 	}
-	dir := s.lossDir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	name := r.EndedAt.UTC().Format("20060102-150405") + "_" + r.GameID + ".json"
 	if r.Result == "incomplete" {
 		name = r.EndedAt.UTC().Format("20060102-150405") + "_" + r.GameID + "_incomplete.json"
 	}
-	path := filepath.Join(dir, name)
+	path = filepath.Join(dir, name)
 	_, statErr := os.Stat(path)
 	if err := writeFileAtomic(path, b, 0o600); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if statErr == nil {
-		return path, nil // rewritten (lichess export added): already indexed
+		return path, false, nil // rewritten (lichess export added): already indexed
 	}
 	sum := r.Summarize()
 	sum.File = name
 	line, _ := json.Marshal(sum)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := os.OpenFile(filepath.Join(dir, "index.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	return path, true, appendFile(filepath.Join(dir, "index.jsonl"), append(line, '\n'))
+}
+
+func appendFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// ---- game log ----
+//
+// With log_games on, every finished game (wins and draws too) leaves the
+// same report in games/<bot>/, indexed the same way, and its PGN is added
+// to games/<bot>/games.pgn.
+
+func (s *Store) gameDir(id string) string { return filepath.Join(s.dir, "games", id) }
+
+// GameDir is where a bot's game log is written.
+func (s *Store) GameDir(id string) string { return s.gameDir(id) }
+
+func (s *Store) SaveGameReport(id string, r *bot.LossReport) (string, error) {
+	dir := s.gameDir(id)
+	path, fresh, err := s.saveReport(dir, id, r)
+	if err != nil || !fresh || r.PGN == "" {
 		return path, err
 	}
-	defer f.Close()
-	_, err = f.Write(append(line, '\n'))
-	return path, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return path, appendFile(filepath.Join(dir, "games.pgn"), []byte(r.PGN+"\n"))
+}
+
+// GamesPGN is the PGN of every game in the bot's log, oldest first; empty
+// when there is none.
+func (s *Store) GamesPGN(id string) ([]byte, error) {
+	if !ValidID(id) {
+		return nil, os.ErrNotExist
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, err := os.ReadFile(filepath.Join(s.gameDir(id), "games.pgn"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+// LoadGameReport returns the raw report of a logged game, by game id or,
+// with file, by the file name a listing gave.
+func (s *Store) LoadGameReport(id, gameID, file string) ([]byte, error) {
+	if !ValidID(id) {
+		return nil, os.ErrNotExist
+	}
+	if file != "" {
+		return s.loadReportFile(s.gameDir(id), id, file)
+	}
+	return s.loadReport(s.gameDir(id), gameID)
+}
+
+// GameSummaries is LossSummaries for the game log.
+func (s *Store) GameSummaries(id string, limit int) ([]bot.LossSummary, error) {
+	return s.summaries(s.gameDir(id), id, limit)
 }
 
 // ---- game checkpoints (in-progress traces) ----
@@ -311,8 +378,10 @@ func (s *Store) ListCheckpoints(id string) ([]string, error) {
 }
 
 // LossReportFiles returns the bot's report file names, newest first.
-func (s *Store) LossReportFiles(id string) ([]string, error) {
-	entries, err := os.ReadDir(s.lossDir(id))
+func (s *Store) LossReportFiles(id string) ([]string, error) { return reportFiles(s.lossDir(id)) }
+
+func reportFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -333,18 +402,26 @@ var lossFileRe = regexp.MustCompile(`^\d{8}-\d{6}_[A-Za-z0-9]{1,16}(_incomplete)
 
 // LoadLossReportFile returns a report by its file name (as listed).
 func (s *Store) LoadLossReportFile(id, file string) ([]byte, error) {
+	return s.loadReportFile(s.lossDir(id), id, file)
+}
+
+func (s *Store) loadReportFile(dir, id, file string) ([]byte, error) {
 	if !ValidID(id) || !lossFileRe.MatchString(file) {
 		return nil, os.ErrNotExist
 	}
-	return os.ReadFile(filepath.Join(s.lossDir(id), file))
+	return os.ReadFile(filepath.Join(dir, file))
 }
 
 // LoadLossReport returns the raw report for a game.
 func (s *Store) LoadLossReport(id, gameID string) ([]byte, error) {
+	return s.loadReport(s.lossDir(id), gameID)
+}
+
+func (s *Store) loadReport(dir, gameID string) ([]byte, error) {
 	if !gameIDRe.MatchString(gameID) {
 		return nil, os.ErrNotExist
 	}
-	files, err := s.LossReportFiles(id)
+	files, err := reportFiles(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +429,7 @@ func (s *Store) LoadLossReport(id, gameID string) ([]byte, error) {
 	for _, suffix := range []string{"_" + gameID + ".json", "_" + gameID + "_incomplete.json"} {
 		for _, f := range files {
 			if strings.HasSuffix(f, suffix) {
-				return os.ReadFile(filepath.Join(s.lossDir(id), f))
+				return os.ReadFile(filepath.Join(dir, f))
 			}
 		}
 	}
@@ -363,11 +440,14 @@ func (s *Store) LoadLossReport(id, gameID string) ([]byte, error) {
 // index (reports can be megabytes; the index is a line each). Reports the
 // index does not know are read in full.
 func (s *Store) LossSummaries(id string, limit int) ([]bot.LossSummary, error) {
-	files, err := s.LossReportFiles(id)
+	return s.summaries(s.lossDir(id), id, limit)
+}
+
+func (s *Store) summaries(dir, id string, limit int) ([]bot.LossSummary, error) {
+	files, err := reportFiles(dir)
 	if err != nil {
 		return nil, err
 	}
-	dir := s.lossDir(id)
 	indexed := map[string]bot.LossSummary{}
 	if f, err := os.Open(filepath.Join(dir, "index.jsonl")); err == nil {
 		sc := bufio.NewScanner(f)

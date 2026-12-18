@@ -423,3 +423,58 @@ func TestAnalyticsEndpoint(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestGameLogEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgn := "[Result \"1-0\"]\n\n1. e4 1-0\n"
+	rep := &bot.LossReport{GameID: "abcd1234", Result: "win", Status: "mate", EndedAt: time.Now(), PGN: pgn,
+		Log: []bot.GameLogLine{{Level: "debug", Message: "engine: noise"}, {Level: "info", Message: "kept"}}}
+	if _, err := st.SaveGameReport("b1", rep); err != nil {
+		t.Fatal(err)
+	}
+	srv, c := newTestServer(t, dir)
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	if code, out := call(t, c, "POST", srv.URL+"/api/bots", `{"name":"B1"}`, true); code != 201 || out["id"] != "b1" {
+		t.Fatalf("create bot: %d %v", code, out)
+	}
+	if code, out := call(t, c, "GET", srv.URL+"/api/bots/b1/config", "", false); code != 200 || out["config"].(map[string]any)["log_games"] != true {
+		t.Errorf("a new bot should log its games: %d %v", code, out["config"])
+	}
+	for _, path := range []string{"/api/bots/b1/gamelog", "/api/gamelog"} {
+		code, out := call(t, c, "GET", srv.URL+path, "", false)
+		list, _ := out["reports"].([]any)
+		if code != 200 || len(list) != 1 || list[0].(map[string]any)["result"] != "win" {
+			t.Fatalf("%s: %d %v", path, code, out)
+		}
+	}
+	if code, out := call(t, c, "GET", srv.URL+"/api/bots/b1/losses", "", false); code != 200 || len(out["reports"].([]any)) != 0 {
+		t.Errorf("a won game among the loss reports: %d %v", code, out)
+	}
+	get := func(path string) (int, string, http.Header) {
+		resp, err := c.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b), resp.Header
+	}
+	if code, body, _ := get("/api/bots/b1/gamelog/abcd1234?compact=1"); code != 200 || strings.Contains(body, "engine: noise") || !strings.Contains(body, "kept") {
+		t.Errorf("compact game report: %d %s", code, body)
+	}
+	if code, _, _ := get("/api/bots/b1/gamelog/nosuchgame"); code != 404 {
+		t.Errorf("missing game report: %d", code)
+	}
+	for _, path := range []string{"/api/bots/b1/games.pgn", "/api/games.pgn"} {
+		code, body, h := get(path)
+		if code != 200 || body != pgn+"\n" || !strings.Contains(h.Get("Content-Disposition"), ".pgn") {
+			t.Errorf("%s: %d %q %v", path, code, body, h)
+		}
+	}
+}

@@ -42,6 +42,7 @@ type LossReport struct {
 
 	// Result is loss, or incomplete when the runner stopped before the game
 	// ended (crash, stream failures): such games are usually lost on time.
+	// In the game log (every game, not only losses) it is also win or draw.
 	Result string `json:"result"`
 	Status string `json:"status"` // lichess status: mate, resign, outoftime, timeout...
 	Winner string `json:"winner,omitempty"`
@@ -388,10 +389,42 @@ func (r *LossReport) Compact() {
 	r.Notes = append(r.Notes, "compact copy: raw telemetry lines, engine options, chat and debug log lines dropped; iterations and time_manager cut to the last 6 per move (the full report is on the server)")
 }
 
+// gameLogCopy is the report as the game log keeps it: compact, so that
+// logging every game does not fill the disk. r is left as it is.
+func (r *LossReport) gameLogCopy() *LossReport {
+	c := *r
+	c.Plies = append([]PlyTrace(nil), r.Plies...)
+	if r.UnsentMove != nil {
+		u := *r.UnsentMove
+		c.UnsentMove = &u
+	}
+	c.Notes = append([]string(nil), r.Notes...)
+	c.Compact()
+	c.Notes[len(c.Notes)-1] = "the game log keeps reports compact: raw telemetry lines, engine options, chat and debug log lines dropped; iterations and time_manager cut to the last 6 per move (a lost game's loss report has them in full)"
+	return &c
+}
+
 // LossSaver is implemented by stores that keep loss reports.
 type LossSaver interface {
 	SaveLossReport(botID string, r *LossReport) (string, error)
 }
+
+// GameLogSaver is implemented by stores that keep the game log: the same
+// report for every finished game, whatever its result (config log_games),
+// in its compact form (LossReport.gameLogCopy).
+type GameLogSaver interface {
+	SaveGameReport(botID string, r *LossReport) (string, error)
+}
+
+// reportAbout is the report's own explanation, for a loss or any result.
+func reportAbout(result string) string {
+	if result == "loss" || result == "incomplete" {
+		return lossReportAbout
+	}
+	return gameReportAbout + lossReportAbout[strings.Index(lossReportAbout, "\n"):]
+}
+
+const gameReportAbout = `Shinkansen game report: one game of a Lichess bot (result: win, draw or loss, from the bot's side), written by the bot itself so how it played can be examined afterwards. It holds what a loss report holds, compact (see notes for what is left out); diagnosis reads the trace the same way whatever the result.`
 
 const lossReportAbout = `Shinkansen loss report: one lost game of a Lichess bot, written by the bot itself so the loss can be explained afterwards.
 setup: the settings that shaped play in one place: time_control (minutes+increment seconds, or days), engine, threads (when the game ended; threads_min/max over our moves, which change with thread sharing), hash_mb, ponder, multipv, syzygy_path, move_overhead_ms, go_commands (fixed limits replacing the clock), share_threads/solo, cpus and games_playing (this bot's games when it ended, this one included). engine.option_values has every engine option's value.
@@ -558,34 +591,72 @@ func traceResult(p *PlyTrace, res *engine.Result) {
 
 // ---- writing the report ----
 
-// writeLossReport builds and saves the report. s is the final state (nil
-// when the runner stopped before the game ended).
+// writeLossReport builds and saves the report of a lost game. s is the final
+// state (nil when the runner stopped before the game ended).
 func (g *gameRunner) writeLossReport(s *lichess.GameState, incomplete, panicMsg string) {
+	g.writeReport(s, "loss", incomplete, panicMsg)
+}
+
+// gameLogSaver is where the game log goes, nil when the bot does not keep
+// one (config log_games off, or no store).
+func (g *gameRunner) gameLogSaver() GameLogSaver {
+	if !g.b.cfgSnapshot().LogGames {
+		return nil
+	}
+	gs, _ := g.b.lossSaver.(GameLogSaver)
+	return gs
+}
+
+// writeReport builds the game's report once and saves it where it belongs:
+// with the loss reports when the game was lost (or its runner stopped
+// early: incomplete), and in the game log when the game is over and the bot
+// logs its games. result is win, draw or loss.
+func (g *gameRunner) writeReport(s *lichess.GameState, result, incomplete, panicMsg string) {
 	if g.trace.reported || g.full == nil {
 		return
 	}
 	g.trace.reported = true
-	saver, _ := g.b.lossSaver.(LossSaver)
-	if saver == nil {
+	type target struct {
+		what string
+		save func(string, *LossReport) (string, error)
+	}
+	var targets []target
+	if ls, _ := g.b.lossSaver.(LossSaver); ls != nil && result == "loss" {
+		targets = append(targets, target{"loss report", ls.SaveLossReport})
+	}
+	if gs := g.gameLogSaver(); gs != nil && incomplete == "" {
+		targets = append(targets, target{"game report", func(id string, r *LossReport) (string, error) {
+			return gs.SaveGameReport(id, r.gameLogCopy())
+		}})
+	}
+	if len(targets) == 0 {
 		return
 	}
 	defer func() {
 		// A report is never worth a crash.
 		if r := recover(); r != nil {
-			g.logf("error", "writing loss report: %v", r)
+			g.logf("error", "writing game report: %v", r)
 		}
 	}()
-	r := g.buildLossReport(s, incomplete, panicMsg)
-	path, err := saver.SaveLossReport(g.b.id, r)
-	if err != nil {
-		g.logf("warn", "saving loss report: %v", err)
-		return
+	r := g.buildReport(s, result, incomplete, panicMsg)
+	saved := targets[:0]
+	for _, t := range targets {
+		path, err := t.save(g.b.id, r)
+		if err != nil {
+			g.logf("warn", "saving %s: %v", t.what, err)
+			continue
+		}
+		saved = append(saved, t)
+		if t.what == "loss report" {
+			g.logf("info", "Loss report saved: %s — %s", path, strings.Join(r.Diagnosis.Summary, "; "))
+		} else {
+			g.logf("info", "Game logged: %s", path)
+		}
 	}
-	g.logf("info", "Loss report saved: %s — %s", path, strings.Join(r.Diagnosis.Summary, "; "))
 	// Add lichess's record of the game once lichess has finalised it. The
 	// report is saved first so that a shutdown cannot lose it.
 	client := g.b.client
-	if r.LichessExport != nil || incomplete != "" || client == nil {
+	if len(saved) == 0 || r.LichessExport != nil || incomplete != "" || client == nil {
 		return
 	}
 	go func() {
@@ -598,13 +669,21 @@ func (g *gameRunner) writeLossReport(s *lichess.GameState, incomplete, panicMsg 
 		} else {
 			r.LichessExport = exp
 		}
-		if _, err := saver.SaveLossReport(g.b.id, r); err != nil {
-			g.b.logf("warn", "saving loss report %s: %v", r.GameID, err)
+		for _, t := range saved {
+			if _, err := t.save(g.b.id, r); err != nil {
+				g.b.logf("warn", "saving %s %s: %v", t.what, r.GameID, err)
+			}
 		}
 	}()
 }
 
 func (g *gameRunner) buildLossReport(s *lichess.GameState, incomplete, panicMsg string) *LossReport {
+	return g.buildReport(s, "loss", incomplete, panicMsg)
+}
+
+// buildReport is the game's report; result is win, draw or loss (from our
+// side), and becomes incomplete when the runner stopped early.
+func (g *gameRunner) buildReport(s *lichess.GameState, result, incomplete, panicMsg string) *LossReport {
 	cfg := g.b.cfgSnapshot()
 	st := g.state
 	if s != nil {
@@ -615,9 +694,9 @@ func (g *gameRunner) buildLossReport(s *lichess.GameState, incomplete, panicMsg 
 		us, opp = opp, us
 	}
 	r := &LossReport{
-		About: lossReportAbout, Schema: lossReportSchema, Shinkansen: Version, Bot: g.b.id, Account: g.b.username(),
+		About: reportAbout(result), Schema: lossReportSchema, Shinkansen: Version, Bot: g.b.id, Account: g.b.username(),
 		GameID: g.id, URL: g.gameURL(), CreatedAt: time.Now(),
-		Result: "loss", Status: st.Status, Winner: st.Winner, Incomplete: incomplete, Panic: panicMsg,
+		Result: result, Status: st.Status, Winner: st.Winner, Incomplete: incomplete, Panic: panicMsg,
 		Color: g.me, Us: us, Opponent: opp,
 		Variant: g.full.Variant.Key, Speed: g.full.Speed, Rated: g.full.Rated,
 		InitialFEN: g.full.InitialFEN, Moves: st.MoveList(), EndedAt: time.Now(),
@@ -988,6 +1067,38 @@ func termination(status string, weResigned bool) string {
 	return status
 }
 
+// resultTermination is termination for any result: how a game we won or
+// drew ended.
+func resultTermination(result, status string, weResigned bool) string {
+	switch result {
+	case "win":
+		switch status {
+		case "mate":
+			return "won by checkmate"
+		case "resign":
+			return "opponent resigned"
+		case "outoftime":
+			return "won on time"
+		case "timeout":
+			return "opponent left the game"
+		case "variantEnd":
+			return "won by variant rule"
+		}
+		return "won (" + status + ")"
+	case "draw":
+		switch status {
+		case "stalemate":
+			return "draw by stalemate"
+		case "outoftime":
+			return "draw: time ran out with insufficient material to win"
+		case "draw":
+			return "draw"
+		}
+		return "draw (" + status + ")"
+	}
+	return termination(status, weResigned)
+}
+
 func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 	d := Diagnosis{MoveSources: map[string]int{}}
 	label := func(p PlyTrace) string {
@@ -1005,7 +1116,7 @@ func diagnose(r *LossReport, g *gameRunner) Diagnosis {
 	if r.UnsentMove != nil && r.UnsentMove.Resign {
 		d.WeResigned = true
 	}
-	d.Termination = termination(r.Status, d.WeResigned)
+	d.Termination = resultTermination(r.Result, r.Status, d.WeResigned)
 	if r.Result == "incomplete" {
 		d.Termination = "runner stopped mid-game: " + r.Incomplete
 	}
@@ -1284,15 +1395,21 @@ func errSuffix(e string) string {
 
 // sanMovetext is the game so far as numbered SAN ("1. e4 e5 2. Nf3"), ""
 // without a board.
-func (g *gameRunner) sanMovetext() string {
+func (g *gameRunner) sanMovetext() string { return g.movetext(nil) }
+
+// movetext is sanMovetext with a PGN comment after each move comment has
+// something to say about (its argument is the ply).
+func (g *gameRunner) movetext(comment func(int) string) string {
 	if g.board == nil {
 		return ""
 	}
 	pos, mv := g.board.Positions(), g.board.Moves()
 	var b strings.Builder
+	commented := false
 	for i, m := range mv {
 		label := g.moveLabel(i)
-		if g.plyIsWhite(i) || i == 0 {
+		if g.plyIsWhite(i) || i == 0 || commented {
+			// PGN restates the move number ("12... Nf6") after a comment.
 			if b.Len() > 0 {
 				b.WriteByte(' ')
 			}
@@ -1307,11 +1424,45 @@ func (g *gameRunner) sanMovetext() string {
 			}
 		}
 		b.WriteString(san)
+		commented = false
+		if comment != nil {
+			if c := comment(i); c != "" {
+				b.WriteString(" { " + c + " }")
+				commented = true
+			}
+		}
 	}
 	return b.String()
 }
 
-// lossPGN is the game as PGN with headers and our evals as comments.
+// pgnClock is a clock in ms as PGN's [%clk h:mm:ss].
+func pgnClock(ms int64) string {
+	s := max(ms, 0) / 1000
+	return fmt.Sprintf("[%%clk %d:%02d:%02d]", s/3600, s/60%60, s%60)
+}
+
+// pgnComment is what the trace knows about a ply, the way lichess writes it:
+// our eval from White's point of view and the mover's clock after the move.
+func pgnComment(p PlyTrace, white, weAreWhite bool) string {
+	var parts []string
+	if p.Side == "us" && p.EvalCP != nil && abs(*p.EvalCP) < tbEvalCP {
+		cp := *p.EvalCP
+		if !weAreWhite {
+			cp = -cp
+		}
+		parts = append(parts, fmt.Sprintf("[%%eval %.2f]", float64(cp)/100))
+	}
+	if clk := map[bool]int64{true: p.WTime, false: p.BTime}[white]; clk > 0 {
+		parts = append(parts, pgnClock(clk))
+	}
+	if p.Side == "us" && p.Source != "" && p.Source != "engine" {
+		parts = append(parts, p.Source)
+	}
+	return strings.Join(parts, " ")
+}
+
+// lossPGN is the game as PGN with headers and, on traced plies, our evals
+// and the clocks as comments.
 func (g *gameRunner) lossPGN(r *LossReport, st lichess.GameState) string {
 	if r.SAN == "" {
 		return ""
@@ -1320,31 +1471,62 @@ func (g *gameRunner) lossPGN(r *LossReport, st lichess.GameState) string {
 	if r.Color == "black" {
 		white, black = black, white
 	}
-	result := "0-1"
-	if r.Color == "black" {
-		result = "1-0"
-	}
-	if r.Result == "incomplete" {
-		result = "*"
+	result := "*" // incomplete
+	switch r.Result {
+	case "draw":
+		result = "1/2-1/2"
+	case "win", "loss":
+		result = "0-1"
+		if (r.Result == "win") == (r.Color == "white") {
+			result = "1-0"
+		}
 	}
 	var b strings.Builder
-	h := func(k, v string) { fmt.Fprintf(&b, "[%s %q]\n", k, v) }
+	h := func(k, v string) { fmt.Fprintf(&b, "[%s \"%s\"]\n", k, pgnEscaper.Replace(v)) }
 	h("Event", fmt.Sprintf("%s %s %s", map[bool]string{true: "Rated", false: "Casual"}[r.Rated], r.Speed, r.Variant))
 	h("Site", r.URL)
 	h("Date", r.StartedAt.UTC().Format("2006.01.02"))
 	h("White", white.Name)
 	h("Black", black.Name)
 	h("Result", result)
+	h("UTCDate", r.StartedAt.UTC().Format("2006.01.02"))
+	h("UTCTime", r.StartedAt.UTC().Format("15:04:05"))
 	h("WhiteElo", fmt.Sprint(white.Rating))
 	h("BlackElo", fmt.Sprint(black.Rating))
+	if white.Title != "" {
+		h("WhiteTitle", white.Title)
+	}
+	if black.Title != "" {
+		h("BlackTitle", black.Title)
+	}
 	if r.InitialMs > 0 {
 		h("TimeControl", fmt.Sprintf("%d+%d", r.InitialMs/1000, r.IncrementMs/1000))
+	}
+	if r.Variant != "" && r.Variant != "standard" {
+		h("Variant", r.Variant)
 	}
 	if r.InitialFEN != "" && r.InitialFEN != "startpos" {
 		h("SetUp", "1")
 		h("FEN", r.InitialFEN)
 	}
 	h("Termination", r.Diagnosis.Termination)
-	b.WriteString("\n" + r.SAN + " " + result + "\n")
+	traced := map[int]PlyTrace{}
+	for _, p := range r.Plies {
+		traced[p.Ply] = p
+	}
+	moves := g.movetext(func(ply int) string {
+		p, ok := traced[ply]
+		if !ok {
+			return ""
+		}
+		return pgnComment(p, g.plyIsWhite(ply), r.Color == "white")
+	})
+	if moves == "" {
+		moves = r.SAN
+	}
+	b.WriteString("\n" + moves + " " + result + "\n")
 	return b.String()
 }
+
+// pgnEscaper quotes a PGN tag value.
+var pgnEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)

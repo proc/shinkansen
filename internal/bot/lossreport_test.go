@@ -20,6 +20,7 @@ import (
 type memLossStore struct {
 	mu          sync.Mutex
 	reports     []LossReport // copies, as saved
+	games       []LossReport // the game log, as saved
 	checkpoints map[string][]byte
 	ckSaves     int
 }
@@ -37,6 +38,18 @@ func (c *memLossStore) SaveLossReport(_ string, r *LossReport) (string, error) {
 	}
 	c.reports = append(c.reports, *r)
 	return "mem://" + r.GameID, nil
+}
+func (c *memLossStore) SaveGameReport(_ string, r *LossReport) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range c.games {
+		if c.games[i].GameID == r.GameID {
+			c.games[i] = *r
+			return "mem://games/" + r.GameID, nil
+		}
+	}
+	c.games = append(c.games, *r)
+	return "mem://games/" + r.GameID, nil
 }
 func (c *memLossStore) SaveCheckpoint(_, g string, d []byte) error {
 	c.mu.Lock()
@@ -441,6 +454,106 @@ func TestTimeControl(t *testing.T) {
 	}{{180000, 2000, 0, "3+2"}, {15000, 0, 0, "0.25+0"}, {90000, 1000, 0, "1.5+1"}, {0, 0, 3, "3 days"}, {0, 0, 0, "unlimited"}} {
 		if got := timeControl(c.init, c.inc, c.days); got != c.want {
 			t.Errorf("timeControl(%d, %d, %d) = %q, want %q", c.init, c.inc, c.days, got, c.want)
+		}
+	}
+}
+
+// Every finished game goes to the game log, whatever its result: a win has
+// a report there and none among the loss reports; a loss has both.
+func TestGameLogKeepsEveryGame(t *testing.T) {
+	eng := config.EngineConfig{Protocol: "homemade", Name: "MaterialSearch", HomemadeOptions: map[string]any{"depth": 2}}
+	for _, lose := range []bool{false, true} {
+		st := newMemLossStore()
+		runFakeGameOpts(t, eng, false, lose, st)
+		st.mu.Lock()
+		games, losses := append([]LossReport(nil), st.games...), len(st.reports)
+		st.mu.Unlock()
+		if len(games) != 1 {
+			t.Fatalf("lose=%v: %d games logged", lose, len(games))
+		}
+		r := games[0]
+		want, wantLosses, wantPGN := "win", 0, `[Result "1-0"]`
+		if lose {
+			want, wantLosses, wantPGN = "loss", 1, `[Result "0-1"]`
+		}
+		if r.Result != want || losses != wantLosses {
+			t.Errorf("lose=%v: logged result %q, %d loss reports", lose, r.Result, losses)
+		}
+		if len(r.Plies) != len(r.Moves) || len(r.Moves) < 8 || len(r.Log) == 0 || r.Engine.Name == "" {
+			t.Errorf("lose=%v: report lacks the trace: %d plies of %d, %d log lines", lose, len(r.Plies), len(r.Moves), len(r.Log))
+		}
+		if !strings.Contains(r.PGN, wantPGN) || !strings.Contains(r.PGN, "[%clk ") || !strings.HasSuffix(strings.TrimSpace(r.PGN), wantPGN[9:12]) {
+			t.Errorf("lose=%v: pgn:\n%s", lose, r.PGN)
+		}
+		// The log keeps the compact form; the loss report stays whole.
+		debug := func(l []GameLogLine) (n int) {
+			for _, x := range l {
+				if x.Level == "debug" {
+					n++
+				}
+			}
+			return n
+		}
+		if debug(r.Log) != 0 || r.LogTruncated == 0 || len(r.Notes) == 0 || !strings.Contains(r.Notes[len(r.Notes)-1], "compact") {
+			t.Errorf("lose=%v: logged report is not compact: %d debug lines, notes %q", lose, debug(r.Log), r.Notes)
+		}
+		if lose {
+			st.mu.Lock()
+			full := st.reports[0]
+			st.mu.Unlock()
+			if debug(full.Log) == 0 || len(full.Log) <= len(r.Log) {
+				t.Errorf("the loss report lost its debug lines to the game log's compacting: %d lines against %d", len(full.Log), len(r.Log))
+			}
+		}
+		if !lose && (strings.Contains(r.About, "loss report: one lost game") || !strings.HasPrefix(r.Diagnosis.Termination, "won") && r.Diagnosis.Termination != "opponent resigned" && r.Diagnosis.Termination != "opponent left the game") {
+			t.Errorf("a won game reads as a loss: termination %q, about %.80q", r.Diagnosis.Termination, r.About)
+		}
+	}
+}
+
+// log_games is on by default and, turned off, stops the game log.
+func TestGameLogOption(t *testing.T) {
+	cfg := config.Default()
+	if !cfg.LogGames {
+		t.Fatal("log_games should default to on")
+	}
+	if c, err := config.Parse([]byte("engine:\n  name: x\n")); err != nil || !c.LogGames {
+		t.Fatalf("a config without log_games should log games: %v", err)
+	}
+	b := New("test", cfg, NewHub())
+	b.lossSaver = newMemLossStore()
+	if newGameRunner(b, "g1").gameLogSaver() == nil {
+		t.Error("no game log with log_games on")
+	}
+	off := config.Default()
+	off.LogGames = false
+	b = New("test", off, NewHub())
+	b.lossSaver = newMemLossStore()
+	if newGameRunner(b, "g1").gameLogSaver() != nil {
+		t.Error("game log kept with log_games off")
+	}
+}
+
+func TestPGNResultAndComments(t *testing.T) {
+	for _, c := range []struct{ result, color, want string }{
+		{"win", "white", "1-0"}, {"win", "black", "0-1"}, {"loss", "white", "0-1"}, {"loss", "black", "1-0"},
+		{"draw", "black", "1/2-1/2"}, {"incomplete", "white", "*"},
+	} {
+		b := New("test", config.Default(), NewHub())
+		g := newGameRunner(b, "g1")
+		g.full = &lichess.GameFull{}
+		g.me = c.color
+		g.state = lichess.GameState{Moves: "e2e4 e7e5"}
+		g.rebuildBoard()
+		cp := 35
+		r := &LossReport{Result: c.result, Color: c.color, SAN: g.sanMovetext(), Us: lichess.Player{Name: `a"b`},
+			Plies: []PlyTrace{{Ply: 0, Side: "us", EvalCP: &cp, WTime: 59000, BTime: 60000}, {Ply: 1, Side: "them", WTime: 59000, BTime: 3723000}}}
+		pgn := g.lossPGN(r, g.state)
+		if !strings.Contains(pgn, `[Result "`+c.want+`"]`) || !strings.HasSuffix(pgn, " "+c.want+"\n") {
+			t.Errorf("%s as %s: pgn:\n%s", c.result, c.color, pgn)
+		}
+		if !strings.Contains(pgn, `a\"b`) || !strings.Contains(pgn, "1... e5 { [%clk 1:02:03] }") {
+			t.Errorf("pgn escaping or clocks:\n%s", pgn)
 		}
 	}
 }

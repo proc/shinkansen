@@ -956,7 +956,7 @@ function historyTable(list, b, live = []) {
   const doneRows = list.map((r) => `
     <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
     <td>${fullNameHTML(b, r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
-    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/losses/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
+    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.logged || r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/${r.logged ? 'gamelog' : 'losses'}/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/${r.logged ? 'gamelog' : 'losses'}/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
     <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
   return `<table class="hist"><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
 }
@@ -1612,7 +1612,8 @@ function renderHistory(el, b) {
   }
   el.innerHTML = `<div class="card"><h3>By time control</h3>${Object.keys(by).length ? `<div class="an-scroll"><table><tr><th>Speed</th><th>Playing</th><th>Wins</th><th>Losses</th><th>Draws</th><th>Aborted</th><th title="Net rating change over the rated games whose change is known">Rating</th></tr>
       ${Object.entries(by).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.playing}</td><td>${v.win}</td><td>${v.loss}</td><td>${v.draw}</td><td>${v.aborted}</td><td>${v.rated ? `${ratingDiffHTML(v.diff)} <span class="subtle">over ${v.rated}</span>` : '<span class="subtle">—</span>'}</td></tr>`).join('')}</table></div>` : '<div class="empty">No games yet</div>'}</div>
-    <div class="card"><h3>All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3>${historyTable(h, b, live)}</div>`;
+    <div class="card"><div class="toolbar"><h3 style="margin:0">All games (${h.length}${live.length ? ` + ${live.length} in progress` : ''})</h3><span style="flex:1"></span>
+      <a class="btn small" href="/api/bots/${esc(b.id)}/games.pgn" title="Download every logged game as one PGN, with evals and clocks (games are logged while Settings → Log every game is on)">${ic('download')}Export PGN</a></div>${historyTable(h, b, live)}</div>`;
 }
 
 // ---------- loss reports ----------
@@ -1632,8 +1633,23 @@ Tell me the recurring causes (bad chess, time management, lag or infrastructure,
 
 const LOSS_PROMPT_SUMMARIES = `Below are the summaries of my Lichess bot's lost games, as shinkansen recorded them (one per game: how it ended, against whom, and an automatic diagnosis). Look for patterns: what kinds of losses recur (time, lag, eval collapses, specific openings or opponents, time controls), how often, and which games are worth a closer look. The full report of any game can be fetched afterwards.`;
 
+const GAME_PROMPT = `Below is a game report from shinkansen, my Lichess bot: the bot recorded everything about a game it played ("result" says how it ended, from the bot's side). Review how the bot played it.
+Start with "about" (what every field means) and "diagnosis" (an automatic first reading), check "notes" and "runs" for gaps in the trace, then go through "plies": clocks and where the time went, evals and how each search developed, the engine's telemetry (book moves, time manager), and what lichess's own clocks say in "lichess_export".
+If you can run a chess engine, re-analyse the key positions from their "fen".
+Tell me what went well and what did not (the chess, time management, lag or infrastructure, the engine's book, the engine's settings, or a shinkansen bug), the evidence for it (plies and numbers), and what to change.`;
+
+const GAME_PROMPT_MANY = `Below are several game reports from shinkansen, my Lichess bot: for each game it played, the bot recorded everything about it ("result" says how each ended, from the bot's side). Review how the bot played them and, above all, what they have in common.
+In each report, start with "about" (what every field means) and "diagnosis", check "notes" and "runs" for gaps in the trace, then go through "plies" (clocks, time use, evals, engine telemetry) and "lichess_export".
+Tell me the recurring strengths and problems (the chess, time management, lag or infrastructure, the engine's book, the engine's settings, or a shinkansen bug) with evidence, and what to change first.`;
+
+const GAME_PROMPT_SUMMARIES = `Below are the summaries of my Lichess bot's games, as shinkansen recorded them (one per game: the result, how it ended, against whom, and an automatic diagnosis). Look for patterns: how results vary with time control, opponent, color and opening, what recurs (time trouble, lag, eval collapses), how often, and which games are worth a closer look. The full report of any game can be fetched afterwards.`;
+
+// A report is a loss report (lost or incomplete) or, from the game log, a
+// report of any game: the prompts and the tag around it follow.
+const isLossRep = (r) => r.result === 'loss' || r.result === 'incomplete';
+const repTag = (r) => isLossRep(r) ? 'loss_report' : 'game_report';
 const lossKey = (r) => `${r.bot}/${r.file}`;
-const lossURL = (r, q = '') => `/api/bots/${encodeURIComponent(r.bot)}/losses/${encodeURIComponent(r.game_id)}?file=${encodeURIComponent(r.file)}${q ? '&' + q : ''}`;
+const lossURL = (r, q = '') => `/api/bots/${encodeURIComponent(r.bot)}/${r.src || 'losses'}/${encodeURIComponent(r.game_id)}?file=${encodeURIComponent(r.file)}${q ? '&' + q : ''}`;
 const fmtBytes = (n) => n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 // About four characters a token for JSON.
 const fmtTokens = (n) => `~${n >= 4000 ? Math.round(n / 4000) + 'k' : Math.round(n / 4)} tokens`;
@@ -1641,8 +1657,9 @@ const fmtTokens = (n) => `~${n >= 4000 ? Math.round(n / 4000) + 'k' : Math.round
 async function loadLosses() {
   const b = cur(); if (!b && !S.lossAll) return;
   try {
-    const r = await api('GET', S.lossAll ? '/api/losses' : `/api/bots/${b.id}/losses`);
-    S.losses = r.reports || []; S.lossDir = r.dir;
+    const src = S.lossGames ? 'gamelog' : 'losses';
+    const r = await api('GET', S.lossAll ? `/api/${src}` : `/api/bots/${b.id}/${src}`);
+    S.losses = (r.reports || []).map((x) => ({ ...x, src })); S.lossDir = r.dir;
   } catch (e) { S.losses = []; toast(e.message, 'err'); }
   S.lossSel = new Set([...(S.lossSel || [])].filter((k) => S.losses.some((r) => lossKey(r) === k)));
   if (S.tab === 'losses') renderBody();
@@ -1659,7 +1676,7 @@ function renderLosses(el, b) {
     return `<div class="lossrep" data-k="${esc(k)}">
       <div class="loss-head">
         <input type="checkbox" class="loss-sel" ${S.lossSel.has(k) ? 'checked' : ''} title="Select for copying several reports at once">
-        <span class="pill ${incomplete ? 'aborted' : 'loss'}">${incomplete ? 'incomplete' : 'loss'}</span>
+        <span class="pill ${incomplete ? 'aborted' : esc(r.result || 'loss')}">${esc(r.result || 'loss')}</span>
         <b>${esc(r.termination || r.status)}</b>
         <span>vs ${fullNameHTML(S.bots.find((x) => x.id === r.bot) || cur(), r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></span>
         <span class="subtle">${r.time_control ? esc(r.time_control) + ' ' : ''}${esc(r.speed)} ${esc(r.variant)} · as ${esc(r.color)} · ${Math.ceil(r.plies / 2)} moves${S.lossAll ? ` · ${esc(r.bot)}` : ''}</span>
@@ -1681,18 +1698,23 @@ function renderLosses(el, b) {
     <div class="card">
       <div class="toolbar">
         <label><input type="checkbox" id="lossAll" ${S.lossAll ? 'checked' : ''}> All bots</label>
+        <label title="Show the game log: a report of every finished game, not only the lost ones (games are logged while Settings → Log every game is on)"><input type="checkbox" id="lossGames" ${S.lossGames ? 'checked' : ''}> All games</label>
         <span class="subtle">${list.length} report${list.length === 1 ? '' : 's'}${S.lossDir ? ` in <code>${esc(S.lossDir)}</code>` : ''}</span>
         <span style="flex:1"></span>
         <button class="small" id="lossSelAll">${nSel && nSel === list.length ? 'Select none' : 'Select all'}</button>
         <button class="small" id="lossCopySel" ${nSel ? '' : 'disabled'} title="Copy a prompt and the selected reports, compact, to paste into an agent">${ic('copy')}Copy ${nSel || ''} selected</button>
         <button class="small" id="lossCopySum" ${list.length ? '' : 'disabled'} title="Copy the summaries${nSel ? ' of the selected reports' : ''} with a prompt to look for patterns">${ic('copy')}Copy summaries</button>
+        ${S.lossGames ? `<a class="btn small" href="${S.lossAll || !b ? '/api/games.pgn' : `/api/bots/${esc(b.id)}/games.pgn`}" title="Download every logged game${S.lossAll ? ' of every bot' : ''} as one PGN, with evals and clocks">${ic('download')}Export PGN</a>` : ''}
         <button class="small" id="lossReload">${ic('refresh')}Reload</button>
       </div>
-      <p class="subtle" style="margin:8px 0 0">Every lost game is recorded in full: each move's clocks, where the time went, the engine's search and telemetry, the game's log and lichess's own record. Copy a report and paste it into an agent (Claude, ChatGPT…) to find out why the game was lost, or give an agent that runs on this server the file prompt.</p>
+      <p class="subtle" style="margin:8px 0 0">${S.lossGames
+    ? 'Every finished game is recorded while <b>Settings → Log every game</b> is on: each move\'s clocks, where the time went, the engine\'s search and telemetry, the game\'s log and lichess\'s own record. These reports are compact (no engine output or raw telemetry, the last iterations of each search); a lost game\'s loss report has everything. Copy a report and paste it into an agent (Claude, ChatGPT…) to review the game, give an agent that runs on this server the file prompt, or export them all as a PGN.'
+    : 'Every lost game is recorded in full: each move\'s clocks, where the time went, the engine\'s search and telemetry, the game\'s log and lichess\'s own record. Copy a report and paste it into an agent (Claude, ChatGPT…) to find out why the game was lost, or give an agent that runs on this server the file prompt.'}</p>
     </div>
-    ${list.length ? rows : '<div class="card"><div class="empty">No lost games recorded yet</div></div>'}`;
+    ${list.length ? rows : `<div class="card"><div class="empty">${S.lossGames ? 'No games logged yet' : 'No lost games recorded yet'}</div></div>`}`;
   const byKey = (k) => list.find((r) => lossKey(r) === k);
   $('#lossAll').onchange = (e) => { S.lossAll = e.target.checked; S.losses = null; S.lossSel = new Set(); renderBody(); };
+  $('#lossGames').onchange = (e) => { S.lossGames = e.target.checked; S.losses = null; S.lossSel = new Set(); renderBody(); };
   $('#lossReload').onclick = () => { S.losses = null; renderBody(); };
   $('#lossSelAll').onclick = () => { S.lossSel = nSel === list.length ? new Set() : new Set(list.map(lossKey)); renderBody(); };
   $$('.loss-sel', el).forEach((n) => n.onchange = () => {
@@ -1704,13 +1726,13 @@ function renderLosses(el, b) {
     const r = byKey(n.closest('.lossrep').dataset.k); if (!r) return;
     const a = n.dataset.la;
     if (a === 'path') {
-      copyText(`${LOSS_PROMPT.replace('Below is a loss report', 'The file named below is a loss report')}\n\nReport file (JSON) on the shinkansen server: ${r.path}\n`, 'File prompt copied');
+      copyText(`${isLossRep(r) ? LOSS_PROMPT.replace('Below is a loss report', 'The file named below is a loss report') : GAME_PROMPT.replace('Below is a game report', 'The file named below is a game report')}\n\nReport file (JSON) on the shinkansen server: ${r.path}\n`, 'File prompt copied');
       return;
     }
     n.disabled = true;
     try {
       const rep = await fetchText(lossURL(r, a === 'compact' ? 'compact=1' : ''));
-      await copyText(`${LOSS_PROMPT}\n\n<loss_report game="${r.game_id}" bot="${r.bot}">\n${rep}\n</loss_report>\n`, a === 'compact' ? 'Compact report copied' : 'Report copied');
+      await copyText(`${isLossRep(r) ? LOSS_PROMPT : GAME_PROMPT}\n\n<${repTag(r)} game="${r.game_id}" bot="${r.bot}">\n${rep}\n</${repTag(r)}>\n`, a === 'compact' ? 'Compact report copied' : 'Report copied');
     } catch (e) { toast(e.message, 'err'); } finally { n.disabled = false; }
   });
   $('#lossCopySel').onclick = async (ev) => {
@@ -1718,14 +1740,15 @@ function renderLosses(el, b) {
     ev.target.disabled = true;
     try {
       const reps = await Promise.all(sel.map((r) => fetchText(lossURL(r, 'compact=1'))));
-      const body = sel.map((r, i) => `<loss_report game="${r.game_id}" bot="${r.bot}">\n${reps[i]}\n</loss_report>`).join('\n\n');
-      await copyText(`${LOSS_PROMPT_MANY}\n\n${body}\n`, `${sel.length} compact report${sel.length === 1 ? '' : 's'} copied`);
+      const body = sel.map((r, i) => `<${repTag(r)} game="${r.game_id}" bot="${r.bot}">\n${reps[i]}\n</${repTag(r)}>`).join('\n\n');
+      await copyText(`${sel.every(isLossRep) ? LOSS_PROMPT_MANY : GAME_PROMPT_MANY}\n\n${body}\n`, `${sel.length} compact report${sel.length === 1 ? '' : 's'} copied`);
     } catch (e) { toast(e.message, 'err'); } finally { ev.target.disabled = false; }
   };
   $('#lossCopySum').onclick = () => {
     const sel = nSel ? list.filter((r) => S.lossSel.has(lossKey(r))) : list;
     const lines = sel.map((r) => JSON.stringify({ bot: r.bot, game: r.game_id, ended_at: r.ended_at, opponent: r.opponent, opponent_rating: r.opponent_rating, color: r.color, time_control: r.time_control, speed: r.speed, variant: r.variant, plies: r.plies, result: r.result, status: r.status, diagnosis: r.summary, file: r.path }));
-    copyText(`${LOSS_PROMPT_SUMMARIES}\n\n<loss_summaries>\n${lines.join('\n')}\n</loss_summaries>\n`, `${sel.length} summar${sel.length === 1 ? 'y' : 'ies'} copied`);
+    const tag = sel.every(isLossRep) ? 'loss_summaries' : 'game_summaries';
+    copyText(`${sel.every(isLossRep) ? LOSS_PROMPT_SUMMARIES : GAME_PROMPT_SUMMARIES}\n\n<${tag}>\n${lines.join('\n')}\n</${tag}>\n`, `${sel.length} summar${sel.length === 1 ? 'y' : 'ies'} copied`);
   };
 }
 
@@ -1960,6 +1983,7 @@ const SCHEMA = {
       ['quit_after_all_games_finish', 'Stop waits for games to finish', 'bool'],
       ['pgn_directory', 'Save PGNs to directory', 'text', null, 'Leave empty to not save'],
       ['pgn_file_grouping', 'PGN files', 'select', ['game', 'opponent', 'all']],
+      ['log_games', 'Log every game', 'bool', null, 'Keeps a report of each finished game, won, drawn or lost (what a loss report holds, in its compact form: every move\'s clocks, search and telemetry, the game\'s log without engine output), and a PGN of them all to export. See Loss reports → All games'],
     ] },
     { title: 'Greetings', fields: [
       ['greeting.hello', 'Hello (to opponent)', 'lines', null, 'One message per line; several are sent one after the other, in this order. Placeholders: {me}, {opponent}. Empty: says nothing'],
