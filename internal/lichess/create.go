@@ -135,6 +135,23 @@ func (c *Client) CreateSwiss(ctx context.Context, s NewSwiss) (Created, error) {
 	return Created{ID: r.ID, Name: r.Name}, nil
 }
 
+// TournamentExists reports whether lichess still has the arena, or swiss,
+// with that id: one that was cancelled or deleted is gone (404).
+func (c *Client) TournamentExists(ctx context.Context, swiss bool, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	path := "api/tournament/"
+	if swiss {
+		path = "api/swiss/"
+	}
+	err := c.do(ctx, http.MethodGet, path+url.PathEscape(id), nil, nil)
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Swiss is a Swiss tournament as lichess lists them.
 type Swiss struct {
 	ID       string    `json:"id"`

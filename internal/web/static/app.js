@@ -3493,9 +3493,11 @@ function whatText(s) {
 
 function scheduleHTML(s) {
   const now = Date.now();
-  const ahead = s.created.filter((t) => new Date(t.start) > now);
-  const past = s.created.filter((t) => new Date(t.start) <= now).reverse();
-  const made = new Set(ahead.map((t) => +new Date(t.start)));
+  // Deleted on lichess: not listed as there, and not created again.
+  const gone = s.created.filter((t) => t.gone && new Date(t.start) > now);
+  const ahead = s.created.filter((t) => !t.gone && new Date(t.start) > now);
+  const past = s.created.filter((t) => !t.gone && new Date(t.start) <= now).reverse();
+  const made = new Set([...ahead, ...gone].map((t) => +new Date(t.start)));
   const next = s.next.filter((t) => !made.has(+new Date(t)));
   const link = (t) => `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.name || t.id)}</a> <span class="subtle">${esc(fmtStart(t.start))}</span>`;
   return `<div class="card" data-sid="${esc(s.id)}">
@@ -3507,6 +3509,7 @@ function scheduleHTML(s) {
     <div>${esc(whenText(s))} <span class="subtle">· created ${esc(leadText(s.lead_hours))} ahead</span></div>
     ${s.error ? `<div class="banner err tn-err">${esc(s.error)}${s.retry_at && s.enabled ? `<div class="subtle">Tries again ${esc(fmtStart(s.retry_at))}</div>` : ''}</div>` : ''}
     ${ahead.length ? `<div class="tn-list"><span class="subtle">On lichess</span>${ahead.map((t) => `<div>${link(t)}</div>`).join('')}</div>` : ''}
+    ${gone.length ? `<div class="tn-list"><span class="subtle">Deleted on lichess, not created again</span>${gone.map((t) => `<div class="subtle">${esc(fmtStart(t.start))}</div>`).join('')}</div>` : ''}
     ${next.length ? `<div class="tn-list"><span class="subtle">Next</span>${next.map((t) => `<div>${esc(fmtStart(t))}</div>`).join('')}</div>` : ''}
     ${past.length ? `<details><summary class="subtle">Past (${past.length})</summary>${past.map((t) => `<div>${link(t)}</div>`).join('')}</details>` : ''}
   </div>`;
@@ -3615,7 +3618,7 @@ function scheduleModal(s) {
       const kind = val('tnKind'), rep = val('tnRepeat');
       for (const k of ['arena', 'swiss']) $$(`.k-${k}`, m).forEach((n) => { n.hidden = k !== kind; });
       for (const k of ['weekly', 'monthly', 'once']) $$(`.r-${k}`, m).forEach((n) => { n.hidden = k !== rep; });
-      $('#tnNote', m).textContent = `If the next start is less than ${leadText(num('tnLead'))} away, the tournament is created on lichess as soon as you save.${s?.created.some((t) => new Date(t.start) > Date.now()) ? ' Tournaments already created are not changed; cancel those on lichess if they no longer fit.' : ''}`;
+      $('#tnNote', m).textContent = `If the next start is less than ${leadText(num('tnLead'))} away, the tournament is created on lichess as soon as you save.${s?.created.some((t) => !t.gone && new Date(t.start) > Date.now()) ? ' Tournaments already created are not changed; cancel those on lichess if they no longer fit.' : ''}`;
     };
     for (const id of ['tnKind', 'tnRepeat', 'tnLead']) $(`#${id}`, m).onchange = sync;
     sync();

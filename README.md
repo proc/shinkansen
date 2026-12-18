@@ -80,7 +80,8 @@ once filled in.
 Each tournament is created some time ahead of its start (two days by default) so players can find it, and shinkansen
 must be running at some point in that window: a start it was down for is skipped, not made up. If lichess refuses
 one, the reason is shown on the schedule and it is tried again later. Lichess allows about 12 new tournaments per
-day. Changing or deleting a schedule leaves the tournaments it already created as they are. Schedules and the token
+day. Changing or deleting a schedule leaves the tournaments it already created as they are. A tournament you delete on
+lichess drops off the schedule's list within a few minutes and is not created again. Schedules and the token
 are kept in `data/schedules.json` (`0600`).
 
 ## Loss reports

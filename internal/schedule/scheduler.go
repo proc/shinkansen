@@ -23,6 +23,11 @@ const (
 	maxAhead = 7
 	keepPast = 10
 	maxRetry = 30 * time.Minute
+	// verifyEvery is how often lichess is asked whether the tournaments
+	// still to come exist; verifySoon, how soon after the last time when
+	// someone is looking at the schedules.
+	verifyEvery = 5 * time.Minute
+	verifySoon  = 30 * time.Second
 )
 
 // ErrNotFound is returned for a schedule that does not exist.
@@ -34,6 +39,9 @@ type Tournament struct {
 	ID    string    `json:"id"`
 	Name  string    `json:"name"`
 	URL   string    `json:"url"`
+	// Gone: it was deleted on lichess. The record stays, so that it is not
+	// created again for the same start.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // Entry is a schedule with what became of it.
@@ -70,9 +78,11 @@ type Scheduler struct {
 
 	runMu sync.Mutex // one pass at a time
 
-	mu     sync.Mutex
-	state  State
-	client *lichess.Client
+	mu         sync.Mutex
+	state      State
+	client     *lichess.Client
+	lastVerify time.Time
+	looking    bool // the panel asked for the schedules since
 }
 
 // New loads the saved schedules. onChange (may be nil) is called after
@@ -171,6 +181,10 @@ type View struct {
 func (s *Scheduler) List() []View {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.looking && s.now().Sub(s.lastVerify) >= verifySoon {
+		s.looking = true
+		s.poke() // drop what was deleted on lichess meanwhile
+	}
 	out := []View{}
 	for _, e := range s.state.Schedules {
 		v := View{Entry: *e, Next: []time.Time{}}
@@ -276,6 +290,64 @@ func (s *Scheduler) pass(ctx context.Context) {
 			}
 		}
 	}
+	s.verify(ctx)
+}
+
+// verify asks lichess, now and then, whether the tournaments still to come
+// exist, and marks those deleted there as gone: they are no longer listed
+// as on lichess, and are not created again.
+func (s *Scheduler) verify(ctx context.Context) {
+	type created struct {
+		schedule, id string
+		swiss        bool
+	}
+	s.mu.Lock()
+	now := s.now()
+	since := now.Sub(s.lastVerify)
+	if s.state.Token == "" || since < verifySoon || since < verifyEvery && !s.looking {
+		s.mu.Unlock()
+		return
+	}
+	s.lastVerify, s.looking = now, false
+	var check []created
+	for _, e := range s.state.Schedules {
+		for _, t := range e.Created {
+			if !t.Gone && t.ID != "" && t.Start.After(now) {
+				check = append(check, created{e.ID, t.ID, e.Kind == Swiss})
+			}
+		}
+	}
+	client := s.client
+	s.mu.Unlock()
+
+	gone := map[string]bool{}
+	for _, c := range check {
+		exists, err := client.TournamentExists(ctx, c.swiss, c.id)
+		if err != nil { // rate limited, offline: ask again next time
+			log.Printf("scheduler: checking that %s still exists: %v", c.id, err)
+			break
+		}
+		if !exists {
+			gone[c.schedule+"/"+c.id] = true
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	s.mu.Lock()
+	for _, e := range s.state.Schedules {
+		for i, t := range e.Created {
+			if gone[e.ID+"/"+t.ID] {
+				e.Created[i].Gone = true
+				log.Printf("scheduler: %s for %s was deleted on lichess; it will not be created again", e.label(), t.Start.Format(time.RFC1123))
+			}
+		}
+	}
+	if err := s.store.SaveSchedules(s.state); err != nil {
+		log.Printf("scheduler: saving: %v", err)
+	}
+	s.mu.Unlock()
+	s.onChange()
 }
 
 // begin picks the schedule's next due tournament and notes on disk that its

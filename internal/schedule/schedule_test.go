@@ -253,6 +253,9 @@ type fakeLichess struct {
 	forms []url.Values
 	fail  func(w http.ResponseWriter) // replaces a creation's answer
 	lost  bool                        // with fail: created all the same
+	// ids deleted on lichess since; looks counts the times one was asked for
+	deleted map[string]bool
+	looks   int
 }
 
 func newFake(t *testing.T) *fakeLichess {
@@ -274,6 +277,15 @@ func newFake(t *testing.T) *fakeLichess {
 			}
 			f.posts, f.forms = append(f.posts, r.URL.Path), append(f.forms, r.PostForm)
 			fmt.Fprintf(w, `{"id":"t%d","fullName":"X Arena","name":"X","startsAt":"2026-12-17T18:00:00Z"}`, len(f.posts))
+		case r.Method == "GET" && (strings.HasPrefix(r.URL.Path, "/api/tournament/t") || strings.HasPrefix(r.URL.Path, "/api/swiss/t")):
+			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			n, _ := strconv.Atoi(id[1:])
+			f.looks++
+			if n < 1 || n > len(f.posts) || f.deleted[id] {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprintf(w, `{"id":%q}`, id)
 		case r.URL.Path == "/api/account":
 			fmt.Fprint(w, `{"id":"boss","username":"Boss"}`)
 		case r.URL.Path == "/api/user/Boss/tournament/created":
@@ -343,6 +355,79 @@ func TestCreatesEachTournamentOnce(t *testing.T) {
 	s.pass(ctx)
 	if len(f.posts) != 2 {
 		t.Fatalf("next day: created %d, want 2", len(f.posts))
+	}
+}
+
+func TestDeletedOnLichessIsDroppedNotRecreated(t *testing.T) {
+	f := newFake(t)
+	sc := arena()
+	sc.LeadHours = 48
+	s, m, now := setup(t, f, sc)
+	ctx := context.Background()
+	s.pass(ctx)
+	if len(f.posts) != 2 {
+		t.Fatalf("created %d, want 2", len(f.posts))
+	}
+	gone := func() (n int) {
+		for _, c := range s.List()[0].Created {
+			if c.Gone {
+				n++
+			}
+		}
+		return
+	}
+	if gone() != 0 {
+		t.Fatal("marked gone while still on lichess")
+	}
+
+	// Deleted on lichess. Nothing is asked again so soon…
+	f.deleted = map[string]bool{"t1": true}
+	looks := f.looks
+	s.pass(ctx)
+	if f.looks != looks || gone() != 0 {
+		t.Fatalf("checked again at once: %d looks", f.looks-looks)
+	}
+	// …but it is, once the panel has asked for the schedules a while later.
+	*now = now.Add(time.Minute)
+	s.List()
+	s.pass(ctx)
+	v := s.List()[0]
+	if len(v.Created) != 2 || !v.Created[0].Gone || v.Created[1].Gone {
+		t.Fatalf("created: %+v", v.Created)
+	}
+	// It is not created again, now or after a restart.
+	*now = now.Add(10 * time.Minute)
+	s.pass(ctx)
+	open(t, m, now).pass(ctx)
+	if len(f.posts) != 2 {
+		t.Fatalf("created again: %d posts", len(f.posts))
+	}
+	// Unasked, lichess is looked at only every few minutes; the one that
+	// is gone, not at all.
+	looks = f.looks
+	*now = now.Add(time.Minute)
+	s.pass(ctx)
+	if f.looks != looks {
+		t.Errorf("looked again after a minute, unasked")
+	}
+	*now = now.Add(verifyEvery)
+	s.pass(ctx)
+	if f.looks != looks+1 {
+		t.Errorf("looks after %s: %d, want 1", verifyEvery, f.looks-looks)
+	}
+}
+
+// An error is not a deletion.
+func TestUnreachableLichessDeletesNothing(t *testing.T) {
+	f := newFake(t)
+	s, _, now := setup(t, f, arena())
+	ctx := context.Background()
+	s.pass(ctx)
+	f.Close()
+	*now = now.Add(time.Hour)
+	s.pass(ctx)
+	if c := s.List()[0].Created; len(c) != 1 || c[0].Gone {
+		t.Fatalf("created: %+v", c)
 	}
 }
 
