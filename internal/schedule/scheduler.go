@@ -293,10 +293,13 @@ func (s *Scheduler) begin(id string) (job, bool) {
 			continue
 		}
 		j := job{sc: e.Schedule, start: t, check: e.Pending.Equal(t), client: s.client, base: s.baseURL()}
+		c := e.ClockFor(t)
 		if len(e.Clocks) > 0 { // this tournament's pick
-			c := e.ClockFor(t)
 			j.sc.Limit, j.sc.Increment = c.Limit, c.Increment
 			j.sc.Berserk = e.Berserk && berserkOK(c)
+		}
+		if name, err := e.NameFor(t, c); err == nil { // Normalize saw to it
+			j.sc.Name = name
 		}
 		e.Pending = t
 		if err := s.store.SaveSchedules(s.state); err != nil {

@@ -87,6 +87,9 @@ func TestNormalize(t *testing.T) {
 		"name":                func(s *Schedule) { s.Name = strings.Repeat("x", 31) },
 		"ratings":             func(s *Schedule) { s.MinRating, s.MaxRating = 2000, 1500 },
 		"lead":                func(s *Schedule) { s.LeadHours = 0 },
+		"unknown variable":    func(s *Schedule) { s.Name = "Blitz {dat}" },
+		"stray brace":         func(s *Schedule) { s.Name = "Blitz {date" },
+		"long once filled in": func(s *Schedule) { s.Name = "Evening {speed} {weekday} {date}" },
 		"bad random clock":    func(s *Schedule) { s.Clocks = []Clock{{180, 0}, {200, 0}} },
 		"random too slow":     func(s *Schedule) { s.Clocks = []Clock{{180, 0}, {3600, 0}} },
 		"random no clock":     func(s *Schedule) { s.Clocks = []Clock{{0, 0}} },
@@ -130,6 +133,64 @@ func TestRandomClocks(t *testing.T) {
 	s.Clocks = nil
 	if c := s.ClockFor(start); c != (Clock{60, 0}) {
 		t.Errorf("fixed clock: %v", c)
+	}
+}
+
+func TestNameVariables(t *testing.T) {
+	s := arena()
+	s.Variant, s.Timezone = "chess960", "America/Los_Angeles"
+	// 02:00 UTC on 1 January is still 31 December, 18:00, in Los Angeles.
+	start := time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)
+	for name, want := range map[string]string{
+		"Blitz {date}":              "Blitz 12-31-26",
+		"{speed} {clock} {date}":    "Blitz 3+2 12-31-26",
+		"{Weekday} { month } {day}": "Thursday December 31",
+		"{variant} {time} {year}":   "Chess960 18:00 2026",
+		"Plain":                     "Plain",
+	} {
+		s.Name = name
+		if err := s.Normalize(); err != nil {
+			t.Errorf("%q: %v", name, err)
+			continue
+		}
+		if got, err := s.NameFor(start, s.ClockFor(start)); err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", name, got, err, want)
+		}
+	}
+	// A template longer than 30 characters is fine if what it gives fits.
+	s.Name = "{speed} {clock} {variant} {date}"
+	if err := s.Normalize(); err != nil {
+		t.Error(err)
+	}
+	for c, want := range map[Clock]string{{15, 0}: "UltraBullet", {60, 0}: "Bullet", {180, 2}: "Blitz", {600, 0}: "Rapid", {1800, 20}: "Classical"} {
+		if got := speedName(c); got != want {
+			t.Errorf("speed of %s: %s, want %s", c, got, want)
+		}
+	}
+}
+
+func TestSchedulerNamesEachTournament(t *testing.T) {
+	f := newFake(t)
+	sc := arena()
+	sc.Name, sc.LeadHours = "{speed} {clock} {date}", 48
+	sc.Clocks = []Clock{{60, 0}, {180, 2}, {300, 0}}
+	s, m, now := setup(t, f, sc)
+	ctx := context.Background()
+	s.pass(ctx)
+	open(t, m, now).pass(ctx)
+	if len(f.forms) != 2 {
+		t.Fatalf("created %d, want 2", len(f.forms))
+	}
+	e := s.List()[0]
+	for i, date := range []string{"12-17-26", "12-18-26"} {
+		ms, _ := strconv.ParseInt(f.forms[i].Get("startDate"), 10, 64)
+		c := e.ClockFor(time.UnixMilli(ms))
+		if got, want := f.forms[i].Get("name"), speedName(c)+" "+c.String()+" "+date; got != want {
+			t.Errorf("tournament %d named %q, want %q", i, got, want)
+		}
+	}
+	if e.Name != "{speed} {clock} {date}" {
+		t.Errorf("the schedule's own name changed: %q", e.Name)
 	}
 }
 

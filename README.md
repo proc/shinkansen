@@ -72,6 +72,11 @@ weekdays, monthly, or once on a date, at a time in the time zone you pick. Add a
 `tournament:write` scope there first; it is separate from the bots' tokens, and its account is the tournaments'
 creator. A Swiss needs a team that account may create tournaments for.
 
+A schedule's name may hold variables, filled in for each tournament: `{date}` (12-31-26), `{weekday}`, `{month}`,
+`{day}`, `{year}`, `{time}`, `{clock}` (3+2), `{speed}` (Blitz) and `{variant}`. So `{speed} {clock} {date}` names a
+tournament "Blitz 3+2 12-31-26". Dates are the schedule's time zone's, and the name must fit lichess's 30 characters
+once filled in.
+
 Each tournament is created some time ahead of its start (two days by default) so players can find it, and shinkansen
 must be running at some point in that window: a start it was down for is skipped, not made up. If lichess refuses
 one, the reason is shown on the schedule and it is tried again later. Lichess allows about 12 new tournaments per

@@ -3516,7 +3516,7 @@ function scheduleModal(s) {
   modal(`<h2>${s ? 'Edit schedule' : 'New schedule'}</h2>
     <div class="form tn-form">
       ${sel('tnKind', 'Type', ['arena', 'swiss'], d.kind, (v) => (v === 'arena' ? 'Arena (regular)' : 'Swiss'))}
-      ${input('tnName', 'Name', 'maxlength="30" placeholder="Empty: lichess picks one"', d.name)}
+      ${input('tnName', 'Name', 'maxlength="80" placeholder="Empty: lichess picks one"', d.name, '', `Variables are filled in for each tournament: ${(ch.name_vars || []).map((v) => `<code title="e.g. ${esc(v.example)}">{${esc(v.name)}}</code>`).join(' ')}. E.g. <code>Blitz {date}</code> gives "Blitz 12-31-26". 30 characters at most once filled in.`)}
       ${sel('tnRepeat', 'Repeat', ['daily', 'weekly', 'monthly', 'once'], d.repeat, (v) => ({ daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', once: 'Once, on a date' }[v]))}
       ${input('tnMonthDay', 'Day of the month', 'type="number" min="1" max="31"', d.month_day || 1, 'r-monthly', 'The last day in shorter months')}
       ${input('tnDate', 'Date', 'type="date"', d.date, 'r-once')}

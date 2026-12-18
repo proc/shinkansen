@@ -4,6 +4,7 @@
 package schedule
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -44,7 +45,9 @@ type Schedule struct {
 	LeadHours int `json:"lead_hours"`
 
 	// What.
-	Kind        string `json:"kind"` // arena|swiss
+	Kind string `json:"kind"` // arena|swiss
+	// Name may hold variables such as {date} and {clock}, filled in for
+	// each tournament (NameFor).
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Team        string `json:"team"`      // swiss: its team; arena: members only, empty for anyone
@@ -92,20 +95,130 @@ func (s *Schedule) ClockFor(start time.Time) Clock {
 	return s.Clocks[rand.New(rand.NewPCG(h.Sum64(), 0)).IntN(len(s.Clocks))]
 }
 
+// NameVars are the variables a schedule's name may hold, with an example
+// of what each becomes.
+var NameVars = []NameVar{
+	{"date", "12-31-26"}, {"weekday", "Thursday"}, {"month", "December"}, {"day", "31"}, {"year", "2026"}, {"time", "18:00"},
+	{"clock", "3+2"}, {"speed", "Blitz"}, {"variant", "Chess960"},
+}
+
+type NameVar struct {
+	Name    string `json:"name"`
+	Example string `json:"example"`
+}
+
+var (
+	nameVarRe    = regexp.MustCompile(`\{[^{}]*\}`)
+	variantNames = map[string]string{"standard": "Standard", "chess960": "Chess960", "crazyhouse": "Crazyhouse", "antichess": "Antichess",
+		"atomic": "Atomic", "horde": "Horde", "kingOfTheHill": "King of the Hill", "racingKings": "Racing Kings", "threeCheck": "Three-check"}
+)
+
+// speedName is the speed lichess files clock c under.
+func speedName(c Clock) string {
+	switch t := c.Limit + 40*c.Increment; {
+	case t < 30:
+		return "UltraBullet"
+	case t < 180:
+		return "Bullet"
+	case t < 480:
+		return "Blitz"
+	case t < 1500:
+		return "Rapid"
+	}
+	return "Classical"
+}
+
+// NameFor is the name of the tournament starting at start with clock c:
+// the schedule's name with its variables filled in. Dates and times are
+// the schedule's own time zone's. A variable it does not know is an error.
+func (s *Schedule) NameFor(start time.Time, c Clock) (string, error) {
+	if loc, err := time.LoadLocation(s.Timezone); err == nil {
+		start = start.In(loc)
+	}
+	var unknown []string
+	name := nameVarRe.ReplaceAllStringFunc(s.Name, func(v string) string {
+		switch strings.ToLower(strings.TrimSpace(v[1 : len(v)-1])) {
+		case "date":
+			return start.Format("01-02-06")
+		case "weekday":
+			return start.Weekday().String()
+		case "month":
+			return start.Month().String()
+		case "day":
+			return strconv.Itoa(start.Day())
+		case "year":
+			return strconv.Itoa(start.Year())
+		case "time":
+			return start.Format("15:04")
+		case "clock":
+			return c.String()
+		case "speed":
+			return speedName(c)
+		case "variant":
+			return cmp.Or(variantNames[s.Variant], s.Variant)
+		}
+		unknown = append(unknown, v)
+		return v
+	})
+	if len(unknown) > 0 {
+		var known []string
+		for _, v := range NameVars {
+			known = append(known, "{"+v.Name+"}")
+		}
+		return "", fmt.Errorf("the name has an unknown variable %s; there are %s", unknown[0], strings.Join(known, ", "))
+	}
+	return strings.Join(strings.Fields(name), " "), nil
+}
+
+// checkName fills the name in for every clock and the longest date, and
+// holds each result to lichess's 2 to 30 characters.
+func (s *Schedule) checkName() error {
+	if s.Name == "" {
+		return nil
+	}
+	if strings.ContainsAny(nameVarRe.ReplaceAllString(s.Name, ""), "{}") {
+		return errors.New("the name has a stray { or }: write variables like {date}")
+	}
+	loc, err := time.LoadLocation(s.Timezone)
+	if err != nil {
+		return nil // checkWhen reports it
+	}
+	// Wednesday 30 September: the longest weekday and month names.
+	longest := time.Date(2026, time.September, 30, 12, 0, 0, 0, loc)
+	clocks := s.Clocks
+	if len(clocks) == 0 {
+		clocks = []Clock{{s.Limit, s.Increment}}
+	}
+	for _, c := range clocks {
+		name, err := s.NameFor(longest, c)
+		if err != nil {
+			return err
+		}
+		if n := utf8.RuneCountInString(name); n < 2 || n > 30 {
+			if name != s.Name {
+				return fmt.Errorf("the name must be 2 to 30 characters once filled in: %q is %d", name, n)
+			}
+			return errors.New("the name must be 2 to 30 characters (or empty, and lichess picks one)")
+		}
+	}
+	return nil
+}
+
 // berserkOK reports whether lichess lets players berserk with clock c.
 func berserkOK(c Clock) bool { return c.Increment <= c.Limit/30 }
 
 // Choices are the values lichess accepts where it takes only some.
 type Choices struct {
-	ArenaLimits     []int    `json:"arena_limits"`
-	ArenaIncrements []int    `json:"arena_increments"`
-	ArenaMinutes    []int    `json:"arena_minutes"`
-	SwissLimits     []int    `json:"swiss_limits"`
-	RoundIntervals  []int    `json:"round_intervals"`
-	MinRatings      []int    `json:"min_ratings"`
-	MaxRatings      []int    `json:"max_ratings"`
-	RatedGames      []int    `json:"rated_games"`
-	Variants        []string `json:"variants"`
+	ArenaLimits     []int     `json:"arena_limits"`
+	ArenaIncrements []int     `json:"arena_increments"`
+	ArenaMinutes    []int     `json:"arena_minutes"`
+	SwissLimits     []int     `json:"swiss_limits"`
+	RoundIntervals  []int     `json:"round_intervals"`
+	MinRatings      []int     `json:"min_ratings"`
+	MaxRatings      []int     `json:"max_ratings"`
+	RatedGames      []int     `json:"rated_games"`
+	Variants        []string  `json:"variants"`
+	NameVars        []NameVar `json:"name_vars"`
 }
 
 var Allowed = func() Choices {
@@ -126,6 +239,7 @@ var Allowed = func() Choices {
 		MaxRatings:      steps(800, 2200),
 		RatedGames:      []int{5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200},
 		Variants:        []string{"standard", "chess960", "crazyhouse", "antichess", "atomic", "horde", "kingOfTheHill", "racingKings", "threeCheck"},
+		NameVars:        NameVars,
 	}
 }()
 
@@ -157,9 +271,6 @@ func (s *Schedule) Normalize() error {
 		s.Timezone = "UTC"
 	}
 
-	if n := utf8.RuneCountInString(s.Name); n != 0 && (n < 2 || n > 30) {
-		return errors.New("the name must be 2 to 30 characters (or empty, and lichess picks one)")
-	}
 	if s.Team != "" && !teamRe.MatchString(s.Team) {
 		return fmt.Errorf("%q is not a team id", s.Team)
 	}
@@ -202,6 +313,10 @@ func (s *Schedule) Normalize() error {
 	}
 	if s.MinRating > 0 && s.MaxRating > 0 && s.MinRating >= s.MaxRating {
 		return errors.New("the minimum rating must be below the maximum")
+	}
+
+	if err := s.checkName(); err != nil {
+		return err
 	}
 
 	switch s.Kind {
