@@ -864,6 +864,10 @@ function overviewHTML(b) {
     <div class="card"><h3>Recent games</h3>${historyTable(b.recent.slice(0, 10), b, b.games)}</div>`;
 }
 
+// Bots whose "N more" fold the user opened: the overview is redrawn on
+// every state update, and the fold must stay as they left it.
+const UP_OPEN = new Set();
+
 // The arenas of the bot's teams that are not over, to join or leave.
 function upcomingHTML(b) {
   const list = b.upcoming || [], teams = b.arena_teams || [], running = b.status === 'running';
@@ -887,7 +891,7 @@ function upcomingHTML(b) {
     : teams.length ? 'No upcoming arenas in the bot’s teams.'
       : 'The bot’s teams have not been listed yet, or it is in none. Join a team to see its arenas here.';
   const rows = list.length
-    ? list.slice(0, 8).map(row).join('') + (list.length > 8 ? `<details><summary class="subtle">${list.length - 8} more</summary>${list.slice(8).map(row).join('')}</details>` : '')
+    ? list.slice(0, 8).map(row).join('') + (list.length > 8 ? `<details id="upMore" ${UP_OPEN.has(b.id) ? 'open' : ''}><summary class="subtle">${list.length - 8} more</summary>${list.slice(8).map(row).join('')}</details>` : '')
     : `<div class="empty">${empty}</div>`;
   return `<div class="card"><h3>Upcoming tournaments <button class="small" id="teamBtn" style="float:right" ${off}>${ic('plus')}Join a team</button></h3>
     ${teams.length ? `<div class="subtle" style="margin-bottom:6px">Teams: ${teams.map((t) => `<a href="${esc(site)}/team/${encodeURIComponent(t)}" target="_blank" rel="noopener">${esc(t)}</a>`).join(', ')}</div>` : ''}
@@ -1214,6 +1218,7 @@ function bindOverview(b) {
     act(() => api('POST', `/api/bots/${b.id}/arenas/${encodeURIComponent(n.dataset.arenaJoin)}/join`, {}), 'Joined arena').catch(() => { n.disabled = false; });
   });
   if ($('#teamBtn')) $('#teamBtn').onclick = () => teamJoinModal(b);
+  if ($('#upMore')) $('#upMore').ontoggle = (ev) => { if (ev.currentTarget.open) UP_OPEN.add(b.id); else UP_OPEN.delete(b.id); };
   $$('[data-ch]').forEach((n) => n.onclick = () => act(() => api('POST', `/api/bots/${b.id}/challenges/${n.dataset.ch}/${n.dataset.act}`, {})));
   $$('[data-game-act]').forEach((n) => n.onclick = () => {
     const what = n.dataset.gameAct === 'reload-engine' ? `Reload the engine in game ${n.dataset.g}? A search in progress starts over.` : `${n.dataset.gameAct} game ${n.dataset.g}?`;
