@@ -30,6 +30,9 @@ type Bot struct {
 	// For loss reports (set by the manager): where they are saved (a
 	// LossSaver), the server settings and the bot in solo mode.
 	lossSaver any
+	// greetedGames are the games in progress whose hello has been sent, so
+	// that a game's later runners do not say it again. Guarded by mu.
+	greetedGames map[string]bool
 	// ratingDiffWaits overrides the package's (tests).
 	ratingDiffWaits []time.Duration
 	settings        func() Settings

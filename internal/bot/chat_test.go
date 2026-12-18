@@ -120,3 +120,38 @@ func TestGreetingSendsEveryMessageInOrder(t *testing.T) {
 		t.Errorf("sent %q\nwant %q", got, want)
 	}
 }
+
+// A game is greeted once however many runners follow it: later runners in
+// this process know from the bot, and one after a restart from the
+// checkpoint.
+func TestGreetingOncePerGame(t *testing.T) {
+	st := newMemLossStore()
+	b := New("test", config.Default(), NewHub())
+	b.lossSaver = st
+	if b.markGreeted("g1") {
+		t.Error("a new game counted as greeted")
+	}
+	if !b.markGreeted("g1") {
+		t.Error("the game's second runner would greet again")
+	}
+	if b.markGreeted("g2") {
+		t.Error("another game counted as greeted")
+	}
+	b.forgetGreeted("g1")
+	if b.markGreeted("g1") {
+		t.Error("a finished game was not forgotten")
+	}
+
+	// After a restart the bot remembers nothing: the checkpoint does.
+	g := newGameRunner(b, "g3")
+	g.full, g.me, g.greeted = &lichess.GameFull{}, "white", true
+	g.checkpoint(true, nil)
+	b2 := New("test", config.Default(), NewHub())
+	b2.lossSaver = st
+	if !newGameRunner(b2, "g3").checkpointGreeted() {
+		t.Error("the greeting was forgotten across a restart")
+	}
+	if newGameRunner(b2, "g4").checkpointGreeted() {
+		t.Error("a game without a checkpoint counted as greeted")
+	}
+}

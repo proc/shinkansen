@@ -51,6 +51,9 @@ type gameCheckpoint struct {
 	Counters   GameCounters      `json:"counters"`
 	Runs       []RunInfo         `json:"runs"`
 	UpdatedAt  time.Time         `json:"updated_at"`
+	// Greeted: the hello messages have been sent (or were not due), so a
+	// later runner of this game must not send them again.
+	Greeted bool `json:"greeted,omitempty"`
 }
 
 const checkpointEvery = 5 * time.Second
@@ -66,7 +69,7 @@ func (g *gameRunner) snapshotCheckpoint(current *RunInfo) *gameCheckpoint {
 	cp := &gameCheckpoint{
 		GameID: g.id, Color: g.me, Full: g.full, FromPly: max(t.fromPly, 0),
 		Plies: append([]PlyTrace(nil), t.plies...), UpdatedAt: time.Now(),
-		Runs: append([]RunInfo(nil), t.runs...),
+		Runs: append([]RunInfo(nil), t.runs...), Greeted: g.greeted,
 	}
 	if t.pending != nil {
 		p := *t.pending
@@ -79,6 +82,45 @@ func (g *gameRunner) snapshotCheckpoint(current *RunInfo) *gameCheckpoint {
 	cp.Counters = t.ctr
 	t.logMu.Unlock()
 	return cp
+}
+
+// checkpointGreeted reports whether an earlier runner of this game, in this
+// process or one before a restart, already greeted it.
+func (g *gameRunner) checkpointGreeted() bool {
+	cs := g.checkpointStore()
+	if cs == nil {
+		return false
+	}
+	data, err := cs.LoadCheckpoint(g.b.id, g.id)
+	if err != nil {
+		return false
+	}
+	var cp struct {
+		GameID  string `json:"game_id"`
+		Greeted bool   `json:"greeted"`
+	}
+	return json.Unmarshal(data, &cp) == nil && cp.GameID == g.id && cp.Greeted
+}
+
+// markGreeted records that the game has been greeted and reports whether it
+// already had been by an earlier runner.
+func (b *Bot) markGreeted(gameID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.greetedGames[gameID] {
+		return true
+	}
+	if b.greetedGames == nil {
+		b.greetedGames = map[string]bool{}
+	}
+	b.greetedGames[gameID] = true
+	return false
+}
+
+func (b *Bot) forgetGreeted(gameID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.greetedGames, gameID)
 }
 
 // currentRun describes this runner's stretch so far.

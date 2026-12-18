@@ -362,7 +362,14 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 	g.lastChange = time.Now()
 	if !g.greeted {
 		g.greeted = true
-		if len(gf.State.MoveList()) < 2 {
+		// A game is greeted once, not once per runner: a game that has not
+		// reached its second move gets a new runner at every correspondence
+		// check-in, after repeated stream failures and when shinkansen restarts.
+		already := g.b.markGreeted(g.id)
+		if !already {
+			already = g.checkpointGreeted()
+		}
+		if len(gf.State.MoveList()) < 2 && !already {
 			g.sendGreeting(ctx, cfg.Greeting.Hello, cfg.Greeting.HelloSpectators)
 		}
 	}
@@ -697,6 +704,7 @@ func (g *gameRunner) onTick(ctx context.Context, cfg *config.Config) (bool, erro
 func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 	g.over = true
 	g.abortDeadline = time.Time{}
+	g.b.forgetGreeted(g.id)
 	cfg := g.b.cfgSnapshot()
 	result := "draw"
 	switch {
