@@ -136,7 +136,9 @@ func (c *Client) JoinTeam(ctx context.Context, teamID, message, password string)
 	if password != "" {
 		form.Set("password", password)
 	}
-	return c.do(ctx, http.MethodPost, "api/team/"+url.PathEscape(teamID)+"/join", form, nil)
+	// Not under /api, unlike the other team endpoints; without the Accept
+	// header lichess answers with the team's web page.
+	return c.doAccept(ctx, http.MethodPost, "team/"+url.PathEscape(teamID)+"/join", form, nil, "application/json")
 }
 
 // TeamArenas lists a team's Arena tournaments, newest start first.

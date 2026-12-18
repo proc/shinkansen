@@ -200,10 +200,20 @@ func (f *fakeArenas) server(t *testing.T) *httptest.Server {
 		f.joins = append(f.joins, strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", r.PathValue("id"), r.Form.Get("team"), r.Form.Get("pairMeAsap"))), " "))
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	mux.HandleFunc("POST /api/team/{id}/join", func(w http.ResponseWriter, r *http.Request) {
+	// As on lichess: not under /api, and JSON only when asked for.
+	mux.HandleFunc("POST /team/{id}/join", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.Header.Get("Accept") != "application/json" {
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body>the team page</body></html>"))
+			return
+		}
+		if r.PathValue("id") == "picky" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"This team requires confirmation."}`))
+			return
+		}
 		if f.refuse != 0 {
 			w.WriteHeader(f.refuse)
 			return
@@ -627,10 +637,14 @@ func TestJoinTeam(t *testing.T) {
 	if _, _, err := b.JoinTeam(ctx, "other", "", ""); err == nil || !strings.Contains(err.Error(), "team:write") {
 		t.Errorf("refused join: %v", err)
 	}
-	// A team outside tournaments.teams is joined, with a word of warning.
 	f.mu.Lock()
 	f.refuse = 0
 	f.mu.Unlock()
+	// Lichess's own reason is passed on as plain words.
+	if _, _, err := b.JoinTeam(ctx, "picky", "", ""); err == nil || !strings.HasSuffix(err.Error(), "This team requires confirmation.") {
+		t.Errorf("team that reviews requests: %v", err)
+	}
+	// A team outside tournaments.teams is joined, with a word of warning.
 	b.cfg.Tournaments.Teams = []string{"bots"}
 	if _, note, err := b.JoinTeam(ctx, "other", "", ""); err != nil || note == "" {
 		t.Errorf("team outside the list: note %q, err %v", note, err)

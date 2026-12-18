@@ -34,7 +34,26 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("lichess %s: HTTP %d: %s", e.Path, e.Status, strings.TrimSpace(e.Body))
+	return fmt.Sprintf("lichess %s: HTTP %d: %s", e.Path, e.Status, errorText(e.Body))
+}
+
+// errorText is an error answer's body as a message: the "error" of a JSON
+// answer when it is plain text, never a whole HTML page, and not too long.
+func errorText(body string) string {
+	body = strings.TrimSpace(body)
+	var j struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &j) == nil && j.Error != "" {
+		return j.Error
+	}
+	if low := strings.ToLower(body[:min(len(body), 200)]); strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") {
+		return "(lichess answered with a web page, not an API answer)"
+	}
+	if r := []rune(body); len(r) > 300 {
+		return string(r[:300]) + "…"
+	}
+	return body
 }
 
 type Client struct {
@@ -145,6 +164,12 @@ func (c *Client) newRequest(ctx context.Context, method, rawURL string, body io.
 }
 
 func (c *Client) do(ctx context.Context, method, path string, form url.Values, out any) error {
+	return c.doAccept(ctx, method, path, form, out, "")
+}
+
+// doAccept is do with an Accept header, for the endpoints outside /api
+// that answer a browser with a page and an API client with JSON.
+func (c *Client) doAccept(ctx context.Context, method, path string, form url.Values, out any, accept string) error {
 	if err := c.checkLimit(path); err != nil {
 		return err
 	}
@@ -158,6 +183,9 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
