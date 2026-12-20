@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -109,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("GET /{$}", index)
 	mux.HandleFunc("GET /tv", index) // all live games at once; the page picks the view from the path
+	mux.HandleFunc("GET /history", index)
 	mux.HandleFunc("GET /analytics", index)
 	mux.HandleFunc("GET /tournaments", index)
 
@@ -141,6 +143,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/bots/{id}/logs", s.auth(s.withBot(s.handleLogs)))
 	mux.HandleFunc("GET /api/bots/{id}/history", s.auth(s.withBot(s.handleHistory)))
 	mux.HandleFunc("GET /api/losses", s.auth(s.handleAllLosses))
+	mux.HandleFunc("GET /api/history", s.auth(s.handleAllHistory))
 	mux.HandleFunc("GET /api/analytics", s.auth(s.handleAnalytics))
 	mux.HandleFunc("GET /api/bots/{id}/losses", s.auth(s.withBot(s.handleLosses)))
 	mux.HandleFunc("GET /api/bots/{id}/losses/{gid}", s.auth(s.withBot(s.handleLossReport)))
@@ -748,12 +751,11 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, b *bot.Bo
 	writeJSON(w, http.StatusOK, h)
 }
 
-// handleAnalytics counts the finished games of every bot, or of the bots
-// ?bot= names (comma-separated ids), every way the analytics page breaks
-// them down (bot.Analyze). ?speed=, ?variant=, ?rated=rated|casual,
-// ?color=white|black and ?days=N (the last N days) narrow the games.
-func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+// gamesAsked loads the finished games a request asks for: of every bot, or of
+// the bots ?bot= names (comma-separated ids). ?speed=, ?variant=,
+// ?rated=rated|casual, ?color=white|black and ?days=N (the last N days) make
+// the filter.
+func (s *Server) gamesAsked(q url.Values) (map[string][]bot.GameRecord, bot.AnalyticsFilter, error) {
 	want := map[string]bool{}
 	for _, id := range strings.Split(q.Get("bot"), ",") {
 		if id = strings.TrimSpace(id); id != "" {
@@ -771,12 +773,40 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 		h, err := s.store.LoadHistory(b.ID())
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
+			return nil, f, err
 		}
 		hist[b.ID()] = h
 	}
+	return hist, f, nil
+}
+
+// handleAnalytics counts the games asked for (gamesAsked) every way the
+// analytics page breaks them down (bot.Analyze).
+func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
+	hist, f, err := s.gamesAsked(r.URL.Query())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, bot.Analyze(hist, f))
+}
+
+// handleAllHistory lists the games asked for (gamesAsked), newest first, a
+// page at a time: ?limit= games (100 unless given, 500 at most) from
+// ?offset= on. ?result= and ?q= (opponent, opening or game id) narrow them.
+func (s *Server) handleAllHistory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	hist, f, err := s.gamesAsked(q)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	limit, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || limit < 1 {
+		limit = 100
+	}
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	writeJSON(w, http.StatusOK, bot.History(hist, bot.HistoryFilter{AnalyticsFilter: f, Result: q.Get("result"), Query: q.Get("q")}, max(0, offset), min(limit, 500)))
 }
 
 // handleLosses lists the bot's loss reports, newest first, with where

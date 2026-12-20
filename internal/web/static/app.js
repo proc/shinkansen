@@ -110,8 +110,8 @@ const S = {
   view: viewOf(location.pathname),
 };
 
-// The page's views, by path: the control panel, TV, analytics and tournaments.
-function viewOf(path) { return ['tv', 'analytics', 'tournaments'].find((v) => path === `/${v}`) || 'panel'; }
+// The page's views, by path: the control panel, TV, history, analytics and tournaments.
+function viewOf(path) { return ['tv', 'history', 'analytics', 'tournaments'].find((v) => path === `/${v}`) || 'panel'; }
 function pathOf(view) { return view === 'panel' ? '/' : `/${view}`; }
 
 // ---------- API ----------
@@ -204,6 +204,7 @@ function connectEvents() {
       // A lost game's report is written just after the history event.
       S.losses = null;
       if (S.tab === 'losses') setTimeout(() => { if (S.tab === 'losses' && !S.losses) loadLosses(); }, 1500);
+      if (S.view === 'history') loadAllHistory();
       scheduleRefresh();
     } else {
       scheduleRefresh();
@@ -254,6 +255,7 @@ async function resync() {
   } catch { return; }
   renderLive();
   if (S.view === 'tournaments') loadTournaments();
+  if (S.view === 'history') loadAllHistory();
   if (S.tab === 'activity' || S.tab === 'games' || S.tab === 'losses') renderBody();
 }
 
@@ -300,6 +302,11 @@ function render() {
     renderTVBar(); renderTV();
     return;
   }
+  if (S.view === 'history') {
+    app.innerHTML = '<div class="an"><div class="tvbar" id="hsbar"></div><div class="an-body"><div id="hsfilters"></div><div id="hsbody"></div></div></div>';
+    renderHsBar(); renderHsFilters(); renderAllHistory(); loadAllHistory();
+    return;
+  }
   if (S.view === 'analytics') {
     app.innerHTML = '<div class="an"><div class="tvbar" id="anbar"></div><div class="an-body" id="anbody"></div></div>';
     renderAnBar(); renderAnalytics();
@@ -334,6 +341,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer
 // Re-render live parts while keeping a focused input intact.
 function renderLive() {
   if (S.me && S.view === 'tv') { renderTVBar(); renderTV(); return; }
+  if (S.me && S.view === 'history') { renderHsBar(); renderAllHistory(); return; }
   if (S.me && S.view === 'analytics') { renderAnBar(); return; }
   if (S.me && S.view === 'tournaments') { renderTnBar(); return; }
   if (!S.me || !$('#sidebar')) return;
@@ -654,6 +662,7 @@ function countsHTML() {
 
 function renderTopbar() {
   if (S.view === 'tv') { renderTVBar(); return; }
+  if (S.view === 'history') { renderHsBar(); return; }
   if (S.view === 'analytics') { renderAnBar(); return; }
   if (S.view === 'tournaments') { renderTnBar(); return; }
   const el = $('#topbar'); if (!el) return;
@@ -665,12 +674,14 @@ function renderTopbar() {
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
     <a class="tv-link" href="/tournaments" id="tnBtn" title="Create lichess tournaments on a schedule">${ic('calendar')}<span class="lbl">Tournaments</span></a>
+    <a class="tv-link" href="/history" id="hsBtn" title="Every bot's games in one list">${ic('history')}<span class="lbl">Game history</span></a>
     <a class="tv-link" href="/analytics" id="anBtn" title="Statistics over every bot's finished games">${ic('chart')}<span class="lbl">Analytics</span></a>
     <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}<span class="lbl">TV</span></a>
     <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`);
   $('#drawerBtn').onclick = () => setDrawer(!S.drawer);
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
+  bindViewLink($('#hsBtn'), 'history');
   bindViewLink($('#anBtn'), 'analytics');
   bindViewLink($('#tnBtn'), 'tournaments');
   if (S.menuOpen) placeMenu();
@@ -945,20 +956,32 @@ function challengeTable(b, list, dir) {
 // Finished games, with games still in progress (live = snapshot games) on top.
 function historyTable(list, b, live = []) {
   if (!list.length && !live.length) return `<div class="empty">No games yet</div>`;
-  const base = (b.url || 'https://lichess.org/').replace(/\/$/, '');
-  const link = (id, color, label) => `<a href="${esc(base)}/${esc(id)}/${esc(color)}" target="_blank" rel="noopener">${label}</a>`;
-  const kind = (r) => `${esc(r.rated ? 'rated' : 'casual')} ${esc(r.variant)} ${tcLabel(r)}`;
-  const liveRows = live.map((g) => `
-    <tr class="liverow"><td><span class="pill playing">playing</span></td>
+  return histTableHTML(live.map((g) => liveRowHTML(g, b)).join('') + list.map((r) => doneRowHTML(r, b)).join(''));
+}
+
+// The rows of a history table; withBot adds a column naming the bot, for
+// tables of several bots' games.
+function histTableHTML(rows, withBot) {
+  return `<table class="hist${withBot ? ' allbots' : ''}"><tr><th>Result</th>${withBot ? '<th>Bot</th>' : ''}<th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${rows}</table>`;
+}
+const histGameLink = (b, g) => `<a href="${esc(siteOf(b))}/${esc(g.id)}/${esc(g.color)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${tcLabel(g)}</a>`;
+const histBotCell = (b) => `<td><a href="/" class="hist-bot" data-gobot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel"><span class="key" style="background:${botColor(b.id)}"></span>${esc(b.name)}</a></td>`;
+
+function liveRowHTML(g, b, withBot) {
+  return `
+    <tr class="liverow"><td><span class="pill playing">playing</span></td>${withBot ? histBotCell(b) : ''}
     <td>${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></td>
-    <td>${link(g.id, g.color, kind(g))} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span>${openingLine(g)}</td>
-    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? g.rating || '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`).join('');
-  const doneRows = list.map((r) => `
-    <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>
+    <td>${histGameLink(b, g)} <span class="subtle">as ${esc(g.color)} · ${g.my_turn ? 'our move' : 'their move'}${g.eval ? ` · eval ${esc(g.eval)}` : ''}</span>${openingLine(g)}</td>
+    <td>${Math.ceil((g.moves || []).length / 2)}</td><td class="subtle">${g.rated ? g.rating || '' : 'casual'}</td><td class="subtle">started <span data-since="${esc(g.started_at)}">${esc(since(g.started_at))}</span> ago</td></tr>`;
+}
+
+function doneRowHTML(r, b, withBot) {
+  const report = `/api/bots/${esc(b.id)}/${r.logged ? 'gamelog' : 'losses'}/${esc(r.id)}`;
+  return `
+    <tr><td><span class="pill ${esc(r.result)}">${esc(r.result)}</span></td>${withBot ? histBotCell(b) : ''}
     <td>${fullNameHTML(b, r.opponent)} <span class="subtle">${r.opponent_rating || ''}</span></td>
-    <td>${link(r.id, r.color, kind(r))} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.logged || r.result === 'loss' ? ` · <a href="/api/bots/${esc(b.id)}/${r.logged ? 'gamelog' : 'losses'}/${esc(r.id)}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="/api/bots/${esc(b.id)}/${r.logged ? 'gamelog' : 'losses'}/${esc(r.id)}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
-    <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`).join('');
-  return `<table class="hist"><tr><th>Result</th><th>Opponent</th><th>Game</th><th>Moves</th><th>Rating</th><th>When</th></tr>${liveRows}${doneRows}</table>`;
+    <td>${histGameLink(b, r)} <span class="subtle">as ${esc(r.color)} · ${esc(r.status)}</span>${r.logged || r.result === 'loss' ? ` · <a href="${report}" target="_blank" rel="noopener" title="Debug report: trace of every move, clocks, engine output and a first diagnosis">report</a> <a href="${report}?download=1" class="subtle" title="Download the report">⤓</a>` : ''}${openingLine(r)}</td>
+    <td>${Math.ceil(r.moves / 2)}</td><td style="white-space:nowrap">${ratingCell(r)}</td><td class="subtle">${esc(new Date(r.ended_at).toLocaleString())}</td></tr>`;
 }
 
 // ratingCell is our rating before a finished game and what the game changed
@@ -2904,7 +2927,7 @@ window.addEventListener('popstate', () => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if ((S.view === 'analytics' || S.view === 'tournaments') && S.me && !$('.modal-bg') && e.key === 'Escape' && !e.target.closest?.('input, select')) { setView('panel'); return; }
+  if (['history', 'analytics', 'tournaments'].includes(S.view) && S.me && !$('.modal-bg') && e.key === 'Escape' && !e.target.closest?.('input, select')) { setView('panel'); return; }
   if (S.view !== 'tv' || !S.me || $('.modal-bg')) return;
   if (e.key === 'Escape' && !document.fullscreenElement) setView('panel');
   else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFullscreen();
@@ -3028,6 +3051,125 @@ function renderTV() {
 }
 
 window.addEventListener('resize', () => { const el = $('#tvgrid'); if (S.view === 'tv' && el) tvLayout(el, tvGames().length); });
+
+// ---------- game history: every bot's games in one list ----------
+// The server merges, filters and pages the finished games (bot.History, GET
+// /api/history); games in progress come from the bots' snapshots and go on
+// top of the first page.
+const HS_FILTERS = ['bot', 'result', 'speed', 'days', 'rated', 'color'];
+const HS_PAGE = 100;
+const HS = {
+  f: (() => { try { return JSON.parse(localStorage.getItem('hsFilters')) || {}; } catch { return {}; } })(),
+  q: '', offset: 0, data: null, err: '', seq: 0, timer: 0,
+};
+
+function renderHsBar() {
+  const el = $('#hsbar'); if (!el) return;
+  patchHTML(el, `
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span>Game history</span></div>
+    <div class="subtle">${HS.data ? plural(HS.data.total, 'game') : ''}</div>
+    <div class="spacer"></div>
+    <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <a class="tv-link" href="/" id="hsPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
+  bindViewLink($('#hsPanelBtn'), 'panel');
+}
+
+async function loadAllHistory() {
+  const seq = ++HS.seq;
+  const q = new URLSearchParams({ limit: HS_PAGE, offset: HS.offset });
+  for (const k of HS_FILTERS) if (HS.f[k]) q.set(k, HS.f[k]);
+  if (HS.q.trim()) q.set('q', HS.q.trim());
+  try {
+    const d = await api('GET', `/api/history?${q}`);
+    if (seq !== HS.seq) return; // a later request is on its way
+    HS.data = d; HS.offset = d.offset; HS.err = '';
+  } catch (e) {
+    if (seq !== HS.seq) return;
+    HS.err = e.message;
+  }
+  if (S.view === 'history' && S.me) { renderHsBar(); renderHsFilters(); renderAllHistory(); }
+}
+
+// hsChanged loads the first page again after a filter changed.
+function hsChanged() {
+  clearTimeout(HS.timer);
+  localStorage.setItem('hsFilters', JSON.stringify(HS.f));
+  HS.offset = 0;
+  renderHsFilters();
+  loadAllHistory();
+}
+
+function renderHsFilters() {
+  const el = $('#hsfilters'); if (!el) return;
+  // A deleted bot cannot be picked any more: do not keep filtering by it.
+  if (HS.f.bot && !S.bots.some((b) => b.id === HS.f.bot)) HS.f.bot = '';
+  const speeds = [...new Set([...(HS.data?.speed_list || []), ...(HS.f.speed ? [HS.f.speed] : [])])].sort();
+  const sel = (k, label, opts) => `<label>${label}<select data-f="${k}">${opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>`;
+  patchHTML(el, `<div class="an-filters" role="group" aria-label="Filters">
+    ${sel('bot', 'Bot', [['', 'All bots'], ...S.bots.map((b) => [b.id, b.name])])}
+    ${sel('result', 'Result', [['', 'All'], ['win', 'Wins'], ['loss', 'Losses'], ['draw', 'Draws'], ['aborted', 'Aborted']])}
+    ${sel('speed', 'Time control', [['', 'All'], ...speeds.map((s) => [s, s])])}
+    ${sel('days', 'Period', [['', 'All time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last year']])}
+    ${sel('rated', 'Rated', [['', 'Rated and casual'], ['rated', 'Rated only'], ['casual', 'Casual only']])}
+    ${sel('color', 'Color', [['', 'Both'], ['white', 'As white'], ['black', 'As black']])}
+    <label class="hs-q">Search<input type="search" id="hsQ" placeholder="Opponent, opening or game ID"></label>
+    ${hsFiltered() ? `<button class="small link" id="hsReset">${ic('x')}Clear filters</button>` : ''}
+  </div>`);
+  $$('select[data-f]', el).forEach((s) => {
+    s.value = HS.f[s.dataset.f] || '';
+    s.onchange = () => { HS.f[s.dataset.f] = s.value; hsChanged(); };
+  });
+  const inp = $('#hsQ');
+  if (inp.value !== HS.q) inp.value = HS.q;
+  inp.oninput = () => { HS.q = inp.value; clearTimeout(HS.timer); HS.timer = setTimeout(hsChanged, 250); };
+  const reset = $('#hsReset');
+  if (reset) reset.onclick = () => { HS.f = {}; HS.q = ''; hsChanged(); };
+}
+const hsFiltered = () => !!HS.q.trim() || HS_FILTERS.some((k) => HS.f[k]);
+
+// hsLive is the games in progress the filters let through, newest first. One
+// that is in the finished list already has just ended.
+function hsLive(done) {
+  const f = HS.f, q = HS.q.trim().toLowerCase();
+  if (f.result || HS.offset) return [];
+  const ended = new Set(done.map((r) => r.id));
+  return tvGames().reverse().filter(({ b, g }) => !ended.has(g.id)
+    && (!f.bot || b.id === f.bot) && (!f.speed || g.speed === f.speed) && (!f.color || g.color === f.color)
+    && (!f.rated || (f.rated === 'rated') === !!g.rated)
+    && (!q || [`${g.opponent_title ? g.opponent_title + ' ' : ''}${g.opponent}`, g.opening, g.id].some((t) => String(t || '').toLowerCase().includes(q))));
+}
+
+function renderAllHistory() {
+  const el = $('#hsbody'); if (!el) return;
+  const d = HS.data;
+  const err = HS.err ? `<div class="banner err">${esc(HS.err)}</div>` : '';
+  if (!d) { el.innerHTML = err || '<div class="empty">Loading…</div>'; return; }
+  const live = hsLive(d.games);
+  const t = d.totals;
+  const botOf = (id) => S.bots.find((b) => b.id === id) || { id, name: id };
+  const rows = live.map(({ b, g }) => liveRowHTML(g, b, true)).join('') + d.games.map((r) => doneRowHTML(r, botOf(r.bot), true)).join('');
+  const pgnBot = HS.f.bot;
+  const last = d.offset + d.games.length;
+  patchHTML(el, `${err}
+    <div class="card"><div class="toolbar">
+      <h3 style="margin:0">${plural(d.total, 'game')}${live.length ? ` + ${live.length} in progress` : ''}</h3>
+      ${d.total ? `<span class="hs-counts"><span class="c-win">${anCount(t.win, 'win')}</span><span class="c-draw">${anCount(t.draw, 'draw')}</span><span class="c-loss">${anCount(t.loss, 'loss')}</span>${d.aborted ? `<span class="subtle">${d.aborted.toLocaleString()} aborted</span>` : ''}</span>` : ''}
+      <span style="flex:1"></span>
+      <a class="btn small" href="${pgnBot ? `/api/bots/${esc(pgnBot)}/games.pgn` : '/api/games.pgn'}" title="Download every logged game of ${pgnBot ? esc(botName(pgnBot)) : 'every bot'} as one PGN, with evals and clocks; the other filters do not apply (games are logged while Settings → Log every game is on)">${ic('download')}Export PGN</a></div>
+      ${rows ? histTableHTML(rows, true) : `<div class="empty">${hsFiltered() ? 'No games match these filters.' : 'No games yet'}</div>`}
+      ${d.total > HS_PAGE ? `<div class="hs-pager"><button class="small" id="hsNewer" ${d.offset ? '' : 'disabled'}>Newer</button>
+        <span class="subtle">${(d.offset + 1).toLocaleString()}–${last.toLocaleString()} of ${d.total.toLocaleString()}</span>
+        <button class="small" id="hsOlder" ${last < d.total ? '' : 'disabled'}>Older</button></div>` : ''}</div>`);
+  const go = async (offset) => { HS.offset = Math.max(0, offset); await loadAllHistory(); $('.an-body')?.scrollTo(0, 0); };
+  if ($('#hsNewer')) {
+    $('#hsNewer').onclick = () => go(d.offset - HS_PAGE);
+    $('#hsOlder').onclick = () => go(d.offset + HS_PAGE);
+  }
+  $$('[data-gobot]', el).forEach((a) => a.onclick = (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return;
+    ev.preventDefault(); selectBot(a.dataset.gobot); setView('panel');
+  });
+}
 
 // ---------- analytics: statistics over every bot's finished games ----------
 // The server counts (bot.Analyze, GET /api/analytics); this view filters,

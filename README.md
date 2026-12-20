@@ -85,6 +85,12 @@ lichess drops off the schedule's list within a few minutes and is not created ag
 "Create again if deleted on lichess" ticked. Schedules and the token
 are kept in `data/schedules.json` (`0600`).
 
+## Game history
+
+The **Game history** page (top bar) lists every bot's games together, newest first, with games in progress on top.
+Filter by bot, result, time control, period, rated or casual and color, or search for an opponent, an opening or a
+game ID; the win, draw and loss counts follow the filters. Each bot's own **Game history** tab lists its games alone.
+
 ## Loss reports
 
 Every lost game leaves a JSON report in `data/losses/<bot>/` (`<ended>_<game>.json`, with one summary line per

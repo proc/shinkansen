@@ -521,6 +521,13 @@ div.opening { font-size: 12px; margin-top: 2px; }
 .an-search .i { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--muted); }
 .an-search input { padding-left: 30px; }
 .an-more { text-align: center; margin-top: 10px; }
+/* Game history over every bot. */
+.hs-q { flex: 0 1 260px; }
+.hs-q input { padding: 5px 8px; }
+.hs-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hs-pager { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 12px; font-variant-numeric: tabular-nums; }
+.hist-bot { color: var(--text); white-space: nowrap; }
+.hist-bot .key { width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
 
 /* tournaments */
 .tn-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -541,6 +548,8 @@ div.opening { font-size: 12px; margin-top: 2px; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 button, a, label, summary, .botitem, .fp-row { touch-action: manipulation; }
 
+@media (max-width: 1400px) { .topbar .brand span { display: none; } }
+@media (max-width: 1280px) { .topbar .lbl { display: none; } .topbar .tv-link .i { margin: 0; } }
 @media (max-width: 1100px) { .topbar .spark, .topbar .lat-sub { display: none; } }
 
 @media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
@@ -576,7 +585,8 @@ button, a, label, summary, .botitem, .fp-row { touch-action: manipulation; }
 }
 @media (prefers-reduced-motion: reduce) { .sidebar, .drawer-bg { transition: none !important; } }
 
-@media (max-width: 374px) { .topbar .brand b, .tvbar .brand b { display: none; } .tvbar .brand span { margin-left: 0; } }
+@media (max-width: 480px) { .topbar { gap: 6px; } .topbar .brand b { display: none; } }
+@media (max-width: 374px) { .tvbar .brand b { display: none; } .tvbar .brand span { margin-left: 0; } }
 
 @media (max-width: 640px) {
   .tvbar > .subtle { display: none; }
@@ -603,6 +613,17 @@ button, a, label, summary, .botitem, .fp-row { touch-action: manipulation; }
   .hist td:nth-child(4)::after { content: " moves"; }
   .hist td:nth-child(5) { grid-row: 1; grid-column: 3; }
   .hist td:nth-child(6) { grid-row: 3; grid-column: 2 / -1; text-align: right; font-size: 12px; }
+  /* With the bot's column: its name on the last line, between moves and date. */
+  .hist.allbots tr { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .hist.allbots td:nth-child(2) { grid-row: 3; grid-column: 2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hist.allbots td:nth-child(3) { grid-row: 1; grid-column: 2 / 4; }
+  .hist.allbots td:nth-child(4) { grid-row: 2; grid-column: 1 / -1; color: inherit; font-size: inherit; white-space: normal; }
+  .hist.allbots td:nth-child(4)::after { content: none; }
+  .hist.allbots td:nth-child(5) { grid-row: 3; grid-column: 1; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .hist.allbots td:nth-child(5)::after { content: " moves"; }
+  .hist.allbots td:nth-child(6) { grid-row: 1; grid-column: 4; text-align: right; }
+  .hist.allbots td:nth-child(7) { grid-row: 3; grid-column: 3 / -1; text-align: right; font-size: 12px; }
+  .hs-q { grid-column: 1 / -1; }
   .chal tr { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .chal td:first-child { flex: 0 0 100%; }
   .chal td:nth-child(2) { flex: 1; }

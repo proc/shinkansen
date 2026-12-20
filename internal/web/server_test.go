@@ -424,6 +424,57 @@ func TestAnalyticsEndpoint(t *testing.T) {
 	resp.Body.Close()
 }
 
+// The history page lists every bot's games together, paged and filtered.
+func TestAllHistoryEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	srv, c := newTestServer(t, dir)
+	if code, _ := call(t, c, "GET", srv.URL+"/api/history", "", false); code != 401 {
+		t.Fatalf("history before login: %d, want 401", code)
+	}
+	if code, _ := call(t, c, "POST", srv.URL+"/api/login", `{"username":"admin","password":"correct-horse"}`, true); code != 200 {
+		t.Fatal("login")
+	}
+	for _, n := range []string{"A", "B"} {
+		if code, _ := call(t, c, "POST", srv.URL+"/api/bots", `{"name":"`+n+`"}`, true); code != 201 {
+			t.Fatalf("create bot %s", n)
+		}
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i, r := range []struct{ bot, result string }{{"a", "win"}, {"b", "loss"}, {"a", "draw"}} {
+		if err := st.AppendHistory(r.bot, bot.GameRecord{ID: fmt.Sprintf("g%d", i), Opponent: "x", Color: "white", Result: r.result, Speed: "blitz", EndedAt: now.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]string{
+		"":                   "a:g2 b:g1 a:g0 /3",
+		"?bot=a":             "a:g2 a:g0 /2",
+		"?result=loss":       "b:g1 /1",
+		"?limit=1&offset=1":  "b:g1 /3",
+		"?limit=0&offset=-5": "a:g2 b:g1 a:g0 /3",
+		"?q=nobody":          "/0",
+	} {
+		code, out := call(t, c, "GET", srv.URL+"/api/history"+q, "", false)
+		got := ""
+		list, _ := out["games"].([]any)
+		for _, g := range list {
+			m := g.(map[string]any)
+			got += fmt.Sprintf("%v:%v ", m["bot"], m["id"])
+		}
+		if got += fmt.Sprintf("/%v", out["total"]); code != 200 || got != want {
+			t.Errorf("history%s: %d %q, want %q", q, code, got, want)
+		}
+	}
+	resp, err := c.Get(srv.URL + "/history")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("history page: %v %v", err, resp)
+	}
+	resp.Body.Close()
+}
+
 func TestGameLogEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
