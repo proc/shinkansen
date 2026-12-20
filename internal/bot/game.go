@@ -627,11 +627,16 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 			g.trace.plies[n-1].LagMs = &v
 		}
 	}
-	g.mu.Lock()
-	g.livePos = nil
+	var live *chess.Position
 	if g.board != nil {
-		g.livePos = g.board.Position()
+		live = g.board.Position()
+		// A Position caches its legal moves on the first ValidMoves call.
+		// Make that call before sharing it with pollEngineStats: from then
+		// on both goroutines only read it.
+		live.ValidMoves()
 	}
+	g.mu.Lock()
+	g.livePos = live
 	g.mu.Unlock()
 	// Log the opponent's move (our own moves are logged with engine stats).
 	if n := len(moves); prevMoves > 0 && n == prevMoves+1 && g.plyIsWhite(n-1) != (g.me == "white") {
@@ -899,6 +904,7 @@ func (g *gameRunner) recordMoveInfo(res *engine.Result) {
 			// The move's info has only the search figures: keep what the
 			// poller adds (pollEngineStats), or the card loses them until
 			// its next change.
+			st.keepEval(v.Live)
 			if v.Live != nil {
 				st.Threads, st.Telemetry = v.Live.Threads, v.Live.Telemetry
 			}
@@ -1014,6 +1020,9 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 			continue
 		}
 		st.Threads = threads
+		g.mu.Lock()
+		st.keepEval(g.view_.Live)
+		g.mu.Unlock()
 		// Compare with what the card shows, not with what this loop sent
 		// last: the view is also written after each move (recordMoveInfo).
 		g.mu.Lock()
@@ -1053,6 +1062,20 @@ func statsFrom(in engine.Info, mode string, pos *chess.Position, prefix []string
 	}
 	st.PV = san
 	return st
+}
+
+// keepEval fills in the last known eval, with the depth and line it came
+// from, when a search has not reported a score yet. Engines report depth and
+// nodes before their first score, and without this the eval blinks out at the
+// start of every search.
+func (st *EngineStats) keepEval(prev *EngineStats) {
+	if st.Eval != "" || prev == nil || prev.Eval == "" {
+		return
+	}
+	st.Eval, st.Depth, st.SelDepth = prev.Eval, prev.Depth, prev.SelDepth
+	if len(st.PV) == 0 {
+		st.PV = prev.PV
+	}
 }
 
 // liveTelemetry is the telemetry the game view shows now.

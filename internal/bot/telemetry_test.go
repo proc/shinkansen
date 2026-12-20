@@ -45,3 +45,28 @@ func TestGameViewClockAge(t *testing.T) {
 		t.Fatal("clock age without a report")
 	}
 }
+
+// Engines send depth and nodes before a search's first score: the eval must
+// stay up until there is a new one, then give way to it.
+func TestEvalKeptUntilNextScore(t *testing.T) {
+	last := statsFrom(engine.Info{Depth: 24, Nodes: 9000, Score: &engine.Score{CP: 35}, PV: []string{"e2e4"}}, "idle", nil, nil)
+	early := statsFrom(engine.Info{Depth: 1, Nodes: 20}, "thinking", nil, nil)
+	early.keepEval(last)
+	if early.Eval == "" || early.Eval != last.Eval || early.Depth != 24 || len(early.PV) != 1 {
+		t.Fatalf("eval dropped before the first score: %+v", early)
+	}
+	if early.Mode != "thinking" || early.Nodes != 20 {
+		t.Fatalf("the new search's own figures were lost: %+v", early)
+	}
+	next := statsFrom(engine.Info{Depth: 2, Nodes: 50, Score: &engine.Score{CP: -10}}, "thinking", nil, nil)
+	want := next.Eval
+	next.keepEval(early)
+	if next.Eval != want || next.Depth != 2 {
+		t.Fatalf("a new score was overridden: %+v", next)
+	}
+	first := statsFrom(engine.Info{Depth: 1}, "thinking", nil, nil)
+	first.keepEval(nil)
+	if first.Eval != "" || first.Depth != 1 {
+		t.Fatalf("eval from nowhere: %+v", first)
+	}
+}
