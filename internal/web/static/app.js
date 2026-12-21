@@ -2779,8 +2779,8 @@ function notifyNewGames() {
 }
 
 // ---------- game sounds ----------
-// Short tones made with the Web Audio API (no sound files): a game starting,
-// moves (a lower knock for captures), and the end of a game, by result. A
+// Made with the Web Audio API (no sound files): a game starting, moves
+// (a double knock for captures), and the end of a game, by result. A
 // per-browser choice kept in localStorage, off by default. Browsers keep
 // audio muted until the page has been clicked, so the context is created on
 // the toggle and resumed on the first click after a reload.
@@ -2810,30 +2810,76 @@ function toggleSound() {
   playSound('start');
 }
 
-// tone plays one note: freq in Hz (or [from, to] for a sweep), starting
-// `at` seconds from now, lasting `dur` seconds.
-function tone(ctx, freq, at, dur, { type = 'sine', vol = 0.18 } = {}) {
-  const t = ctx.currentTime + at;
-  const o = ctx.createOscillator(), g = ctx.createGain();
-  o.type = type;
-  const [f0, f1] = Array.isArray(freq) ? freq : [freq, freq];
-  o.frequency.setValueAtTime(f0, t);
-  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  o.connect(g).connect(ctx.destination);
-  o.start(t); o.stop(t + dur + 0.02);
+// The sounds are modelled on real ones: a move is a piece set down on a
+// wooden board, a capture is one piece knocking another before it lands, and
+// the start and end of a game are soft chimes.
+
+// A short stretch of white noise, the raw material of a knock's contact click.
+let noiseBuf = null;
+function noise(ctx) {
+  if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
+    noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.25), ctx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return noiseBuf;
 }
 
+// knock is wood on wood, `at` seconds from now: the click of the contact (a
+// burst of filtered noise) and the board ringing under it (a few damped
+// modes, each dropping in pitch as it dies, the low ones lasting longest).
+// pitch scales it all (smaller is a heavier piece), click is how hard the
+// contact is.
+function knock(ctx, at, { pitch = 1, vol = 0.5, click = 1 } = {}) {
+  const t = ctx.currentTime + at;
+  const out = ctx.createGain();
+  out.gain.value = vol;
+  out.connect(ctx.destination);
+  const n = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), ng = ctx.createGain();
+  n.buffer = noise(ctx);
+  bp.type = 'bandpass'; bp.frequency.value = 2400 * pitch; bp.Q.value = 0.9;
+  ng.gain.setValueAtTime(0.55 * click, t);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.028);
+  n.connect(bp).connect(ng).connect(out);
+  n.start(t, Math.random() * 0.15, 0.05);
+  for (const [f, gain, dur] of [[165, 0.7, 0.1], [395, 0.38, 0.055], [930, 0.14, 0.028]]) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(f * pitch * 1.3, t);
+    o.frequency.exponentialRampToValueAtTime(f * pitch, t + 0.018);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.0015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(out);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+}
+
+// chime is one struck note, like a soft bell: the note and a few overtones,
+// the higher ones quieter and gone sooner.
+function chime(ctx, freq, at, dur, vol = 0.11) {
+  const t = ctx.currentTime + at;
+  [[1, 1], [2, 0.3], [3, 0.1], [4.2, 0.04]].forEach(([mult, gain], i) => {
+    const o = ctx.createOscillator(), g = ctx.createGain(), d = dur / (1 + i * 0.7);
+    o.frequency.value = freq * mult;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol * gain, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + d + 0.02);
+  });
+}
+
+// No two moves sound quite the same.
+const vary = (x) => x * (0.94 + Math.random() * 0.12);
+
 const SOUNDS = {
-  start: (c) => { tone(c, 660, 0, 0.12); tone(c, 880, 0.11, 0.2); },
-  move: (c) => { tone(c, [520, 260], 0, 0.06, { type: 'triangle', vol: 0.25 }); },
-  capture: (c) => { tone(c, [360, 140], 0, 0.09, { type: 'triangle', vol: 0.32 }); tone(c, [900, 400], 0, 0.03, { type: 'square', vol: 0.04 }); },
-  win: (c) => { tone(c, 523, 0, 0.14); tone(c, 659, 0.12, 0.14); tone(c, 784, 0.24, 0.14); tone(c, 1047, 0.36, 0.35); },
-  loss: (c) => { tone(c, 440, 0, 0.18); tone(c, 370, 0.16, 0.18); tone(c, 294, 0.32, 0.4); },
-  draw: (c) => { tone(c, 587, 0, 0.18); tone(c, 587, 0.2, 0.3); },
-  aborted: (c) => { tone(c, 392, 0, 0.12, { vol: 0.1 }); },
+  start: (c) => { chime(c, 784, 0, 0.5); chime(c, 1047, 0.1, 0.8); },
+  move: (c) => { knock(c, 0, { pitch: vary(1) }); },
+  capture: (c) => { knock(c, 0, { pitch: vary(1.35), vol: 0.4, click: 1.5 }); knock(c, 0.045, { pitch: vary(0.85), vol: 0.65, click: 1.2 }); },
+  win: (c) => { chime(c, 523, 0, 0.5); chime(c, 659, 0.13, 0.5); chime(c, 784, 0.26, 0.6); chime(c, 1047, 0.39, 1.1); },
+  loss: (c) => { chime(c, 440, 0, 0.6); chime(c, 349, 0.2, 0.7); chime(c, 294, 0.4, 1.2); },
+  draw: (c) => { chime(c, 587, 0, 0.6); chime(c, 587, 0.22, 1); },
+  aborted: (c) => { chime(c, 392, 0, 0.5, 0.07); },
 };
 
 function playSound(name) {
