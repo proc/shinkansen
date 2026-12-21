@@ -61,7 +61,14 @@ func (m *matchmaker) tick(ctx context.Context, cfg *config.Config) {
 	}
 	serverFull := b.slots.full()
 	b.mu.Lock()
-	nGames := len(b.games)
+	// Arena games count toward the limits (busy, serverFull) but are not
+	// waited for: the bot keeps challenging while it plays in an arena.
+	nGames := 0
+	for _, g := range b.games {
+		if !g.arena {
+			nGames++
+		}
+	}
 	busy := b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.starting()
 	nOut := 0
 	for _, o := range b.outgoing {

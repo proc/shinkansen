@@ -20,7 +20,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.16.0"
+const Version = "1.16.1"
 
 type Bot struct {
 	id  string
@@ -70,7 +70,7 @@ type Bot struct {
 	mm          *matchmaker
 	tourneys    *tourneys
 	engineName  string
-	lastGameEnd time.Time
+	lastGameEnd time.Time // when a game other than an arena game last ended
 	accepting   map[string]bool
 	// mmReserving counts matchmaking challenges being sent: they hold a
 	// game slot from before the request until they are tracked in outgoing.
@@ -379,7 +379,7 @@ func (b *Bot) handleEvent(ctx context.Context, ev *lichess.Event) {
 		}
 	case "gameStart":
 		if ev.Game != nil {
-			b.startGame(ctx, ev.Game.GameIDOrID(), ev.Game.Speed == "correspondence")
+			b.startGame(ctx, ev.Game.GameIDOrID(), ev.Game.Speed == "correspondence", ev.Game.Source == "arena")
 		}
 	case "gameFinish":
 		// The game stream reports the result; nothing to do here.
@@ -975,7 +975,7 @@ func (b *Bot) resumeOngoing(ctx context.Context) {
 			continue // check-ins will pick it up
 		}
 		b.logf("info", "Resuming game %s vs %s", g.GameIDOrID(), g.Opponent.Username)
-		b.startGame(ctx, g.GameIDOrID(), corr)
+		b.startGame(ctx, g.GameIDOrID(), corr, g.Source == "arena")
 	}
 }
 
@@ -998,7 +998,7 @@ func (b *Bot) checkinCorrespondence(ctx context.Context) {
 			if running || full {
 				return false
 			}
-			b.startGame(ctx, id, true)
+			b.startGame(ctx, id, true, false)
 			return true
 		})
 	}
@@ -1006,7 +1006,9 @@ func (b *Bot) checkinCorrespondence(ctx context.Context) {
 
 // ---- games ----
 
-func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
+// arena marks a game lichess paired in an arena: matchmaking does not wait
+// for it (see matchmaker.tick), though it counts toward the game limits.
+func (b *Bot) startGame(ctx context.Context, id string, correspondence, arena bool) {
 	b.mu.Lock()
 	// The challenge that led to this game no longer holds a slot of its own:
 	// release it in the same step the game takes one, so the count never dips.
@@ -1018,6 +1020,7 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
 		return
 	}
 	g := newGameRunner(b, id)
+	g.arena = arena
 	b.games[id] = g
 	b.mu.Unlock()
 	b.publishState()
@@ -1028,7 +1031,9 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence bool) {
 		g.run(ctx)
 		b.mu.Lock()
 		delete(b.games, id)
-		b.lastGameEnd = time.Now()
+		if !arena {
+			b.lastGameEnd = time.Now()
+		}
 		b.mu.Unlock()
 		b.publishState()
 	}()

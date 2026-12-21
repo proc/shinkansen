@@ -26,6 +26,9 @@ type gameRunner struct {
 	b    *Bot
 	id   string
 	done chan struct{}
+	// arena: lichess paired this game in an arena. Set before the game is
+	// added to Bot.games, never changed.
+	arena bool
 
 	mu    sync.Mutex
 	full  *lichess.GameFull
