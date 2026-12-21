@@ -134,13 +134,21 @@ textarea { resize: vertical; }
 .topbar .subtle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .conn.ok::before { content: "●"; color: var(--green); margin-right: 4px; }
 .conn.bad::before { content: "●"; color: var(--red); margin-right: 4px; }
-.sidebar { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 12px 8px; }
+.sidebar { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 12px 8px 0; display: flex; flex-direction: column; }
+.sidebar > * { flex: none; }
 .sidebar .botitem { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 6px; cursor: pointer; }
 .sidebar .botitem:hover { background: var(--panel2); }
 .sidebar .botitem.active { background: var(--panel2); box-shadow: inset 3px 0 0 var(--accent); }
 .sidebar .botitem .meta { font-size: 12px; color: var(--muted); }
-.sidebar .new { width: 100%; margin-top: 10px; }
-.sidebar .new + .new { margin-top: 6px; }
+/* Sidebar actions are rows of the list, not boxed buttons: the icon sits
+   under the status dots and the label under the bot names. */
+.sidebar .side-act { width: 100%; justify-content: flex-start; gap: 10px; padding: 8px 9px; border-radius: 6px; background: none; border-color: transparent; color: var(--muted); font-size: inherit; }
+.sidebar .side-act:hover { background: var(--panel2); color: var(--text); border-color: transparent; }
+.sidebar .side-act.danger { color: var(--red); }
+.sidebar .side-act .i { width: 14px; height: 14px; margin: 0 -3px 0 -2px; flex: none; }
+.sidebar #newBot { margin-bottom: 12px; }
+/* Stop all stays at the foot of the pane, however long the list. */
+.sidebar .side-foot { margin-top: auto; position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); margin-inline: -8px; padding: 6px 8px; }
 .sidebar .bi-text { flex: 1; min-width: 0; }
 .sidebar .bi-name, .sidebar .botitem .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .bi-acts { display: flex; gap: 2px; flex: none; }
@@ -582,7 +590,7 @@ button, a, label, summary, .botitem, .fp-row { touch-action: manipulation; }
   .drawer-open .drawer-bg { opacity: 1; visibility: visible; }
   .side-info { display: block; padding: 0 10px 12px; font-size: 12.5px; }
   .sidebar .bi-acts button { width: 40px; height: 40px; }
-  .sidebar .new { min-height: 40px; }
+  .sidebar .side-act { min-height: 40px; }
 
   .main { padding: 14px 12px 32px; }
   .an-body { padding: 12px 12px 32px; }

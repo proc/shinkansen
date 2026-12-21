@@ -717,7 +717,7 @@ function renderSidebar() {
           ${b.status === 'stopping' && !b.quitting && !isSolo ? 'disabled' : ''}><span class="i letter" aria-hidden="true">S</span></button>
       </div>
     </div>`;
-  }).join('') + `<button class="new" id="newBot">${ic('plus')}New bot</button>${stopAllHTML()}`);
+  }).join('') + `<button class="side-act" id="newBot">${ic('plus')}New bot</button>${stopAllHTML()}`);
   $$('.botitem', el).forEach((n) => n.onclick = () => { setDrawer(false); selectBot(n.dataset.id); });
   $$('[data-bact]', el).forEach((btn) => btn.onclick = (ev) => {
     ev.stopPropagation();
@@ -742,10 +742,10 @@ const canStop = (b) => (b.status === 'running' || b.status === 'starting') && !b
 function stopAllHTML() {
   if (S.bots.length < 2) return '';
   if (S.bots.some(canStop)) {
-    return `<button class="new" id="stopAll" data-force="" title="Take no new games; each bot quits once its running games finish">${ic('square')}Stop all bots</button>`;
+    return `<div class="side-foot"><button class="side-act" id="stopAll" data-force="" title="Take no new games; each bot quits once its running games finish">${ic('square')}Stop all bots</button></div>`;
   }
   if (S.bots.some((b) => b.status === 'stopping')) {
-    return `<button class="new danger" id="stopAll" data-force="1" title="Disconnect every bot now; games continue on lichess and resume on next start">${ic('power')}Force stop all bots</button>`;
+    return `<div class="side-foot"><button class="side-act danger" id="stopAll" data-force="1" title="Disconnect every bot now; games continue on lichess and resume on next start">${ic('power')}Force stop all bots</button></div>`;
   }
   return '';
 }
