@@ -2779,8 +2779,9 @@ function notifyNewGames() {
 }
 
 // ---------- game sounds ----------
-// Made with the Web Audio API (no sound files): a game starting, moves
-// (a double knock for captures), and the end of a game, by result. A
+// A game starting, moves, captures, and the end of a game, by result. Moves,
+// captures and the start are recordings (static/sounds, from Lichess); the
+// end-of-game chimes are made with the Web Audio API. A
 // per-browser choice kept in localStorage, off by default. Browsers keep
 // audio muted until the page has been clicked, so the context is created on
 // the toggle and resumed on the first click after a reload.
@@ -2796,6 +2797,7 @@ function audio() {
     audioCtx = new AC();
   }
   if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  for (const name of SAMPLES) sample(audioCtx, name);
   return audioCtx;
 }
 document.addEventListener('pointerdown', () => { if (soundOn()) audio(); });
@@ -2810,48 +2812,34 @@ function toggleSound() {
   playSound('start');
 }
 
-// The sounds are modelled on real ones: a move is a piece set down on a
-// wooden board, a capture is one piece knocking another before it lands, and
-// the start and end of a game are soft chimes.
-
-// A short stretch of white noise, the raw material of a knock's contact click.
-let noiseBuf = null;
-function noise(ctx) {
-  if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
-    noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.25), ctx.sampleRate);
-    const d = noiseBuf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+// Recorded sounds, by file name in static/sounds. Each is fetched and decoded
+// once, the first time sound is on, so the first move doesn't wait for it.
+const SAMPLES = ['Move', 'Capture', 'GenericNotify'];
+const sampleBufs = new Map(); // name -> Promise of an AudioBuffer (null if it failed)
+function sample(ctx, name) {
+  if (!sampleBufs.has(name)) {
+    sampleBufs.set(name, fetch(`/static/sounds/${name}.mp3`)
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.statusText))))
+      // The callback form too: older Safari has no promise from decodeAudioData.
+      .then((b) => new Promise((ok, bad) => { const p = ctx.decodeAudioData(b, ok, bad); if (p) p.then(ok, bad); }))
+      .catch(() => { sampleBufs.delete(name); return null; }));
   }
-  return noiseBuf;
+  return sampleBufs.get(name);
 }
 
-// knock is wood on wood, `at` seconds from now: the click of the contact (a
-// burst of filtered noise, most of the sound) and the board answering it
-// briefly (a few damped modes, kept high and short so it clicks, not thuds).
-// pitch scales it all (smaller is a heavier piece), click is how hard the
-// contact is.
-function knock(ctx, at, { pitch = 1, vol = 0.5, click = 1 } = {}) {
-  const t = ctx.currentTime + at;
-  const out = ctx.createGain();
-  out.gain.value = vol;
-  out.connect(ctx.destination);
-  const n = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), ng = ctx.createGain();
-  n.buffer = noise(ctx);
-  bp.type = 'bandpass'; bp.frequency.value = 3800 * pitch; bp.Q.value = 0.8;
-  ng.gain.setValueAtTime(0.95 * click, t);
-  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
-  n.connect(bp).connect(ng).connect(out);
-  n.start(t, Math.random() * 0.15, 0.05);
-  for (const [f, gain, dur] of [[330, 0.22, 0.032], [790, 0.3, 0.026], [1850, 0.22, 0.016]]) {
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.setValueAtTime(f * pitch * 1.3, t);
-    o.frequency.exponentialRampToValueAtTime(f * pitch, t + 0.01);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.0015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(out);
-    o.start(t); o.stop(t + dur + 0.02);
-  }
+// play starts a recording as soon as it is decoded, unless that took so long
+// the sound would come late. rate nudges the pitch.
+function play(ctx, name, { vol = 0.9, rate = 1 } = {}) {
+  const asked = Date.now();
+  sample(ctx, name).then((buf) => {
+    if (!buf || Date.now() - asked > 1500) return;
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    g.gain.value = vol;
+    src.connect(g).connect(ctx.destination);
+    src.start();
+  });
 }
 
 // chime is one struck note, like a soft bell: the note and a few overtones,
@@ -2870,12 +2858,12 @@ function chime(ctx, freq, at, dur, vol = 0.11) {
 }
 
 // No two moves sound quite the same.
-const vary = (x) => x * (0.94 + Math.random() * 0.12);
+const vary = (x) => x * (0.97 + Math.random() * 0.06);
 
 const SOUNDS = {
-  start: (c) => { chime(c, 784, 0, 0.5); chime(c, 1047, 0.1, 0.8); },
-  move: (c) => { knock(c, 0, { pitch: vary(1) }); },
-  capture: (c) => { knock(c, 0, { pitch: vary(1.35), vol: 0.4, click: 1.5 }); knock(c, 0.04, { pitch: vary(0.92), vol: 0.6, click: 1.2 }); },
+  start: (c) => { play(c, 'GenericNotify'); },
+  move: (c) => { play(c, 'Move', { rate: vary(1) }); },
+  capture: (c) => { play(c, 'Capture', { rate: vary(1) }); },
   win: (c) => { chime(c, 523, 0, 0.5); chime(c, 659, 0.13, 0.5); chime(c, 784, 0.26, 0.6); chime(c, 1047, 0.39, 1.1); },
   loss: (c) => { chime(c, 440, 0, 0.6); chime(c, 349, 0.2, 0.7); chime(c, 294, 0.4, 1.2); },
   draw: (c) => { chime(c, 587, 0, 0.6); chime(c, 587, 0.22, 1); },
