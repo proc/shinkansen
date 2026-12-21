@@ -123,7 +123,7 @@ const CUSTOM_COLORS = [
 ];
 // Board styles ([data-bstyle] in app.css); '' is the base theme's own.
 const BOARD_STYLES = [['', 'As in the base theme'], ['plain', 'Plain'], ['wood', 'Wood'], ['marble', 'Marble'], ['gloss', 'Glossy'],
-  ['glow', 'Spotlight'], ['paper', 'Paper'], ['metal', 'Brushed metal']];
+  ['glow', 'Spotlight'], ['paper', 'Paper'], ['metal', 'Brushed metal'], ['blossom', 'Blossom']];
 // theme.js (in <head>) has already put the saved theme on the page; it reads
 // and applies the choice, here it is checked against the list and changed.
 const themePref = () => { const p = Theme.pref(); return p === 'auto' || p === 'custom' || THEMES.some((t) => t[0] === p) ? p : 'midnight'; };
