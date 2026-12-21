@@ -113,19 +113,40 @@ const THEMES = [
   ['daylight', 'Daylight', 'light'], ['latte', 'Catppuccin Latte', 'light'], ['solarized-light', 'Solarized Light', 'light'],
   ['gruvbox-light', 'Gruvbox Light', 'light'], ['sakura', 'Sakura', 'light'],
 ];
-const sysLight = window.matchMedia('(prefers-color-scheme: light)');
-const themePref = () => { const p = localStorage.getItem('theme'); return p === 'auto' || THEMES.some((t) => t[0] === p) ? p : 'midnight'; };
-const themeId = () => { const p = themePref(); return p === 'auto' ? (sysLight.matches ? 'daylight' : 'midnight') : p; };
+// The colours a custom theme may change (Theme.VARS, in theme.js), as the
+// editor names them.
+const CUSTOM_COLORS = [
+  ['--bg', 'Background'], ['--panel', 'Panels'], ['--panel2', 'Raised surfaces'], ['--line', 'Borders'],
+  ['--text', 'Text'], ['--muted', 'Muted text'], ['--accent', 'Accent'],
+  ['--green', 'Wins, running'], ['--red', 'Losses, errors'], ['--yellow', 'Draws, warnings'],
+  ['--sq-light', 'Light squares'], ['--sq-dark', 'Dark squares'], ['--hl-light', 'Last move, light'], ['--hl-dark', 'Last move, dark'],
+];
+// Board styles ([data-bstyle] in app.css); '' is the base theme's own.
+const BOARD_STYLES = [['', 'As in the base theme'], ['plain', 'Plain'], ['wood', 'Wood'], ['marble', 'Marble'], ['gloss', 'Glossy'],
+  ['glow', 'Spotlight'], ['paper', 'Paper'], ['metal', 'Brushed metal']];
+// theme.js (in <head>) has already put the saved theme on the page; it reads
+// and applies the choice, here it is checked against the list and changed.
+const themePref = () => { const p = Theme.pref(); return p === 'auto' || p === 'custom' || THEMES.some((t) => t[0] === p) ? p : 'midnight'; };
 function applyTheme() {
-  document.documentElement.dataset.theme = themeId();
+  Theme.apply();
   // The browser's own chrome (mobile address bar) takes the top bar's colour.
   const meta = document.querySelector('meta[name=theme-color]');
   if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
 }
 applyTheme();
-sysLight.addEventListener('change', () => { if (themePref() === 'auto') applyTheme(); });
+Theme.sysLight.addEventListener('change', () => { if (themePref() === 'auto') applyTheme(); });
 // Another tab changed it: follow.
-window.addEventListener('storage', (e) => { if (e.key === 'theme') applyTheme(); });
+window.addEventListener('storage', (e) => { if (e.key === 'theme' || e.key === 'themeCustom') applyTheme(); });
+// A theme's own colours, read from app.css through an element that wears it.
+function themeColors(id) {
+  const el = document.createElement('i');
+  el.hidden = true; el.dataset.theme = id;
+  document.body.appendChild(el);
+  const cs = getComputedStyle(el), out = {};
+  for (const v of Theme.VARS) out[v] = cs.getPropertyValue(v).trim();
+  el.remove();
+  return out;
+}
 
 function themeModal() {
   const preview = '<span class="th-side"><i></i><i></i><i></i></span><span class="th-main"><span class="th-board"></span><span class="th-lines"><i></i><i></i><i></i></span></span>';
@@ -138,12 +159,67 @@ function themeModal() {
     <div class="theme-grid">${THEMES.filter((t) => t[2]).map(card).join('')}</div>
     <div class="theme-group">Automatic</div>
     <div class="theme-grid">${auto}</div>
-    <div class="buttons"><button data-close>Done</button></div>`, (m) => {
+    <div class="theme-group">Your own</div>
+    <div class="theme-grid">
+      <button type="button" class="theme-card" data-pick="custom"><span class="th-prev">${preview}</span><span class="th-name">Custom${ic('check')}</span></button>
+      <button type="button" class="theme-card cz-open" id="czOpen">${ic('palette')}Customize…</button>
+    </div>
+    <div class="buttons"><button data-close>Done</button></div>`, (m, close) => {
     $('.modal', m).classList.add('wide');
+    // The custom card wears the custom theme: its base, then the changes.
+    const cc = $('[data-pick=custom]', m), c = Theme.custom();
+    cc.dataset.theme = c.base; Theme.paint(cc, c);
     const mark = () => $$('[data-pick]', m).forEach((n) => n.setAttribute('aria-pressed', String(n.dataset.pick === themePref())));
     $$('[data-pick]', m).forEach((n) => n.onclick = () => { localStorage.setItem('theme', n.dataset.pick); applyTheme(); mark(); });
+    $('#czOpen', m).onclick = () => { close(); customizeModal(); };
     mark();
     const cur = $('[aria-pressed=true]', m); if (cur && !isTouch()) cur.focus();
+  });
+}
+
+// The editor of the custom theme: a theme to start from, the colours changed
+// on top of it, and a board style. Every change is saved and applied at
+// once, so the page behind the dialog is the preview.
+function customizeModal() {
+  // First time: start from the theme in use, so opening the editor changes
+  // nothing on screen.
+  const c = Theme.custom();
+  if (themePref() !== 'custom' && !localStorage.getItem('themeCustom')) c.base = document.documentElement.dataset.theme;
+  if (!THEMES.some((t) => t[0] === c.base)) c.base = 'midnight';
+  const save = () => { localStorage.setItem('themeCustom', JSON.stringify(c)); localStorage.setItem('theme', 'custom'); applyTheme(); };
+  save();
+  const opt = (cur) => ([v, name]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(name)}</option>`;
+  modal(`<h2>Customize theme</h2>
+    <div class="cz">
+      <div class="cz-side"><div class="th-board cz-board"></div><div class="help">Changes apply as you make them, and are kept in this browser.</div></div>
+      <div>
+        <div class="cz-fields">
+          <div><label for="czBase">Start from</label><select id="czBase">${THEMES.map(opt(c.base)).join('')}</select></div>
+          <div><label for="czBoard">Board style</label><select id="czBoard">${BOARD_STYLES.map(opt(c.board)).join('')}</select></div>
+        </div>
+        <div class="cz-colors">${CUSTOM_COLORS.map(([v, name]) => `<div class="cz-color" data-var="${v}"><input type="color" id="cz${v}" aria-label="${esc(name)}"><span>${esc(name)}</span><button type="button" title="Back to the base theme's colour" aria-label="Reset ${esc(name)}">${ic('rotate-ccw')}</button></div>`).join('')}</div>
+      </div>
+    </div>
+    <div class="buttons"><button class="cz-reset" id="czReset">${ic('rotate-ccw')}Reset colours</button><button id="czBack">All themes</button><button class="primary" data-close>Done</button></div>`, (m, close) => {
+    $('.modal', m).classList.add('wide');
+    let base = themeColors(c.base);
+    // Each field shows the colour in effect; the changed ones are marked and
+    // can go back to the base theme's.
+    const sync = () => $$('.cz-color', m).forEach((row) => {
+      const v = row.dataset.var;
+      $('input', row).value = c.vars[v] || base[v];
+      row.classList.toggle('changed', !!c.vars[v]);
+    });
+    $$('.cz-color', m).forEach((row) => {
+      const v = row.dataset.var;
+      $('input', row).oninput = (e) => { c.vars[v] = e.target.value; row.classList.add('changed'); save(); };
+      $('button', row).onclick = () => { delete c.vars[v]; save(); sync(); };
+    });
+    $('#czBase', m).onchange = (e) => { c.base = e.target.value; save(); base = themeColors(c.base); sync(); };
+    $('#czBoard', m).onchange = (e) => { c.board = e.target.value; save(); };
+    $('#czReset', m).onclick = () => { c.vars = {}; save(); sync(); };
+    $('#czBack', m).onclick = () => { close(); themeModal(); };
+    sync();
   });
 }
 

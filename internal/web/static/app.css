@@ -148,6 +148,51 @@
   --green: #2c8a5e; --red: #cf3b3b; --yellow: #a8690a; --bot: #9a45b5;
   --sq-light: #f7e3e6; --sq-dark: #c98aa0; --hl-light: #f3e394; --hl-dark: #d6b07c;
 }
+/* ---- board styles ----
+   What makes a board more than two flat colours: --sq-fx is drawn on every
+   square (a gradient), --board-fx once over the whole board (a texture or
+   lighting). Each theme has a style of its own; a custom theme can pick
+   another with data-bstyle, which wins over the theme's (two attributes).
+   Every theme is in one of the lists, the plain ones too: a theme scoped to
+   an element (the picker's cards) must not inherit the page's style. The
+   textures are SVG noise, tinted and cut to streaks by a colour matrix. */
+:root {
+  --tx-wood: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='480'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006 0.11' numOctaves='3' seed='11'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.12 0 0 0 0 0.03 1.5 0 0 0 -0.5'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)'/%3E%3C/svg%3E");
+  --tx-marble: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='480'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='turbulence' baseFrequency='0.007' numOctaves='5' seed='4'/%3E%3CfeColorMatrix values='0 0 0 0 0.1 0 0 0 0 0.11 0 0 0 0 0.14 -2.4 0 0 0 0.55'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)'/%3E%3C/svg%3E");
+  --tx-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' seed='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.15 0 0 0 0 0.12 0 0 0 0 0.1 0.55 0 0 0 -0.19'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)'/%3E%3C/svg%3E");
+}
+:root, [data-theme="midnight"], [data-theme="nord"], [data-theme="mocha"], [data-theme="solarized"], [data-theme="daylight"], [data-theme="solarized-light"],
+[data-bstyle="plain"][data-bstyle] { --sq-fx: none; --board-fx: none; }
+[data-theme="gruvbox"], [data-theme="ember"], [data-theme="gruvbox-light"],
+[data-bstyle="wood"][data-bstyle] {
+  --sq-fx: linear-gradient(to bottom, rgba(255,255,255,.07), rgba(0,0,0,.07));
+  --board-fx: var(--tx-wood) center / cover;
+}
+[data-theme="graphite"],
+[data-bstyle="marble"][data-bstyle] {
+  --sq-fx: linear-gradient(135deg, rgba(255,255,255,.14), rgba(255,255,255,0) 50%, rgba(0,0,0,.08));
+  --board-fx: var(--tx-marble) center / cover;
+}
+[data-theme="dracula"], [data-theme="dr-yellow"], [data-theme="neon"],
+[data-bstyle="gloss"][data-bstyle] {
+  --sq-fx: linear-gradient(135deg, rgba(255,255,255,.26), rgba(255,255,255,0) 48%, rgba(0,0,0,.16));
+  --board-fx: none;
+}
+[data-theme="tokyo-night"],
+[data-bstyle="glow"][data-bstyle] {
+  --sq-fx: none;
+  --board-fx: radial-gradient(120% 120% at 25% 15%, rgba(255,255,255,.22), rgba(255,255,255,0) 55%), linear-gradient(160deg, rgba(0,0,0,0) 45%, rgba(0,0,0,.28));
+}
+[data-theme="rose-pine"], [data-theme="forest"], [data-theme="latte"], [data-theme="sakura"],
+[data-bstyle="paper"][data-bstyle] {
+  --sq-fx: none;
+  --board-fx: var(--tx-grain) 0 0 / 150px;
+}
+[data-theme="oled"], [data-theme="hayabusa"],
+[data-bstyle="metal"][data-bstyle] {
+  --sq-fx: linear-gradient(to bottom, rgba(255,255,255,.1), rgba(0,0,0,.1));
+  --board-fx: linear-gradient(115deg, rgba(255,255,255,0) 28%, rgba(255,255,255,.2) 46%, rgba(255,255,255,0) 64%), repeating-linear-gradient(90deg, rgba(255,255,255,.035) 0 1px, rgba(0,0,0,.03) 1px 3px);
+}
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); }
 a { color: var(--accent); text-decoration: none; }
@@ -358,8 +403,13 @@ tr:last-child td { border-bottom: none; }
 .game .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); aspect-ratio: 1; border-radius: 4px; overflow: hidden; user-select: none; container-type: inline-size; }
 .board .sq { aspect-ratio: 1; min-height: 0; position: relative; }
-.board .sq.l { background: var(--sq-light); } .board .sq.d { background: var(--sq-dark); }
-.board .sq.hl.l { background: var(--hl-light); } .board .sq.hl.d { background: var(--hl-dark); }
+.board .sq { background-image: var(--sq-fx); }
+.board .sq.l { background-color: var(--sq-light); } .board .sq.d { background-color: var(--sq-dark); }
+.board .sq.hl.l { background-color: var(--hl-light); } .board .sq.hl.d { background-color: var(--hl-dark); }
+/* The board's texture (see "board styles"): one sheet over all the squares,
+   under the pieces and the coordinates. */
+.board { position: relative; }
+.board:not(.tv-nofen)::after, .th-board::after { content: ""; position: absolute; inset: 0; background: var(--board-fx); pointer-events: none; }
 .board .pc { position: absolute; inset: 0; background: center / 94% no-repeat; z-index: 1; will-change: transform; }
 .board .pc.moving { z-index: 3; }
 /* head-to-head table: opponent above, us below, as on the board */
@@ -486,7 +536,7 @@ details.section > .body { padding: 0 16px 16px; }
 .th-side i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .th-side i:first-child { background: var(--green); } .th-side i:nth-child(2) { background: var(--red); } .th-side i:nth-child(3) { background: var(--yellow); }
 .th-main { display: flex; align-items: center; gap: 8px; padding: 0 9px; min-width: 0; }
-.th-board { flex: none; width: 48px; height: 48px; border-radius: 3px; background: conic-gradient(var(--sq-dark) 25%, var(--sq-light) 0 50%, var(--sq-dark) 0 75%, var(--sq-light) 0) 0 0 / 50% 50%; }
+.th-board { flex: none; width: 48px; height: 48px; border-radius: 3px; position: relative; overflow: hidden; background: var(--sq-fx) 0 0 / 25% 25%, conic-gradient(var(--sq-dark) 25%, var(--sq-light) 0 50%, var(--sq-dark) 0 75%, var(--sq-light) 0) 0 0 / 50% 50%; }
 .th-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .th-lines i { height: 5px; border-radius: 3px; background: var(--text); opacity: .85; }
 .th-lines i:nth-child(2) { width: 70%; background: var(--muted); opacity: 1; }
@@ -497,6 +547,28 @@ details.section > .body { padding: 0 16px 16px; }
 /* Match system: the dark and the light default, side by side. */
 .th-auto { grid-template-columns: 1fr 1fr; }
 .th-auto > span { display: flex; align-items: center; justify-content: center; background: var(--bg); }
+/* The way into the editor: a card like the others, without a preview. */
+.theme-card.cz-open { align-items: center; justify-content: center; gap: 8px; min-height: 108px; border-style: dashed; background: none; color: var(--muted); font-size: 12.5px; }
+.theme-card.cz-open:hover { color: var(--text); }
+.theme-card.cz-open .i { width: 20px; height: 20px; margin: 0; }
+/* customize: a sample board beside the fields. The page itself is the
+   preview for everything else, since every change applies at once. */
+.cz { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 18px; align-items: start; }
+.cz-board { width: 100%; height: auto; aspect-ratio: 1; border-radius: 4px; background-size: 12.5% 12.5%, 25% 25%; }
+.cz-side .help { margin-top: 8px; }
+.cz-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-bottom: 14px; }
+.cz-fields label { display: block; color: var(--muted); font-size: 12.5px; margin-bottom: 4px; }
+.cz-colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 12px; }
+.cz-color { display: flex; align-items: center; gap: 9px; min-height: 32px; font-size: 13px; }
+.cz-color input[type=color] { flex: none; width: 38px; height: 26px; padding: 2px; cursor: pointer; }
+.cz-color span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cz-color button { visibility: hidden; padding: 3px; background: none; border-color: transparent; color: var(--muted); min-height: 0; }
+.cz-color.changed button { visibility: visible; }
+.cz-color.changed span { color: var(--accent); }
+.cz-color button:hover { color: var(--text); border-color: var(--line); }
+.cz-color button .i { width: 13px; height: 13px; margin: 0; }
+.modal .buttons .cz-reset { margin-right: auto; }
+@media (max-width: 640px) { .cz { grid-template-columns: 1fr; } .cz-side { width: 150px; margin: 0 auto; } .cz-fields { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .theme-card { transition: none; } .theme-card:hover { transform: none; } }
 
 /* engine picker */
