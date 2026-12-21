@@ -48,6 +48,12 @@ type TimeBudget struct {
 	Fixed  bool  `json:"fixed,omitempty"`
 }
 
+// WDLReporter is implemented by engines that may send win/draw/loss
+// estimates (UCI_ShowWDL). Safe from any goroutine.
+type WDLReporter interface {
+	ShowsWDL() bool
+}
+
 // TelemetryReporter is implemented by engines that can report Telemetry.
 // Safe from any goroutine.
 type TelemetryReporter interface {

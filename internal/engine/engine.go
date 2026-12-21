@@ -42,16 +42,19 @@ func (s Score) String() string {
 }
 
 type Info struct {
-	Depth    int      `json:"depth,omitempty"`
-	SelDepth int      `json:"seldepth,omitempty"`
-	Nodes    int64    `json:"nodes,omitempty"`
-	NPS      int64    `json:"nps,omitempty"`
-	TimeMs   int64    `json:"time,omitempty"`
-	TBHits   int64    `json:"tbhits,omitempty"`
-	HashFull int      `json:"hashfull,omitempty"`
-	Score    *Score   `json:"score,omitempty"`
-	PV       []string `json:"pv,omitempty"`
-	Source   string   `json:"source,omitempty"` // engine|book|chessdb|cloud|explorer|egtb
+	Depth    int    `json:"depth,omitempty"`
+	SelDepth int    `json:"seldepth,omitempty"`
+	Nodes    int64  `json:"nodes,omitempty"`
+	NPS      int64  `json:"nps,omitempty"`
+	TimeMs   int64  `json:"time,omitempty"`
+	TBHits   int64  `json:"tbhits,omitempty"`
+	HashFull int    `json:"hashfull,omitempty"`
+	Score    *Score `json:"score,omitempty"`
+	// WDL is the engine's win/draw/loss estimate in per mille, from the same
+	// side as Score (UCI_ShowWDL); nil when the engine sends none.
+	WDL    *[3]int  `json:"wdl,omitempty"`
+	PV     []string `json:"pv,omitempty"`
+	Source string   `json:"source,omitempty"` // engine|book|chessdb|cloud|explorer|egtb
 }
 
 type Limits struct {

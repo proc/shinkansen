@@ -222,6 +222,11 @@ type EngineStats struct {
 	TBHits     int64    `json:"tbhits,omitempty"`
 	Threads    int      `json:"threads,omitempty"` // threads the engine searches with now
 	PV         []string `json:"pv,omitempty"`
+	// WDL is the engine's win/draw/loss estimate in per mille, from our
+	// side's point of view like Eval; ShowWDL, that the engine sends one
+	// (UCI_ShowWDL), so the card keeps a place for it.
+	WDL     *[3]int `json:"wdl,omitempty"`
+	ShowWDL bool    `json:"show_wdl,omitempty"`
 	// Telemetry is what the engine reports beyond standard UCI info (nil:
 	// nothing to show).
 	Telemetry *TelemetryView `json:"telemetry,omitempty"`

@@ -164,3 +164,18 @@ func TestLiveLimits(t *testing.T) {
 		t.Fatalf("movetime: %+v", l)
 	}
 }
+
+func TestParseInfoWDL(t *testing.T) {
+	e := &uciEngine{}
+	e.parseInfo("info depth 20 seldepth 28 multipv 1 score cp 35 wdl 120 820 60 nodes 1000 pv e2e4")
+	in := e.LastInfo()
+	if in.WDL == nil || *in.WDL != [3]int{120, 820, 60} || in.Score == nil || in.Score.CP != 35 {
+		t.Fatalf("wdl not parsed: %+v", in)
+	}
+	// A bound score keeps the exact score's WDL; a garbled one is dropped.
+	e.parseInfo("info depth 21 score cp 50 lowerbound wdl 200 750 50")
+	e.parseInfo("info depth 22 score cp 40 wdl 1 x")
+	if in := e.LastInfo(); in.WDL != nil {
+		t.Fatalf("garbled wdl kept: %+v", in.WDL)
+	}
+}

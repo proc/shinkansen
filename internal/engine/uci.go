@@ -30,6 +30,7 @@ type uciEngine struct {
 	iters       []Iteration     // guarded by mu; since the last go (not ponderhit)
 	searchTel   searchTelemetry // guarded by mu; likewise
 	telem       Telemetry       // guarded by mu
+	showWDL     bool            // UCI_ShowWDL is on; guarded by mu
 	smu         sync.Mutex      // serialises searches
 	pondering   bool
 	ponderKey   string
@@ -246,6 +247,23 @@ func (e *uciEngine) handshake() error {
 		}
 		e.mu.Lock()
 		e.telem.Enabled = on
+		e.mu.Unlock()
+	}
+	// Engines that can estimate win/draw/loss chances (UCI_ShowWDL) send
+	// them with every score, for the W/D/L bar: on unless the config says
+	// otherwise.
+	if o, ok := e.opts["uci_showwdl"]; ok && o.Type == "check" {
+		on := true
+		for k, v := range e.cfg.UCIOptions {
+			if strings.EqualFold(k, "uci_showwdl") {
+				on = strings.EqualFold(optionValue(v), "true")
+			}
+		}
+		if on {
+			e.setOption("UCI_ShowWDL", true)
+		}
+		e.mu.Lock()
+		e.showWDL = on
 		e.mu.Unlock()
 	}
 	return e.isReady(30 * time.Second)
@@ -590,6 +608,13 @@ func (e *uciEngine) Telemetry() Telemetry {
 	return e.telem.copy()
 }
 
+// ShowsWDL says the engine sends win/draw/loss estimates with its scores.
+func (e *uciEngine) ShowsWDL() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.showWDL
+}
+
 func (e *uciEngine) LastInfo() Info {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -643,6 +668,17 @@ func (e *uciEngine) parseInfo(line string) {
 			}
 			in.Score = s
 			hasScore = true
+		case "wdl":
+			var w [3]int
+			ok := true
+			for j := range w {
+				n, err := strconv.Atoi(next())
+				ok = ok && err == nil
+				w[j] = n
+			}
+			if ok {
+				in.WDL = &w
+			}
 		case "pv":
 			in.PV = append([]string(nil), f[i+1:]...)
 			i = len(f)
@@ -677,9 +713,12 @@ func (e *uciEngine) parseInfo(line string) {
 		e.info.HashFull = in.HashFull
 	}
 	if hasScore && in.Score.Bound == "" {
-		e.info.Score = in.Score
+		e.info.Score, e.info.WDL = in.Score, in.WDL
 	} else if hasScore && e.info.Score == nil {
-		e.info.Score = in.Score
+		e.info.Score, e.info.WDL = in.Score, in.WDL
+	}
+	if in.WDL != nil && e.info.WDL == nil {
+		e.info.WDL = in.WDL
 	}
 	if len(in.PV) > 0 {
 		e.info.PV = in.PV

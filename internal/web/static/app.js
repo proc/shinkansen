@@ -1074,7 +1074,7 @@ function gameHTML(b, g) {
   return `<div class="game">
     <div class="g-main">
     <div class="players"><span class="who">${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
-    ${board}
+    ${boardWrapHTML(g, board)}
     <div class="players"><span class="who">${playerHTML(b, '', b.username)} <span class="subtle">${g.rating || ''} (${esc(g.color)})</span></span>${materialHTML(g, myClock)}${clock(myClock)}</div>
     </div>
     <div class="g-side">
@@ -1108,7 +1108,7 @@ function gameHTML(b, g) {
 // as many columns as keep boards at 300px or more, all in one row when they
 // fit, scrolling for the rest.
 const GAME_PAD_X = 26; // card padding and border
-const GAME_PLAYERS_Y = 90; // the two player rows and card padding around the board
+const GAME_PLAYERS_Y = 102; // the two player rows, the W/D/L bar and card padding around the board
 const GAME_SIDE_W = 360; // the details column beside the board
 const GAME_GAP = 16;
 const GAME_MIN_BOARD = 300;
@@ -2977,6 +2977,33 @@ function evalFraction(st, color) {
   return 1 / (1 + Math.exp(-cp / 250));
 }
 
+// The eval bar beside the board, white's share filling from white's side.
+function evalBarHTML(g) {
+  const st = g.live, frac = evalFraction(st, g.color);
+  if (frac == null) return '<div class="eval-bar empty"></div>';
+  return `<div class="eval-bar${g.color === 'black' ? ' flip' : ''}" title="eval ${esc(st.eval)} (bot's view)"><div style="height:${(frac * 100).toFixed(1)}%"></div></div>`;
+}
+
+// The engine's win/draw/loss estimate under the board, from the bot's side
+// (the bottom of the board): only for engines with UCI_ShowWDL, and empty
+// until their first score.
+function wdlBarHTML(g) {
+  const st = g.live;
+  if (!st || !st.show_wdl) return '';
+  const w = st.wdl;
+  const sum = w ? w[0] + w[1] + w[2] : 0;
+  if (!sum) return '<div class="wdl-bar empty" title="win/draw/loss: waiting for the engine"></div>';
+  const pct = w.map((x) => x * 100 / sum);
+  const fmt = (x) => `${Math.round(x)}%`;
+  return `<div class="wdl-bar" role="img" aria-label="win ${fmt(pct[0])}, draw ${fmt(pct[1])}, loss ${fmt(pct[2])}" title="win ${fmt(pct[0])} · draw ${fmt(pct[1])} · loss ${fmt(pct[2])} (bot's view)">`
+    + `<div class="w" style="width:${pct[0].toFixed(1)}%"></div><div class="d" style="width:${pct[1].toFixed(1)}%"></div><div class="l" style="width:${pct[2].toFixed(1)}%"></div></div>`;
+}
+
+// A board with the eval bar beside it and the W/D/L bar under it.
+function boardWrapHTML(g, board) {
+  return `<div class="boardwrap">${board}${evalBarHTML(g)}${wdlBarHTML(g)}</div>`;
+}
+
 function tvTileHTML(b, g) {
   const flip = g.color === 'black';
   const moves = g.moves || [];
@@ -2988,14 +3015,11 @@ function tvTileHTML(b, g) {
   const whiteToMove = sideToMove(g) === 'w';
   const clock = (side) => { if (g.correspondence) return ''; const on = (side === 'w') === whiteToMove && g.status === 'started' && moves.length >= 2; return `<span class="clock ${on ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(clockLeft(g, side, on))}</span>`; };
   const st = g.live;
-  const frac = evalFraction(st, g.color);
-  const bar = frac == null ? '<div class="tv-eval empty"></div>'
-    : `<div class="tv-eval${flip ? ' flip' : ''}" title="eval ${esc(st.eval)} (bot's view)"><div style="height:${(frac * 100).toFixed(1)}%"></div></div>`;
   const mode = st?.mode === 'thinking' ? '<span class="estat-mode on" title="thinking">●</span>'
     : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
   return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
     <div class="players"><span class="who">${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
-    <div class="tv-boardwrap">${board}${bar}</div>
+    ${boardWrapHTML(g, board)}
     <div class="players"><span class="who">${playerHTML(b.username ? b : null, '', b.username || b.name)} <span class="subtle">${g.rating || ''}</span>${mode}</span>${materialHTML(g, myClock)}${clock(myClock)}</div>
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${tcLabel(g)} · ${esc(g.variant)}${g.rated ? '' : ' · casual'}</a>

@@ -436,14 +436,22 @@ tr.liverow td { background: #ffffff06; }
 .players .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tv-tile .clock { font-family: ui-monospace, Menlo, monospace; background: var(--panel2); padding: 2px 8px; border-radius: 4px; font-size: 15px; flex: none; }
 .tv-tile .clock.active { background: var(--accent); color: #08121f; }
-.tv-boardwrap { display: flex; gap: 6px; }
 .tv-tile .board { width: var(--tv-board); height: var(--tv-board); }
+.tv-tile .boardwrap { grid-template-columns: var(--tv-board) 6px; }
 .tv-nofen { display: flex !important; align-items: center; justify-content: center; text-align: center; background: var(--panel2); color: var(--muted); padding: 12px; }
 .tv-nofen span { font-family: ui-monospace, monospace; font-size: 12px; }
-.tv-eval { width: 6px; height: var(--tv-board); border-radius: 3px; background: #2a2a2a; display: flex; flex-direction: column-reverse; overflow: hidden; }
-.tv-eval > div { background: #eee; transition: height .4s; }
-.tv-eval.flip { flex-direction: column; }
-.tv-eval.empty { background: var(--panel2); }
+/* Board with the eval bar beside it and the W/D/L bar under it (TV and overview). */
+.boardwrap { display: grid; grid-template-columns: minmax(0, 1fr) 6px; gap: 6px; }
+.boardwrap > .board, .boardwrap > .nofen, .boardwrap > .tv-nofen { grid-column: 1; grid-row: 1; }
+.eval-bar { grid-column: 2; grid-row: 1; border-radius: 3px; background: #2a2a2a; display: flex; flex-direction: column-reverse; overflow: hidden; }
+.eval-bar > div { background: #eee; transition: height .4s; }
+.eval-bar.flip { flex-direction: column; }
+.eval-bar.empty { background: var(--panel2); }
+.wdl-bar { grid-column: 1; grid-row: 2; height: 6px; border-radius: 3px; display: flex; overflow: hidden; background: var(--panel2); }
+.wdl-bar > div { transition: width .4s; }
+.wdl-bar .w { background: var(--green); }
+.wdl-bar .d { background: var(--muted); }
+.wdl-bar .l { background: var(--red); }
 .tv-tile .info { font-size: 12px; color: var(--muted); display: flex; gap: 10px; white-space: nowrap; overflow: hidden; margin-top: 4px; width: calc(var(--tv-board) + 12px); }
 .tv-tile .info .mono { font-family: ui-monospace, Menlo, monospace; color: var(--text); }
 .tv-tile .info .opening { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

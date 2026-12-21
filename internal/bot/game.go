@@ -906,7 +906,7 @@ func (g *gameRunner) recordMoveInfo(res *engine.Result) {
 			// its next change.
 			st.keepEval(v.Live)
 			if v.Live != nil {
-				st.Threads, st.Telemetry = v.Live.Threads, v.Live.Telemetry
+				st.Threads, st.Telemetry, st.ShowWDL = v.Live.Threads, v.Live.Telemetry, v.Live.ShowWDL
 			}
 			v.Live = st
 		}
@@ -956,6 +956,10 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 		threads := 0
 		if tr, ok := eng.(engine.ThreadReporter); ok {
 			threads = tr.Threads()
+		}
+		showWDL := false
+		if wr, ok := eng.(engine.WDLReporter); ok {
+			showWDL = wr.ShowsWDL()
 		}
 		mode := "idle"
 		var prefix []string
@@ -1008,7 +1012,7 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 			}
 			g.mu.Unlock()
 			cp.Telemetry = telemetryView(tel, pos, prefix, cp.Telemetry)
-			if cp.Mode == mode && cp.Threads == threads && reflect.DeepEqual(cp.Telemetry, g.liveTelemetry()) {
+			if cp.Mode == mode && cp.Threads == threads && cp.ShowWDL == showWDL && reflect.DeepEqual(cp.Telemetry, g.liveTelemetry()) {
 				continue
 			}
 			cp.Mode = mode
@@ -1019,7 +1023,7 @@ func (g *gameRunner) pollEngineStats(ctx context.Context) {
 		} else if st = safeStats(mode, prefix); st == nil {
 			continue
 		}
-		st.Threads = threads
+		st.Threads, st.ShowWDL = threads, showWDL
 		g.mu.Lock()
 		st.keepEval(g.view_.Live)
 		g.mu.Unlock()
@@ -1050,6 +1054,7 @@ func statsFrom(in engine.Info, mode string, pos *chess.Position, prefix []string
 	}
 	if in.Score != nil {
 		st.Eval = in.Score.String()
+		st.WDL = in.WDL
 	}
 	moves := append(append([]string{}, prefix...), in.PV...)
 	san := sanLine(pos, moves)
@@ -1072,7 +1077,7 @@ func (st *EngineStats) keepEval(prev *EngineStats) {
 	if st.Eval != "" || prev == nil || prev.Eval == "" {
 		return
 	}
-	st.Eval, st.Depth, st.SelDepth = prev.Eval, prev.Depth, prev.SelDepth
+	st.Eval, st.Depth, st.SelDepth, st.WDL = prev.Eval, prev.Depth, prev.SelDepth, prev.WDL
 	if len(st.PV) == 0 {
 		st.PV = prev.PV
 	}
