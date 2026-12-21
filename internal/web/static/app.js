@@ -2826,8 +2826,8 @@ function noise(ctx) {
 }
 
 // knock is wood on wood, `at` seconds from now: the click of the contact (a
-// burst of filtered noise) and the board ringing under it (a few damped
-// modes, each dropping in pitch as it dies, the low ones lasting longest).
+// burst of filtered noise, most of the sound) and the board answering it
+// briefly (a few damped modes, kept high and short so it clicks, not thuds).
 // pitch scales it all (smaller is a heavier piece), click is how hard the
 // contact is.
 function knock(ctx, at, { pitch = 1, vol = 0.5, click = 1 } = {}) {
@@ -2837,15 +2837,15 @@ function knock(ctx, at, { pitch = 1, vol = 0.5, click = 1 } = {}) {
   out.connect(ctx.destination);
   const n = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), ng = ctx.createGain();
   n.buffer = noise(ctx);
-  bp.type = 'bandpass'; bp.frequency.value = 2400 * pitch; bp.Q.value = 0.9;
-  ng.gain.setValueAtTime(0.55 * click, t);
-  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.028);
+  bp.type = 'bandpass'; bp.frequency.value = 3800 * pitch; bp.Q.value = 0.8;
+  ng.gain.setValueAtTime(0.95 * click, t);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
   n.connect(bp).connect(ng).connect(out);
   n.start(t, Math.random() * 0.15, 0.05);
-  for (const [f, gain, dur] of [[165, 0.7, 0.1], [395, 0.38, 0.055], [930, 0.14, 0.028]]) {
+  for (const [f, gain, dur] of [[330, 0.22, 0.032], [790, 0.3, 0.026], [1850, 0.22, 0.016]]) {
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.frequency.setValueAtTime(f * pitch * 1.3, t);
-    o.frequency.exponentialRampToValueAtTime(f * pitch, t + 0.018);
+    o.frequency.exponentialRampToValueAtTime(f * pitch, t + 0.01);
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(gain, t + 0.0015);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
@@ -2875,7 +2875,7 @@ const vary = (x) => x * (0.94 + Math.random() * 0.12);
 const SOUNDS = {
   start: (c) => { chime(c, 784, 0, 0.5); chime(c, 1047, 0.1, 0.8); },
   move: (c) => { knock(c, 0, { pitch: vary(1) }); },
-  capture: (c) => { knock(c, 0, { pitch: vary(1.35), vol: 0.4, click: 1.5 }); knock(c, 0.045, { pitch: vary(0.85), vol: 0.65, click: 1.2 }); },
+  capture: (c) => { knock(c, 0, { pitch: vary(1.35), vol: 0.4, click: 1.5 }); knock(c, 0.04, { pitch: vary(0.92), vol: 0.6, click: 1.2 }); },
   win: (c) => { chime(c, 523, 0, 0.5); chime(c, 659, 0.13, 0.5); chime(c, 784, 0.26, 0.6); chime(c, 1047, 0.39, 1.1); },
   loss: (c) => { chime(c, 440, 0, 0.6); chime(c, 349, 0.2, 0.7); chime(c, 294, 0.4, 1.2); },
   draw: (c) => { chime(c, 587, 0, 0.6); chime(c, 587, 0.22, 1); },
