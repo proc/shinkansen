@@ -34,6 +34,15 @@ type Analytics struct {
 	Days      []Day     `json:"days"`    // oldest first, days with games only
 	Ratings   []Point   `json:"ratings"` // oldest first, rated games with a rating
 	Speedlist []string  `json:"speed_list"`
+	Records   []Record  `json:"records"`  // the notable games, in a fixed order
+	Punch     [][3]int  `json:"punch"`    // wins, draws, losses by hour of the week: 168 from Monday 00:00 UTC
+	Matchups  []Group   `json:"matchups"` // by the rating gap to the opponent
+	After     []Group   `json:"after"`    // by the result of the same bot's game before
+	Titles    []Group   `json:"titles"`   // by the opponent's title (BOT, GM, …)
+	ECO       []Group   `json:"eco"`      // by ECO volume, A to E
+	Controls  []Group   `json:"controls"` // by exact time control, "3+2"
+	Expected  Expected  `json:"expected"`
+	MoveStats MoveStats `json:"move_stats"`
 	Botlist   []string  `json:"bot_list"`
 }
 
@@ -84,6 +93,39 @@ type Streaks struct {
 type Day struct {
 	Date string `json:"date"` // YYYY-MM-DD, UTC
 	WDL  WDL    `json:"wdl"`
+}
+
+// Record is one notable game: the longest, the best win and so on. Value is
+// what makes it notable (moves, a rating or a rating change, by Kind).
+type Record struct {
+	Kind           string    `json:"kind"`
+	Value          int       `json:"value"`
+	Bot            string    `json:"bot"`
+	ID             string    `json:"id"`
+	Opponent       string    `json:"opponent"`
+	OpponentRating int       `json:"opponent_rating,omitempty"`
+	Color          string    `json:"color"`
+	Result         string    `json:"result"`
+	Speed          string    `json:"speed"`
+	Moves          int       `json:"moves"` // full moves
+	EndedAt        time.Time `json:"ended_at"`
+}
+
+// Expected compares the points scored with what the Elo formula expects,
+// over the N games where both ratings are known.
+type Expected struct {
+	N      int     `json:"n"`
+	Points float64 `json:"points"` // expected
+	Actual float64 `json:"actual"`
+}
+
+// MoveStats are game lengths in full moves, over decided games.
+type MoveStats struct {
+	Total  int     `json:"total"`
+	Median float64 `json:"median"`
+	Win    float64 `json:"win"` // the mean length of a win, a draw, a loss
+	Draw   float64 `json:"draw"`
+	Loss   float64 `json:"loss"`
 }
 
 // Point is our rating after a rated game.
@@ -258,6 +300,76 @@ func lengthBucket(plies int) (key, name string) {
 	}
 }
 
+// matchup names the rating gap to an opponent, from our side: gap is their
+// rating less ours.
+func matchup(gap int) (key, name string) {
+	switch {
+	case gap <= -200:
+		return "1", "Heavy favorite (rated 200+ higher)"
+	case gap <= -50:
+		return "2", "Favorite (rated 50–199 higher)"
+	case gap < 50:
+		return "3", "Even (within 50)"
+	case gap < 200:
+		return "4", "Underdog (rated 50–199 lower)"
+	default:
+		return "5", "Heavy underdog (rated 200+ lower)"
+	}
+}
+
+// eloExpected is the score the Elo formula expects of a player rated ours
+// against one rated theirs.
+func eloExpected(ours, theirs int) float64 {
+	return 1 / (1 + math.Pow(10, float64(theirs-ours)/400))
+}
+
+var titles = map[string]bool{"BOT": true, "GM": true, "IM": true, "FM": true, "CM": true, "NM": true, "LM": true, "WGM": true, "WIM": true, "WFM": true, "WCM": true, "WNM": true}
+
+// opponentTitle is the title an opponent's name was recorded with ("BOT
+// name", "GM name"), or "none".
+func opponentTitle(name string) string {
+	if t, _, ok := strings.Cut(name, " "); ok && titles[t] {
+		return t
+	}
+	return "none"
+}
+
+// records keeps the game that is best by each kind's measure.
+type records struct {
+	m map[string]Record
+}
+
+// offer makes the game the record of its kind when v beats the one held
+// (is higher, or lower for kinds where less is the record). Ties keep the
+// earlier game.
+func (rs *records) offer(kind string, v int, lower bool, bot string, r GameRecord) {
+	if cur, ok := rs.m[kind]; ok && (v == cur.Value || (v < cur.Value) != lower) {
+		return
+	}
+	rs.m[kind] = Record{Kind: kind, Value: v, Bot: bot, ID: r.ID, Opponent: r.Opponent, OpponentRating: r.OpponentRating,
+		Color: r.Color, Result: r.Result, Speed: r.Speed, Moves: (r.Moves + 1) / 2, EndedAt: r.EndedAt}
+}
+
+// recordKinds is the order records are listed in.
+var recordKinds = []string{"peak", "best_win", "best_draw", "worst_loss", "biggest_gain", "biggest_drop", "longest", "fastest_win", "fastest_loss"}
+
+func (rs *records) list() []Record {
+	out := []Record{}
+	for _, k := range recordKinds {
+		if r, ok := rs.m[k]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func mean(sum, n int) float64 {
+	if n == 0 {
+		return 0
+	}
+	return math.Round(float64(sum)/float64(n)*10) / 10
+}
+
 const maxOpponents = 300
 
 // Analyze counts the games of the bots given (bot id → its history, in any
@@ -293,6 +405,13 @@ func Analyze(hist map[string][]GameRecord, f AnalyticsFilter) Analytics {
 	bots, spd, vars := newGroups(false), newGroups(false), newGroups(false)
 	opens, fams, opps := newGroups(true), newGroups(true), newGroups(true)
 	bands, ends, lens := newGroups(false), newGroups(false), newGroups(false)
+	match, after, ttl := newGroups(false), newGroups(false), newGroups(false)
+	ecos, ctls := newGroups(false), newGroups(false)
+	recs := records{m: map[string]Record{}}
+	a.Punch = make([][3]int, 7*24)
+	prev := map[string]string{} // bot → the result of its game before
+	var lengths []int
+	var lenSum, lenN [3]int // of wins, draws, losses
 	days := map[string]*WDL{}
 	var moves, decided int
 	var run, unbeat, win, loss int
@@ -330,6 +449,9 @@ func Analyze(hist map[string][]GameRecord, f AnalyticsFilter) Analytics {
 			}
 			opens.add(r.Opening, name, r, "")
 			fams.add(fam, "", r, "")
+			if eco != "" {
+				ecos.add(eco[:1], "", r, "")
+			}
 		}
 		opps.add(strings.ToLower(r.Opponent), r.Opponent, r, x.bot)
 		bk, bn := ratingBand(r.OpponentRating)
@@ -344,6 +466,53 @@ func Analyze(hist map[string][]GameRecord, f AnalyticsFilter) Analytics {
 		days[d].add(r)
 		if r.Rated && r.Rating > 0 && r.RatingDiff != nil {
 			a.Ratings = append(a.Ratings, Point{T: r.EndedAt, Bot: x.bot, Speed: r.Speed, Rating: r.Rating + *r.RatingDiff})
+		}
+
+		ri := map[string]int{"win": 0, "draw": 1, "loss": 2}[r.Result]
+		u := r.EndedAt.UTC()
+		a.Punch[(int(u.Weekday())+6)%7*24+u.Hour()][ri]++
+		full := (r.Moves + 1) / 2
+		lengths = append(lengths, full)
+		lenSum[ri] += full
+		lenN[ri]++
+		a.MoveStats.Total += full
+		if r.Rating > 0 && r.OpponentRating > 0 {
+			k, n := matchup(r.OpponentRating - r.Rating)
+			match.add(k, n, r, "")
+			a.Expected.N++
+			a.Expected.Points += eloExpected(r.Rating, r.OpponentRating)
+			a.Expected.Actual += [3]float64{1, 0.5, 0}[ri]
+		}
+		if p := prev[x.bot]; p != "" {
+			after.add(map[string]string{"win": "1", "draw": "2", "loss": "3"}[p], "After a "+p, r, "")
+		}
+		prev[x.bot] = r.Result
+		ttl.add(opponentTitle(r.Opponent), "", r, "")
+		ctls.add(r.TimeControl, "", r, "")
+
+		recs.offer("longest", full, false, x.bot, r)
+		if r.Moves > 0 && (r.Result == "win" || r.Result == "loss") {
+			recs.offer("fastest_"+r.Result, full, true, x.bot, r)
+		}
+		if r.OpponentRating > 0 {
+			switch r.Result {
+			case "win":
+				recs.offer("best_win", r.OpponentRating, false, x.bot, r)
+			case "draw":
+				recs.offer("best_draw", r.OpponentRating, false, x.bot, r)
+			case "loss":
+				recs.offer("worst_loss", r.OpponentRating, true, x.bot, r)
+			}
+		}
+		if r.RatingDiff != nil {
+			if *r.RatingDiff > 0 {
+				recs.offer("biggest_gain", *r.RatingDiff, false, x.bot, r)
+			} else if *r.RatingDiff < 0 {
+				recs.offer("biggest_drop", *r.RatingDiff, true, x.bot, r)
+			}
+			if r.Rated && r.Rating > 0 {
+				recs.offer("peak", r.Rating+*r.RatingDiff, false, x.bot, r)
+			}
 		}
 
 		// Streaks, in the order the games ended, across all bots counted.
@@ -389,6 +558,18 @@ func Analyze(hist map[string][]GameRecord, f AnalyticsFilter) Analytics {
 	a.Bands = bands.list(byKey)
 	a.Endings = ends.list(nil)
 	a.Lengths = lens.list(byKey)
+	a.Records = recs.list()
+	a.Matchups = match.list(byKey)
+	a.After = after.list(byKey)
+	a.Titles = ttl.list(nil)
+	a.ECO = ecos.list(byKey)
+	a.Controls = ctls.list(nil)
+	a.Expected.Points = math.Round(a.Expected.Points*10) / 10
+	if n := len(lengths); n > 0 {
+		sort.Ints(lengths)
+		a.MoveStats.Median = float64(lengths[(n-1)/2]+lengths[n/2]) / 2
+	}
+	a.MoveStats.Win, a.MoveStats.Draw, a.MoveStats.Loss = mean(lenSum[0], lenN[0]), mean(lenSum[1], lenN[1]), mean(lenSum[2], lenN[2])
 	for d, w := range days {
 		w.finish()
 		a.Days = append(a.Days, Day{Date: d, WDL: *w})

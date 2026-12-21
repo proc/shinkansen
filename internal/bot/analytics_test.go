@@ -66,6 +66,39 @@ func TestAnalyze(t *testing.T) {
 	if len(a.Speedlist) != 3 || len(a.Botlist) != 2 {
 		t.Fatalf("lists %v %v", a.Speedlist, a.Botlist)
 	}
+	rec := map[string]Record{}
+	for _, r := range a.Records {
+		rec[r.Kind] = r
+	}
+	// Peak 2008 after g0; the best win is the first of the two over a 2000.
+	if rec["peak"].Value != 2008 || rec["best_win"].ID != "ga" || rec["worst_loss"].Value != 2100 || rec["biggest_drop"].Value != -6 || rec["longest"].Moves != 30 {
+		t.Fatalf("records %+v", a.Records)
+	}
+	// 2026-03-01 is a Sunday: 12:00 UTC is hour 6·24+12 of the week.
+	if p := a.Punch[6*24+12]; len(a.Punch) != 168 || p != [3]int{1, 0, 0} {
+		t.Fatalf("punch %v", p)
+	}
+	// Ours is 2000 throughout: two 2000s (even), a 2100 and two 1900s.
+	if len(a.Matchups) != 3 || a.Matchups[1].WDL.N() != 2 || a.Matchups[2].WDL.Loss != 1 {
+		t.Fatalf("matchups %+v", a.Matchups)
+	}
+	if a.Expected.N != 5 || a.Expected.Actual != 3.5 || a.Expected.Points < 2.5 || a.Expected.Points > 2.7 {
+		t.Fatalf("expected %+v", a.Expected)
+	}
+	// Bot a: loss after a win, draw after a loss. Bot b: a win after a win
+	// (the aborted game between does not count).
+	if len(a.After) != 2 || a.After[0].WDL.N() != 2 || a.After[1].WDL.Draw != 1 {
+		t.Fatalf("after %+v", a.After)
+	}
+	if len(a.ECO) != 2 || a.ECO[0].Key != "B" || a.ECO[0].WDL.N() != 2 {
+		t.Fatalf("eco %+v", a.ECO)
+	}
+	if len(a.Titles) != 1 || a.Titles[0].Key != "none" || opponentTitle("BOT Foo") != "BOT" || opponentTitle("Bot Foo") != "none" {
+		t.Fatalf("titles %+v", a.Titles)
+	}
+	if m := a.MoveStats; m.Total != 150 || m.Median != 30 || m.Win != 30 {
+		t.Fatalf("move stats %+v", m)
+	}
 
 	a = Analyze(hist, AnalyticsFilter{Speed: "blitz", Color: "white"})
 	if a.Games != 2 || a.Totals.Win != 2 || len(a.Speedlist) != 3 {

@@ -1138,7 +1138,7 @@ func (s *Server) handleGameAction(w http.ResponseWriter, r *http.Request, b *bot
 var indexPage = sync.OnceValue(func() []byte {
 	page, _ := staticFS.ReadFile("static/index.html")
 	out := string(page)
-	for _, name := range []string{"app.css", "app.js", "favicon.svg"} {
+	for _, name := range []string{"app.css", "app.js", "theme.js", "favicon.svg"} {
 		b, err := staticFS.ReadFile("static/" + name)
 		if err != nil {
 			continue

@@ -78,6 +78,7 @@ const ICONS = {
   dashboard: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
   history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
   activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
   gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
   scale: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
@@ -99,6 +100,52 @@ const spinner = () => ic('loader', 'spin');
 
 // Finger input: no keyboard popping up by itself when a dialog opens.
 const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+
+// ---------- themes ----------
+// The colours of each theme are in app.css ([data-theme="…"]); this is the
+// list for the picker. The choice is per browser (localStorage): a theme's
+// id, or 'auto' to follow the system between the two defaults.
+const THEMES = [
+  ['midnight', 'Midnight'], ['graphite', 'Graphite'], ['oled', 'Pitch black'], ['nord', 'Nord'],
+  ['dracula', 'Dracula'], ['tokyo-night', 'Tokyo Night'], ['mocha', 'Catppuccin Mocha'], ['gruvbox', 'Gruvbox'],
+  ['solarized', 'Solarized'], ['rose-pine', 'Rosé Pine'], ['hayabusa', 'Hayabusa'], ['dr-yellow', 'Doctor Yellow'],
+  ['ember', 'Ember'], ['forest', 'Forest'], ['neon', 'Neon'],
+  ['daylight', 'Daylight', 'light'], ['latte', 'Catppuccin Latte', 'light'], ['solarized-light', 'Solarized Light', 'light'],
+  ['gruvbox-light', 'Gruvbox Light', 'light'], ['sakura', 'Sakura', 'light'],
+];
+const sysLight = window.matchMedia('(prefers-color-scheme: light)');
+const themePref = () => { const p = localStorage.getItem('theme'); return p === 'auto' || THEMES.some((t) => t[0] === p) ? p : 'midnight'; };
+const themeId = () => { const p = themePref(); return p === 'auto' ? (sysLight.matches ? 'daylight' : 'midnight') : p; };
+function applyTheme() {
+  document.documentElement.dataset.theme = themeId();
+  // The browser's own chrome (mobile address bar) takes the top bar's colour.
+  const meta = document.querySelector('meta[name=theme-color]');
+  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
+}
+applyTheme();
+sysLight.addEventListener('change', () => { if (themePref() === 'auto') applyTheme(); });
+// Another tab changed it: follow.
+window.addEventListener('storage', (e) => { if (e.key === 'theme') applyTheme(); });
+
+function themeModal() {
+  const preview = '<span class="th-side"><i></i><i></i><i></i></span><span class="th-main"><span class="th-board"></span><span class="th-lines"><i></i><i></i><i></i></span></span>';
+  const card = ([id, name]) => `<button type="button" class="theme-card" data-theme="${id}" data-pick="${id}"><span class="th-prev">${preview}</span><span class="th-name">${esc(name)}${ic('check')}</span></button>`;
+  const auto = `<button type="button" class="theme-card" data-pick="auto"><span class="th-prev th-auto"><span data-theme="midnight"><span class="th-board"></span></span><span data-theme="daylight"><span class="th-board"></span></span></span><span class="th-name">Match system${ic('check')}</span></button>`;
+  modal(`<h2>Theme</h2>
+    <div class="theme-group">Dark</div>
+    <div class="theme-grid">${THEMES.filter((t) => !t[2]).map(card).join('')}</div>
+    <div class="theme-group">Light</div>
+    <div class="theme-grid">${THEMES.filter((t) => t[2]).map(card).join('')}</div>
+    <div class="theme-group">Automatic</div>
+    <div class="theme-grid">${auto}</div>
+    <div class="buttons"><button data-close>Done</button></div>`, (m) => {
+    $('.modal', m).classList.add('wide');
+    const mark = () => $$('[data-pick]', m).forEach((n) => n.setAttribute('aria-pressed', String(n.dataset.pick === themePref())));
+    $$('[data-pick]', m).forEach((n) => n.onclick = () => { localStorage.setItem('theme', n.dataset.pick); applyTheme(); mark(); });
+    mark();
+    const cur = $('[aria-pressed=true]', m); if (cur && !isTouch()) cur.focus();
+  });
+}
 
 const S = {
   me: null, meta: null, bots: [], fetchedAt: 0,
@@ -2716,6 +2763,7 @@ const MENU_ITEMS = [
   ['Server settings', 'server', () => settingsModal()],
   [() => (notifyOn() ? 'Game notifications: on' : 'Game notifications: off'), () => (notifyOn() ? 'bell' : 'bell-off'), () => toggleNotify()],
   [() => (soundOn() ? 'Game sounds: on' : 'Game sounds: off'), () => (soundOn() ? 'volume' : 'volume-x'), () => toggleSound()],
+  ['Theme', 'palette', () => themeModal()],
   ['Change password', 'key', () => passwordModal()],
   null, // separator
   ['Log out', 'log-out', async () => { await api('POST', '/api/logout', {}); S.me = null; if (es) es.close(); render(); }],
@@ -3056,10 +3104,12 @@ function renderTVBar() {
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
     <button class="small icon-only" id="sndBtn" title="Game sounds: ${soundOn() ? 'on' : 'off'} (S)" aria-label="Game sounds ${soundOn() ? 'on' : 'off'}" aria-pressed="${soundOn()}">${ic(soundOn() ? 'volume' : 'volume-x')}</button>
+    <button class="small icon-only" id="themeBtn" title="Theme" aria-label="Theme">${ic('palette')}</button>
     ${document.fullscreenEnabled ? `<button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}<span class="lbl">Exit full screen</span>` : `${ic('maximize')}<span class="lbl">Full screen</span>`}</button>` : ''}
     <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
   const fs = $('#fsBtn'); if (fs) fs.onclick = toggleFullscreen; // iPhones have no full screen
   $('#sndBtn').onclick = toggleSound;
+  $('#themeBtn').onclick = themeModal;
   bindViewLink($('#panelBtn'), 'panel');
 }
 
@@ -3363,23 +3413,35 @@ function renderAnalytics() {
     ${AN.err ? `<div class="banner err">${esc(AN.err)}</div>` : ''}
     ${!d ? '' : !d.games ? '<div class="card"><div class="empty">No finished games match these filters.</div></div>' : `
     ${anKPIsHTML(d)}
+    ${anFactsHTML(d)}
     <div class="grid cols2">
       <div class="card"><h3>Results</h3>${anResultsHTML(d)}</div>
       <div class="card"><h3>Streaks</h3>${anStreaksHTML(d.streaks)}</div>
     </div>
+    ${d.records.length ? `<div class="card"><h3>Records</h3>${anRecordsHTML(d)}</div>` : ''}
     <div class="card"><h3>Openings ${anOpenToggle()}</h3>${anSearch('openings', 'Filter openings')}${anOpenings(d)}</div>
     <div class="card"><h3>Games per ${anActivityUnit(d.days)}</h3>${anActivityHTML(d.days)}</div>
     ${d.ratings.length ? `<div class="card"><h3>Rating</h3>${anRatingHTML(d)}</div>` : ''}
+    <div class="card"><h3>When games are played <span class="subtle h3-sub">by the hour they ended, in your time zone</span></h3>${anPunchHTML(d)}</div>
     ${d.bots.length > 1 ? `<div class="card"><h3>By bot</h3>${anTable('bots', d.bots, { name: (g) => `<span class="key" style="background:${botColor(g.key)}"></span>${esc(botName(g.key))}`, label: 'Bot' })}</div>` : ''}
     <div class="grid cols2">
       <div class="card"><h3>By time control</h3>${anTable('speeds', d.speeds, { label: 'Speed', compact: true })}</div>
       <div class="card"><h3>By opponent rating</h3>${anTable('bands', d.bands, { label: 'Opponent rating', compact: true, fixed: true })}</div>
     </div>
+    ${d.matchups.length || d.after.length ? `<div class="grid cols2">
+      ${d.matchups.length ? `<div class="card"><h3>By rating gap</h3>${anTable('matchups', d.matchups, { label: 'Against', compact: true, fixed: true })}${anExpectedNote(d.expected)}</div>` : ''}
+      ${d.after.length ? `<div class="card"><h3>Momentum</h3>${anTable('after', d.after, { label: 'Game played', compact: true, fixed: true })}<div class="subtle an-note">How each bot did in the game right after a win, a draw or a loss of its own.</div></div>` : ''}
+    </div>` : ''}
     <div class="card"><h3>Opponents <span class="subtle h3-sub">${plural(d.opponent_count, 'opponent')}${d.opponent_count > d.opponents.length ? `, the ${d.opponents.length} most played shown` : ''}</span></h3>${anSearch('opponents', 'Filter opponents')}${anOpponents(d)}</div>
     <div class="grid cols2">
       <div class="card"><h3>How games ended</h3>${anTable('endings', d.endings, { label: 'Ending', compact: true, name: (g) => esc(anEnding(g.key)) })}</div>
-      <div class="card"><h3>Game length</h3>${anTable('lengths', d.lengths, { label: 'Length', compact: true, fixed: true })}</div>
+      <div class="card"><h3>Game length</h3>${anTable('lengths', d.lengths, { label: 'Length', compact: true, fixed: true })}${anLengthNote(d.move_stats)}</div>
     </div>
+    <div class="grid cols2">
+      <div class="card"><h3>By opponent title</h3>${anTable('titles', d.titles, { label: 'Opponent', compact: true, name: (g) => esc(AN_TITLES[g.key] || g.key) })}</div>
+      ${d.eco.length ? `<div class="card"><h3>By ECO volume</h3>${anTable('eco', d.eco, { label: 'Volume', compact: true, fixed: true, name: (g) => `<b>${esc(g.key)}</b> ${esc(AN_ECO[g.key]?.[0] || '')}<div class="subtle an-sub">${esc(AN_ECO[g.key]?.[1] || '')}</div>` })}</div>` : ''}
+    </div>
+    ${d.controls.length ? `<div class="card"><h3>By exact time control</h3>${anTable('controls', d.controls, { label: 'Time control', compact: true })}</div>` : ''}
     ${d.variants.length > 1 ? `<div class="card"><h3>By variant</h3>${anTable('variants', d.variants, { label: 'Variant', compact: true })}</div>` : ''}`}`;
   bindAnalytics(el, d);
 }
@@ -3438,6 +3500,157 @@ function anStreaksHTML(s) {
     <div class="stat"><div class="v c-loss">${s.longest_loss}</div><div class="l">longest losing streak</div></div>
   </div><div class="subtle an-note">In the order games ended, across the bots counted.</div>`;
 }
+
+// ---- highlights: what the counts add up to, with a yardstick where chess has one ----
+const AN_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const anHour = (h) => `${String(h).padStart(2, '0')}:00`;
+const anWDL = (w) => `${w.win}–${w.draw}–${w.loss}`;
+const anSigned = (v, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(d)}`;
+
+// anPunch is the server's hour-of-the-week counts (from Monday 00:00 UTC)
+// moved to this browser's time zone, to the nearest hour.
+function anPunch(d) {
+  const off = Math.round(-new Date().getTimezoneOffset() / 60);
+  const cells = Array.from({ length: 168 }, () => ({ win: 0, draw: 0, loss: 0 }));
+  (d.punch || []).forEach((c, i) => {
+    const x = cells[(((i + off) % 168) + 168) % 168];
+    x.win += c[0]; x.draw += c[1]; x.loss += c[2];
+  });
+  return cells;
+}
+const anSum = (list) => list.reduce((a, w) => ({ win: a.win + w.win, draw: a.draw + w.draw, loss: a.loss + w.loss }), { win: 0, draw: 0, loss: 0 });
+
+function anFactsHTML(d) {
+  const t = d.totals, n = nOf(t);
+  if (!n) return '';
+  const out = [];
+  const add = (v, l, txt, cls = '') => out.push(`<div class="fact"><div class="v ${cls}">${v}</div><div class="l">${l}</div><div class="d">${txt}</div></div>`);
+  // Small samples say little: a group needs this many games to be named best or worst.
+  const minN = Math.max(3, Math.round(Math.sqrt(n) / 2));
+  const best = (rows, min) => {
+    const ok = rows.filter((g) => nOf(g.wdl) >= min).sort((a, b) => scoreOf(b.wdl) - scoreOf(a.wdl) || nOf(b.wdl) - nOf(a.wdl));
+    return ok.length > 1 ? [ok[0], ok[ok.length - 1]] : null;
+  };
+
+  if (nOf(d.white) && nOf(d.black)) {
+    const edge = (scoreOf(d.white) - scoreOf(d.black)) * 100;
+    add(anSigned(edge), 'white\'s edge, in points of score', `Scores ${pct(scoreOf(d.white), 1)} with white and ${pct(scoreOf(d.black), 1)} with black. In master play white scores about 54–55%.`);
+  }
+  const e = d.expected;
+  if (e.n) {
+    const delta = e.actual - e.points;
+    add(anSigned(delta), 'points against Elo expectation', `Scored ${e.actual.toLocaleString()} of ${e.n.toLocaleString()} where the ratings predicted ${e.points.toLocaleString()}. A 100-point rating edge is worth about 64%, 200 points about 76%.`, delta > 0 ? 'c-win' : delta < 0 ? 'c-loss' : '');
+  }
+  {
+    const by = (k, res) => d.endings.find((g) => g.key === k)?.wdl[res] || 0;
+    const parts = [];
+    if (t.win) parts.push(`Of the wins, ${pct(by('mate', 'win') / t.win)} end in checkmate, ${pct(by('resign', 'win') / t.win)} by resignation and ${pct((by('outoftime', 'win') + by('timeout', 'win')) / t.win)} on the clock or by the opponent leaving.`);
+    if (t.loss) parts.push(`${pct(by('outoftime', 'loss') / t.loss)} of the losses are on time.`);
+    add(pct((t.win + t.loss) / n), 'decisive games', parts.join(' ') || 'Every game so far was drawn.');
+  }
+  const fam = best(d.families, minN);
+  if (fam) add(pct(scoreOf(fam[0].wdl)), `best opening · ${esc(fam[0].key)}`, `${anWDL(fam[0].wdl)} over ${nOf(fam[0].wdl)} games. The weakest is the ${esc(fam[1].key)}: ${pct(scoreOf(fam[1].wdl))} over ${nOf(fam[1].wdl)} (openings with ${minN}+ games).`, 'c-win');
+  if (d.opponents.length) {
+    const top = d.opponents[0];
+    const whole = d.opponent_count <= d.opponents.length;
+    const once = d.opponents.filter((g) => nOf(g.wdl) === 1).length;
+    add(nOf(top.wdl).toLocaleString(), `games against ${esc(top.name || top.key)}`, `The most played of ${plural(d.opponent_count, 'opponent')}: ${pct(nOf(top.wdl) / n)} of all games, ${anWDL(top.wdl)}.${whole && once ? ` ${once.toLocaleString()} ${once === 1 ? 'was' : 'were'} met only once.` : ''}`);
+    const opp = best(d.opponents, Math.max(3, Math.round(minN / 2)));
+    if (opp) add(pct(scoreOf(opp[1].wdl)), `toughest opponent · ${esc(opp[1].name || opp[1].key)}`, `${anWDL(opp[1].wdl)} over ${nOf(opp[1].wdl)} games${opp[1].wdl.avg_opp ? `, rated ${opp[1].wdl.avg_opp} on average` : ''}. The kindest is ${esc(opp[0].name || opp[0].key)}: ${pct(scoreOf(opp[0].wdl))} over ${nOf(opp[0].wdl)}.`, 'c-loss');
+  }
+  if (d.days.length) {
+    const DAY = 86400000, ms = (x) => Date.parse(x.date + 'T00:00:00Z');
+    const busy = d.days.reduce((a, b) => (nOf(b.wdl) > nOf(a.wdl) ? b : a));
+    let run = 1, longest = 1;
+    for (let i = 1; i < d.days.length; i++) { run = ms(d.days[i]) - ms(d.days[i - 1]) === DAY ? run + 1 : 1; longest = Math.max(longest, run); }
+    const span = Math.round((ms(d.days[d.days.length - 1]) - ms(d.days[0])) / DAY) + 1;
+    add(nOf(busy.wdl).toLocaleString(), 'games on the busiest day', `${esc(new Date(ms(busy)).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))}, ${anWDL(busy.wdl)}. Played on ${d.days.length.toLocaleString()} of ${plural(span, 'day')}, ${(n / d.days.length).toFixed(1)} games per active day; the longest run of days in a row is ${longest}.`);
+  }
+  {
+    const cells = anPunch(d);
+    const hours = Array.from({ length: 24 }, (_, h) => ({ key: h, wdl: anSum(cells.filter((_, i) => i % 24 === h)) }));
+    const wdays = AN_DAYS.map((name, i) => ({ name, wdl: anSum(cells.slice(i * 24, i * 24 + 24)) }));
+    const hr = best(hours, minN);
+    const busyDay = wdays.reduce((a, b) => (nOf(b.wdl) > nOf(a.wdl) ? b : a));
+    if (hr && scoreOf(hr[0].wdl) !== scoreOf(hr[1].wdl)) add(anHour(hr[0].key), 'best hour of the day', `${pct(scoreOf(hr[0].wdl))} over ${nOf(hr[0].wdl)} games ending between ${anHour(hr[0].key)} and ${anHour((hr[0].key + 1) % 24)}. The worst is ${anHour(hr[1].key)}, at ${pct(scoreOf(hr[1].wdl))} over ${nOf(hr[1].wdl)}. ${busyDay.name} is the busiest day of the week (${pct(nOf(busyDay.wdl) / n)} of games).`);
+  }
+  const m = d.move_stats;
+  if (m.total) {
+    const avg = [t.win && `wins take ${m.win}`, t.draw && `draws ${m.draw}`, t.loss && `losses ${m.loss}`].filter(Boolean).join(', ');
+    add(m.total.toLocaleString(), 'moves played', `The median game lasts ${m.median} moves; on average ${avg}. Master games average about 40.`);
+  }
+  const aL = d.after.find((g) => g.key === '3'), aW = d.after.find((g) => g.key === '1');
+  if (aL && nOf(aL.wdl) >= 3) add(pct(scoreOf(aL.wdl)), 'score right after a loss', `Over ${nOf(aL.wdl)} games, ${anWDL(aL.wdl)}.${aW ? ` Right after a win it scores ${pct(scoreOf(aW.wdl))} (${nOf(aW.wdl)} games).` : ''}`);
+  return out.length ? `<div class="card"><h3>Highlights</h3><div class="an-facts">${out.join('')}</div></div>` : '';
+}
+
+// ---- records: the notable games ----
+const AN_RECORDS = {
+  peak: ['Peak rating', (r) => `<b>${r.value}</b>`],
+  best_win: ['Best win', (r) => `<b>${r.value}</b> <span class="subtle">rated</span>`],
+  best_draw: ['Highest-rated draw', (r) => `<b>${r.value}</b> <span class="subtle">rated</span>`],
+  worst_loss: ['Lowest-rated loss', (r) => `<b>${r.value}</b> <span class="subtle">rated</span>`],
+  biggest_gain: ['Biggest rating gain', (r) => ratingDiffHTML(r.value)],
+  biggest_drop: ['Biggest rating drop', (r) => ratingDiffHTML(r.value)],
+  longest: ['Longest game', (r) => `<b>${r.value}</b> <span class="subtle">moves</span>`],
+  fastest_win: ['Quickest win', (r) => `<b>${r.value}</b> <span class="subtle">${r.value === 1 ? 'move' : 'moves'}</span>`],
+  fastest_loss: ['Quickest loss', (r) => `<b>${r.value}</b> <span class="subtle">${r.value === 1 ? 'move' : 'moves'}</span>`],
+};
+
+function anRecordsHTML(d) {
+  const multi = d.bots.length > 1;
+  const rows = d.records.filter((r) => AN_RECORDS[r.kind]).map((r) => {
+    const b = S.bots.find((x) => x.id === r.bot);
+    const [label, val] = AN_RECORDS[r.kind];
+    return `<tr><th scope="row">${label}</th><td class="num">${val(r)}</td>
+      <td class="an-name">${fullNameHTML(b, r.opponent)}${r.opponent_rating ? ` <span class="subtle">${r.opponent_rating}</span>` : ''}</td>
+      <td><span class="c-${esc(r.result)}">${esc(r.result)}</span> <span class="subtle">as ${esc(r.color)} · ${esc(r.speed)} · ${plural(r.moves, 'move')}</span></td>
+      ${multi ? `<td class="hist-bot"><span class="key" style="background:${botColor(r.bot)}"></span>${esc(botName(r.bot))}</td>` : ''}
+      <td class="subtle" title="${esc(new Date(r.ended_at).toLocaleString())}">${esc(new Date(r.ended_at).toLocaleDateString())}</td>
+      <td><a class="small" href="${esc(siteOf(b))}/${esc(r.id)}/${esc(r.color)}" target="_blank" rel="noopener">game ↗</a></td></tr>`;
+  }).join('');
+  return `<div class="an-scroll"><table class="an-table"><tr><th>Record</th><th></th><th>Opponent</th><th>Game</th>${multi ? '<th>Bot</th>' : ''}<th>Date</th><th></th></tr>${rows}</table></div>
+    <div class="subtle an-note">For scale: the longest World Championship game ran 136 moves (Carlsen–Nepomniachtchi, 2021, game 6) and the longest tournament game on record 269 (Nikolić–Arsović, 1989). The quickest possible checkmate, Fool's Mate, takes 2.</div>`;
+}
+
+// ---- when games are played: a weekday × hour grid, darker with more games ----
+function anPunchHTML(d) {
+  const cells = anPunch(d);
+  const max = Math.max(1, ...cells.map(nOf));
+  const head = `<span></span>${Array.from({ length: 24 }, (_, h) => `<span class="h">${h % 3 ? '' : h}</span>`).join('')}`;
+  const rows = AN_DAYS.map((day, i) => `<span class="dl">${day.slice(0, 3)}</span>` + cells.slice(i * 24, i * 24 + 24).map((c, h) => {
+    const k = nOf(c);
+    const tip = `${day} ${anHour(h)}–${anHour((h + 1) % 24)}: ${k ? `${plural(k, 'game')}, ${anWDL(c)}, ${pct(scoreOf(c))} score` : 'no games'}`;
+    return `<i style="--a:${k ? (0.18 + 0.82 * k / max).toFixed(2) : 0}" title="${esc(tip)}"></i>`;
+  }).join('')).join('');
+  const total = (list, label) => {
+    const w = anSum(list);
+    return `<span title="${esc(nOf(w) ? `${anWDL(w)}, ${pct(scoreOf(w))} score` : 'no games')}">${label} <b>${nOf(w).toLocaleString()}</b></span>`;
+  };
+  const part = (from, to) => cells.filter((_, i) => i % 24 >= from && i % 24 < to);
+  return `<div class="an-punch" role="img" aria-label="Games by weekday and hour">${head}${rows}</div>
+    <div class="an-punch-sum subtle">${total(part(0, 6), 'Night 0–6')}${total(part(6, 12), 'Morning 6–12')}${total(part(12, 18), 'Afternoon 12–18')}${total(part(18, 24), 'Evening 18–24')}${total(cells.slice(0, 120), 'Weekdays')}${total(cells.slice(120), 'Weekend')}</div>`;
+}
+
+function anExpectedNote(e) {
+  if (!e.n) return '';
+  return `<div class="subtle an-note">Over the ${plural(e.n, 'game')} with both ratings known: scored <b>${e.actual.toLocaleString()}</b>, Elo expected ${e.points.toLocaleString()} (${pct(e.actual / e.n, 1)} against ${pct(e.points / e.n, 1)}).</div>`;
+}
+
+function anLengthNote(m) {
+  if (!m.total) return '';
+  return `<div class="subtle an-note">${m.total.toLocaleString()} moves in all · median ${m.median} · mean of a win ${m.win || '—'}, a draw ${m.draw || '—'}, a loss ${m.loss || '—'}.</div>`;
+}
+
+const AN_TITLES = { BOT: 'Bots', none: 'Untitled players', GM: 'Grandmasters (GM)', IM: 'International masters (IM)', FM: 'FIDE masters (FM)', CM: 'Candidate masters (CM)', NM: 'National masters (NM)', LM: 'Lichess masters (LM)', WGM: 'Woman grandmasters (WGM)', WIM: 'Woman international masters (WIM)', WFM: 'Woman FIDE masters (WFM)', WCM: 'Woman candidate masters (WCM)', WNM: 'Woman national masters (WNM)' };
+// The five volumes of the Encyclopaedia of Chess Openings.
+const AN_ECO = {
+  A: ['Flank openings', 'English, Réti, Bird, Dutch, Benoni: anything but 1.e4 or 1.d4 d5 / Nf6 main lines'],
+  B: ['Semi-open games', '1.e4 met by anything but 1…e5 or the French: Sicilian, Caro-Kann, Pirc, Alekhine'],
+  C: ['Open games and the French', '1.e4 e5 (Ruy Lopez, Italian, Petrov) and 1.e4 e6'],
+  D: ['Closed and semi-closed games', '1.d4 d5 (Queen\'s Gambit, Slav) and the Grünfeld'],
+  E: ['Indian defenses', '1.d4 Nf6 2.c4 e6 or g6: Nimzo-, Queen\'s and King\'s Indian, Catalan'],
+};
 
 // ---- activity: games per day (or week, over long spans), stacked by result ----
 function anActivityBuckets(days) {

@@ -202,7 +202,7 @@ func TestStaticFilesVersioned(t *testing.T) {
 	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
 		t.Errorf("page Cache-Control = %q", cc)
 	}
-	for _, name := range []string{"app.css", "app.js"} {
+	for _, name := range []string{"app.css", "app.js", "theme.js"} {
 		i := strings.Index(page, "/static/"+name+"?v=")
 		if i < 0 {
 			t.Fatalf("page links %s without a version: %s", name, page)
