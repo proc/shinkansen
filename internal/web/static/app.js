@@ -852,17 +852,19 @@ function renderTopbar() {
   if (S.view === 'tournaments') { renderTnBar(); return; }
   const el = $('#topbar'); if (!el) return;
   patchHTML(el, `
-    <button class="small icon-only drawer-btn" id="drawerBtn" aria-label="Bots" aria-controls="sidebar" aria-expanded="${S.drawer ? 'true' : 'false'}">${ic('menu')}</button>
+    <button class="icon-only drawer-btn" id="drawerBtn" aria-label="Bots" aria-controls="sidebar" aria-expanded="${S.drawer ? 'true' : 'false'}">${ic('menu')}</button>
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span title="${esc(buildTitle())}">v${esc(S.meta?.version)}${S.meta?.build?.commit ? ` · ${esc(S.meta.build.commit)}${S.meta.build.modified ? '+' : ''}` : ''}</span></div>
     <div class="subtle">${countsHTML()}</div>
     <div class="spacer"></div>
     ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
+    <div class="bar-tools">
     <a class="tv-link" href="/tournaments" id="tnBtn" title="Create lichess tournaments on a schedule">${ic('calendar')}<span class="lbl">Tournaments</span></a>
     <a class="tv-link" href="/history" id="hsBtn" title="Every bot's games in one list">${ic('history')}<span class="lbl">Game history</span></a>
     <a class="tv-link" href="/analytics" id="anBtn" title="Statistics over every bot's finished games">${ic('chart')}<span class="lbl">Analytics</span></a>
     <a class="tv-link" href="/tv" id="tvBtn" title="Watch every game in progress at once">${ic('tv')}<span class="lbl">TV</span></a>
-    <button class="small menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>`);
+    <button class="menu-btn" id="menuBtn" aria-haspopup="menu" aria-controls="userMenu" aria-expanded="${S.menuOpen ? 'true' : 'false'}" aria-label="Account menu for ${esc(S.me?.username)}">${avatarHTML()}<span class="who">${esc(S.me?.username)}</span>${ic('chevron-down', 'chev')}</button>
+    </div>`);
   $('#drawerBtn').onclick = () => setDrawer(!S.drawer);
   $('#menuBtn').onclick = () => (S.menuOpen ? closeMenu(true) : openMenu());
   bindViewLink($('#tvBtn'), 'tv');
@@ -3178,15 +3180,19 @@ function renderTVBar() {
     <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><b>Shinkansen</b><span>TV</span></div>
     <div class="subtle">${n} game${n === 1 ? '' : 's'} in progress${n ? ` · ${playing} bot${playing === 1 ? '' : 's'} playing` : ''}</div>
     <div class="spacer"></div>
+    ${latencyHeaderHTML()}
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <button class="small icon-only" id="sndBtn" title="Game sounds: ${soundOn() ? 'on' : 'off'} (S)" aria-label="Game sounds ${soundOn() ? 'on' : 'off'}" aria-pressed="${soundOn()}">${ic(soundOn() ? 'volume' : 'volume-x')}</button>
-    <button class="small icon-only" id="themeBtn" title="Theme" aria-label="Theme">${ic('palette')}</button>
-    ${document.fullscreenEnabled ? `<button class="small" id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}<span class="lbl">Exit full screen</span>` : `${ic('maximize')}<span class="lbl">Full screen</span>`}</button>` : ''}
-    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
+    <div class="bar-tools">
+    <button class="icon-only" id="sndBtn" title="Game sounds: ${soundOn() ? 'on' : 'off'} (S)" aria-label="Game sounds ${soundOn() ? 'on' : 'off'}" aria-pressed="${soundOn()}">${ic(soundOn() ? 'volume' : 'volume-x')}</button>
+    <button class="icon-only" id="themeBtn" title="Theme" aria-label="Theme">${ic('palette')}</button>
+    ${document.fullscreenEnabled ? `<button id="fsBtn" title="Full screen (F)">${document.fullscreenElement ? `${ic('minimize')}<span class="lbl">Exit full screen</span>` : `${ic('maximize')}<span class="lbl">Full screen</span>`}</button>` : ''}
+    <a class="tv-link" href="/" id="panelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>
+    </div>`);
   const fs = $('#fsBtn'); if (fs) fs.onclick = toggleFullscreen; // iPhones have no full screen
   $('#sndBtn').onclick = toggleSound;
   $('#themeBtn').onclick = themeModal;
   bindViewLink($('#panelBtn'), 'panel');
+  bindLatencyHeader();
 }
 
 // White's share of the eval bar, 0..1. The engine reports scores for the side
@@ -3456,8 +3462,10 @@ function renderAnBar() {
     <div class="subtle">${d ? `${plural(d.games, 'game')}${d.first ? ` · ${esc(new Date(d.first).toLocaleDateString())} – ${esc(new Date(d.last).toLocaleDateString())}` : ''}` : ''}</div>
     <div class="spacer"></div>
     <div class="conn ${S.connected ? 'ok' : 'bad'}">${S.connected ? 'live' : 'reconnecting…'}</div>
-    <button class="small" id="anRefresh" title="Count again, with the games finished since">${AN.loading ? spinner() : ic('refresh')}<span class="lbl">Refresh</span></button>
-    <a class="tv-link" href="/" id="anPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>`);
+    <div class="bar-tools">
+    <button id="anRefresh" title="Count again, with the games finished since">${AN.loading ? spinner() : ic('refresh')}<span class="lbl">Refresh</span></button>
+    <a class="tv-link" href="/" id="anPanelBtn" title="Back to the control panel (Esc)">${ic('dashboard')}<span class="lbl">Control panel</span></a>
+    </div>`);
   $('#anRefresh').onclick = () => loadAnalytics();
   bindViewLink($('#anPanelBtn'), 'panel');
 }
