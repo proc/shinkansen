@@ -270,9 +270,11 @@ function scheduleRefresh() {
 
 async function refreshBots() {
   let lat;
+  const prev = S.bots || [];
   [S.bots, S.settings, lat] = await Promise.all([api('GET', '/api/bots'), api('GET', '/api/settings'), api('GET', '/api/latency')]);
   S.lag = lat.samples || [];
   S.fetchedAt = Date.now();
+  trackGames(prev);
   notifyNewGames();
   soundGameUpdates();
   if (S.sel && !S.bots.find((b) => b.id === S.sel)) S.sel = null;
@@ -280,6 +282,66 @@ async function refreshBots() {
 }
 
 const cur = () => S.bots.find((b) => b.id === S.sel);
+
+// ---------- games coming and going ----------
+// A new game's card grows into place, and a finished game stays on screen for
+// a moment with its result over the board, then shrinks away (TV and
+// overview). The server only lists the games in progress, so the page keeps
+// the last snapshot of a game that left the list and draws it until then.
+const GAME_ENTER_MS = 450, GAME_RESULT_MS = 3500, GAME_LEAVE_MS = 400;
+let gameSeen = null; // game id -> when it first showed (0: there at the first load); null until then
+const endedGames = new Map(); // game id -> { bot, g, idx, at }
+
+function trackGames(prev) {
+  const now = Date.now(), seen = new Map();
+  for (const b of S.bots) {
+    for (const g of b.games || []) {
+      seen.set(g.id, gameSeen ? gameSeen.get(g.id) ?? now : 0);
+      endedGames.delete(g.id);
+    }
+  }
+  for (const b of prev) {
+    (b.games || []).forEach((g, idx) => {
+      if (seen.has(g.id) || endedGames.has(g.id)) return;
+      const e = { bot: b.id, g, idx, at: now };
+      endedGames.set(g.id, e);
+      setTimeout(renderLive, GAME_RESULT_MS);
+      setTimeout(() => { if (endedGames.get(g.id) === e) endedGames.delete(g.id); renderLive(); }, GAME_RESULT_MS + GAME_LEAVE_MS);
+    });
+  }
+  gameSeen = seen;
+}
+
+// shownGames is a bot's games on screen: those in progress and, in the place
+// they had, those that have just ended (with "ended": how, once the bot's
+// recent games say so, and whether the card is on its way out).
+function shownGames(b) {
+  const out = [...(b.games || [])];
+  for (const e of endedGames.values()) {
+    if (e.bot !== b.id) continue;
+    const rec = (b.recent || []).find((r) => r.id === e.g.id);
+    const ended = { result: rec ? rec.result : '', status: rec ? rec.status : '', leaving: Date.now() - e.at >= GAME_RESULT_MS - 50 };
+    out.splice(Math.min(e.idx, out.length), 0, { ...e.g, status: 'ended', my_turn: false, live: e.g.live && { ...e.g.live, mode: '' }, ended });
+  }
+  return out;
+}
+
+// The classes that animate a game's card in and out.
+function gameCardClass(g) {
+  if (g.ended) return g.ended.leaving ? ' ended leaving' : ' ended';
+  const at = gameSeen && gameSeen.get(g.id);
+  return at && Date.now() - at < GAME_ENTER_MS ? ' entering' : '';
+}
+
+// The result of a game that has just ended, over its board.
+const END_STATUS = { mate: 'checkmate', resign: 'resignation', outoftime: 'on time', timeout: 'opponent left', stalemate: 'stalemate', noStart: 'no first move', variantEnd: 'variant ending', cheat: 'cheat detected' };
+function gameResultHTML(g) {
+  if (!g.ended) return '';
+  const { result, status } = g.ended;
+  const label = { win: 'Won', loss: 'Lost', draw: 'Draw', aborted: 'Aborted' }[result] || 'Game over';
+  const how = status && status !== result ? END_STATUS[status] || status : '';
+  return `<div class="g-result ${esc(result)}" role="status"><b>${label}</b>${how ? `<span>${esc(how)}</span>` : ''}</div>`;
+}
 
 // Bots whose start request is in flight: their start button shows a spinner
 // until the request returns and the bot has left the "starting" state.
@@ -848,6 +910,7 @@ function overviewHTML(b) {
   const total = b.stats.wins + b.stats.losses + b.stats.draws;
   const score = total ? Math.round(100 * (b.stats.wins + b.stats.draws / 2) / total) : 0;
   const ratings = Object.entries(b.ratings || {}).sort((x, y) => y[1] - x[1]);
+  const games = shownGames(b);
   return `
     <div class="card">
       <div class="stats">
@@ -866,7 +929,7 @@ function overviewHTML(b) {
       ${b.tournaments && b.tournaments !== 'off' ? `<div style="margin-top:4px" class="subtle">Team arenas: ${esc(b.tournaments)}</div>` : ''}
     </div>
     <h3>Games in progress</h3>
-    ${b.games.length ? `<div class="games${gamesLayout(b.games.length).wide ? ' wide' : ''}" style="${gamesLayoutStyle(b.games.length)}">${b.games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
+    ${games.length ? `<div class="games${gamesLayout(games.length).wide ? ' wide' : ''}" style="${gamesLayoutStyle(games.length)}">${games.map((g) => gameHTML(b, g)).join('')}</div>` : `<div class="card empty">${b.status === 'running' ? 'Waiting for challenges…' : 'Bot is not running.'}</div>`}
     <div class="grid cols2" style="margin-top:16px">
       <div class="card"><h3>Challenge queue</h3>${challengeTable(b, b.queue, 'in')}</div>
       <div class="card"><h3>Outgoing challenges <button class="small" id="chBtn" style="float:right" ${b.status !== 'running' ? 'disabled' : ''}>${ic('swords')}Challenge someone</button></h3>${challengeTable(b, b.outgoing, 'out')}</div>
@@ -1071,7 +1134,7 @@ function gameHTML(b, g) {
   const whiteToMove = sideToMove(g) === 'w';
   const clock = (side) => { if (g.correspondence) return ''; const on = (side === 'w') === whiteToMove && g.status === 'started' && g.moves.length >= 2; return `<span class="clock ${on ? 'active' : ''}" data-clock="${esc(g.id)}:${side}">${fmtClock(clockLeft(g, side, on))}</span>`; };
   const chat = (g.chat || []).slice(-30);
-  return `<div class="game">
+  return `<div class="game${gameCardClass(g)}">
     <div class="g-main">
     <div class="players"><span class="who">${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
     ${boardWrapHTML(g, board)}
@@ -1080,7 +1143,7 @@ function gameHTML(b, g) {
     <div class="g-side">
     <div class="info">
       <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.rated ? 'rated' : 'casual')} ${esc(g.variant)} ${tcLabel(g)}</a>
-      <span>${g.my_turn ? 'my move' : 'their move'}</span>
+      <span>${g.ended ? 'game over' : g.my_turn ? 'my move' : 'their move'}</span>
       ${g.opening ? `<span class="opening" title="${esc(g.opening)}">${esc(g.opening)}</span>` : ''}
       ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
       <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
@@ -1088,7 +1151,7 @@ function gameHTML(b, g) {
     ${h2hHTML(b, g)}
     ${engineStatsHTML(g.live)}
     <div class="chat" data-chat="${esc(g.id)}">${chat.length ? chat.map((c) => `<div><span class="room">[${esc(c.room === 'spectator' ? 'spec' : 'game')}]</span> <b>${esc(c.username)}</b>: ${esc(c.text)}</div>`).join('') : '<span class="subtle">No chat</span>'}</div>
-    <form class="chatform" data-game="${esc(g.id)}">
+    ${g.ended ? '' : `<form class="chatform" data-game="${esc(g.id)}">
       <select name="room"><option value="player">game</option><option value="spectator">spectators</option></select>
       <input name="text" placeholder="Say something…" data-keep="chat-${esc(g.id)}" autocomplete="off"><button aria-label="Send message">${ic('send')}Send</button>
     </form>
@@ -1096,7 +1159,7 @@ function gameHTML(b, g) {
       ${(g.moves || []).length < 2 ? `<button class="small" data-game-act="abort" data-g="${esc(g.id)}">${ic('ban')}Abort</button>` : ''}
       <button class="small" data-game-act="reload-engine" data-g="${esc(g.id)}" title="Restart the engine with the current engine settings">${ic('refresh')}Reload engine</button>
       <button class="small danger" data-game-act="resign" data-g="${esc(g.id)}">${ic('flag')}Resign</button>
-    </div>
+    </div>`}
     </div>
   </div>`;
 }
@@ -1139,10 +1202,11 @@ function gamesLayoutStyle(n) {
 }
 function relayoutGames() {
   const el = $('.games'); const b = cur();
-  if (!el || !b || !b.games.length) return;
-  const l = gamesLayout(b.games.length);
+  const n = b ? shownGames(b).length : 0;
+  if (!el || !n) return;
+  const l = gamesLayout(n);
   el.classList.toggle('wide', l.wide);
-  el.style.cssText = gamesLayoutStyle(b.games.length);
+  el.style.cssText = gamesLayoutStyle(n);
 }
 window.addEventListener('resize', relayoutGames);
 
@@ -2942,7 +3006,7 @@ document.addEventListener('fullscreenchange', () => { if (S.view === 'tv') rende
 
 function tvGames() {
   const out = [];
-  for (const b of S.bots) for (const g of b.games || []) out.push({ b, g });
+  for (const b of S.bots) for (const g of shownGames(b)) out.push({ b, g });
   // Oldest game first, so tiles keep their place as games come and go.
   return out.sort((x, y) => new Date(x.g.started_at) - new Date(y.g.started_at) || x.g.id.localeCompare(y.g.id));
 }
@@ -3001,7 +3065,7 @@ function wdlBarHTML(g) {
 
 // A board with the eval bar beside it and the W/D/L bar under it.
 function boardWrapHTML(g, board) {
-  return `<div class="boardwrap">${board}${evalBarHTML(g)}${wdlBarHTML(g)}</div>`;
+  return `<div class="boardwrap">${board}${evalBarHTML(g)}${wdlBarHTML(g)}${gameResultHTML(g)}</div>`;
 }
 
 function tvTileHTML(b, g) {
@@ -3017,7 +3081,7 @@ function tvTileHTML(b, g) {
   const st = g.live;
   const mode = st?.mode === 'thinking' ? '<span class="estat-mode on" title="thinking">●</span>'
     : st?.mode === 'pondering' ? '<span class="estat-mode pon" title="pondering">●</span>' : '';
-  return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
+  return `<div class="tv-tile${g.my_turn ? ' my-turn' : ''}${gameCardClass(g)}" data-bot="${esc(b.id)}" title="Open ${esc(b.name)} in the control panel">
     <div class="players"><span class="who">${playerHTML(b, g.opponent_title, g.opponent)} <span class="subtle">${g.opponent_rating || ''}</span></span>${materialHTML(g, oppClock)}${clock(oppClock)}</div>
     ${boardWrapHTML(g, board)}
     <div class="players"><span class="who">${playerHTML(b.username ? b : null, '', b.username || b.name)} <span class="subtle">${g.rating || ''}</span>${mode}</span>${materialHTML(g, myClock)}${clock(myClock)}</div>
