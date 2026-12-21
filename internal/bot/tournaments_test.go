@@ -273,9 +273,6 @@ func TestTournamentAutoJoin(t *testing.T) {
 	if v := b.tourneys.views(b); len(v) != 3 || v[0].ID != "now" || !strings.HasSuffix(v[0].URL, "/tournament/now") {
 		t.Fatalf("views = %+v", v)
 	}
-	if !b.tourneys.inPlay(time.Now()) {
-		t.Error("a running joined arena should pause matchmaking")
-	}
 
 	// Details are read once for every arena not finished and not empty.
 	f.mu.Lock()

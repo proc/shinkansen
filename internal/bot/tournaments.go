@@ -484,19 +484,6 @@ func (t *tourneys) forgetFinished(now time.Time) {
 	}
 }
 
-// inPlay reports whether a joined arena is running now: matchmaking waits
-// so the bot is free when lichess pairs it.
-func (t *tourneys) inPlay(now time.Time) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, j := range t.joined {
-		if !now.Before(j.a.Starts()) && now.Before(j.a.Finishes()) {
-			return true
-		}
-	}
-	return false
-}
-
 func (t *tourneys) summary() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
