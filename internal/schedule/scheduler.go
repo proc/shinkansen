@@ -98,6 +98,7 @@ func New(store Persister, onChange func()) (*Scheduler, error) {
 	}
 	s := &Scheduler{store: store, onChange: onChange, now: time.Now, wake: make(chan struct{}, 1), state: st}
 	s.client = lichess.New(s.baseURL(), st.Token)
+	s.client.SetLabel("scheduler")
 	return s, nil
 }
 
@@ -148,6 +149,7 @@ func (s *Scheduler) SetToken(tok string) error {
 		return err
 	}
 	s.client = lichess.New(s.baseURL(), s.state.Token)
+	s.client.SetLabel("scheduler")
 	for _, e := range s.state.Schedules {
 		e.Error, e.RetryAt, e.Fails = "", time.Time{}, 0
 	}

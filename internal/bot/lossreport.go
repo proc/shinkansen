@@ -96,6 +96,11 @@ type LossReport struct {
 	LichessExport      json.RawMessage `json:"lichess_export,omitempty"`
 	LichessExportError string          `json:"lichess_export_error,omitempty"`
 
+	// APIRequests is every HTTP request shinkansen sent, from every bot in
+	// the process, from the game's start to its end: what may have taken
+	// lichess move slots from our move POSTs.
+	APIRequests []lichess.APIRequest `json:"api_requests,omitempty"`
+
 	Counters GameCounters `json:"counters"`
 	Engine   EngineReport `json:"engine"`
 	Play     PlaySettings `json:"play_settings"`
@@ -376,6 +381,7 @@ func (r *LossReport) Compact() {
 	}
 	r.Engine.Options = nil
 	r.Chat = nil
+	r.APIRequests = nil
 	var log []GameLogLine
 	dropped := 0
 	for _, l := range r.Log {
@@ -386,7 +392,7 @@ func (r *LossReport) Compact() {
 		log = append(log, l)
 	}
 	r.Log, r.LogTruncated = log, r.LogTruncated+dropped
-	r.Notes = append(r.Notes, "compact copy: raw telemetry lines, engine options, chat and debug log lines dropped; iterations and time_manager cut to the last 6 per move (the full report is on the server)")
+	r.Notes = append(r.Notes, "compact copy: raw telemetry lines, engine options, chat, api_requests and debug log lines dropped; iterations and time_manager cut to the last 6 per move (the full report is on the server)")
 }
 
 // gameLogCopy is the report as the game log keeps it: compact, so that
@@ -400,7 +406,7 @@ func (r *LossReport) gameLogCopy() *LossReport {
 	}
 	c.Notes = append([]string(nil), r.Notes...)
 	c.Compact()
-	c.Notes[len(c.Notes)-1] = "the game log keeps reports compact: raw telemetry lines, engine options, chat and debug log lines dropped; iterations and time_manager cut to the last 6 per move (a lost game's loss report has them in full)"
+	c.Notes[len(c.Notes)-1] = "the game log keeps reports compact: raw telemetry lines, engine options, chat, api_requests and debug log lines dropped; iterations and time_manager cut to the last 6 per move (a lost game's loss report has them in full)"
 	return &c
 }
 
@@ -438,6 +444,7 @@ Their moves: expected says whether it was the reply our engine predicted (ponder
 unsent_move: a move we were choosing or sending when the game ended (typical of losses on time); resign=true there means we resigned.
 result incomplete: the runner stopped before the game ended (see panic for crashes, runs for each runner's stretch). A later report for the same game, if lost, covers the whole game.
 lichess_export: lichess's own record of the game: clocks (centiseconds, one per ply, lichess's view of the clock after each move), opening, and analysis/accuracy if lichess analysed it.
+api_requests: every HTTP request shinkansen sent during the game, from all its bots (bot = which one; scheduler/web for the others): method, url, start, ms to the response headers (for streams only the opening), status or error. Lichess holds a bot's move POSTs to a 300 ms grid once moves come fast; a move held 600 ms or more lost its slot, and the requests sent from the account or the machine just before it show what may have taken the slot.
 log: this game's log lines including engine output; counters: restarts, reconnects, rejected moves, errors. engine (config and options), play_settings and server (thread sharing, concurrent games, CPU, load) describe the setup at the time.`
 
 // ---- recording during the game ----
@@ -775,6 +782,9 @@ func (g *gameRunner) buildReport(s *lichess.GameState, result, incomplete, panic
 	}
 	if r.TracedFromPly > 0 {
 		r.Notes = append(r.Notes, fmt.Sprintf("plies before %d were played before any runner traced the game", r.TracedFromPly))
+	}
+	if !r.StartedAt.IsZero() {
+		r.APIRequests = lichess.RequestsBetween(r.StartedAt.Add(-time.Second), r.EndedAt, 4000)
 	}
 	r.Diagnosis = diagnose(r, g)
 	r.PGN = g.lossPGN(r, st)

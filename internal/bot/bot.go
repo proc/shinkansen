@@ -185,6 +185,7 @@ func (b *Bot) Start() error {
 	b.paused = ""
 	b.startedAt = time.Now()
 	b.client = lichess.New(b.cfg.URL, b.cfg.Token)
+	b.client.SetLabel(b.id)
 	b.games = map[string]*gameRunner{}
 	b.queue = nil
 	b.outgoing = map[string]*outgoingChallenge{}
@@ -689,7 +690,9 @@ func (b *Bot) Client() *lichess.Client {
 		return c
 	}
 	cfg := b.cfgSnapshot()
-	return lichess.New(cfg.URL, cfg.Token)
+	c := lichess.New(cfg.URL, cfg.Token)
+	c.SetLabel(b.id)
+	return c
 }
 
 // SendChallenge issues a challenge from the UI.

@@ -64,19 +64,22 @@ type Client struct {
 
 	mu           sync.Mutex
 	limitedUntil map[string]time.Time
+	label        atomic.Pointer[string] // names its requests in the request log
 }
 
 func New(baseURL, token string) *Client {
 	if !strings.HasSuffix(baseURL, "/") {
 		baseURL += "/"
 	}
-	return &Client{
+	c := &Client{
 		base:         baseURL,
 		token:        token,
-		http:         &http.Client{Timeout: 15 * time.Second},
-		stream:       &http.Client{},
 		limitedUntil: map[string]time.Time{},
 	}
+	tr := &loggingTransport{base: http.DefaultTransport, label: &c.label}
+	c.http = &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	c.stream = &http.Client{Transport: tr}
+	return c
 }
 
 func (c *Client) BaseURL() string { return c.base }
