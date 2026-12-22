@@ -78,8 +78,10 @@ type gameRunner struct {
 	// two of our move requests in a row, and cleared once we have been slow
 	// enough for its allowance to refill; held counts the current run;
 	// slack is the time beyond lichess's grid our moves took since pacing
-	// began; moveBack is when our last move request came back.
+	// began; moveBack is when our last move request came back; sendBase is
+	// this game's quickest move request, the plain round trip to lichess.
 	pace     bool
+	sendBase time.Duration
 	held     int
 	slack    time.Duration
 	moveBack time.Time
@@ -904,9 +906,10 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	}
 }
 
-// paceHoldMs is how long a move request must take to count as held by
-// lichess: unheld ones come back in a few tens of ms.
-const paceHoldMs = 150
+// paceHoldMs is how much longer than the game's quickest one a move request
+// must take to count as held by lichess. The round trip alone is about 25 ms
+// from Europe but 155 ms from the US west coast.
+const paceHoldMs = 120
 
 // Lichess's allowance seems to refill by one move every paceGrid. Pacing
 // ends once our moves have taken paceRelease longer than that in all: a hold
@@ -916,13 +919,14 @@ const (
 	paceRelease = 3 * time.Second
 )
 
-// paceMove waits, once lichess is throttling our moves, until MovePacing
-// has passed since our previous move request came back.
+// paceMove waits, once lichess is throttling our moves, until this one will
+// reach lichess MovePacing after it took the previous one: that was half a
+// round trip before its reply came back, and this one takes the other half.
 func (g *gameRunner) paceMove(ctx context.Context, cfg *config.Config) {
 	if cfg.MovePacing <= 0 || !g.pace || g.moveBack.IsZero() || g.isCorrespondence() {
 		return
 	}
-	wait := time.Until(g.moveBack.Add(time.Duration(cfg.MovePacing) * time.Millisecond))
+	wait := time.Until(g.moveBack.Add(time.Duration(cfg.MovePacing)*time.Millisecond - g.sendBase))
 	if wait <= 0 {
 		return
 	}
@@ -941,6 +945,9 @@ func (g *gameRunner) notePaceHold(plies int, sent time.Duration) {
 	now := time.Now()
 	gap := now.Sub(g.moveBack)
 	g.moveBack = now
+	if g.sendBase == 0 || sent < g.sendBase {
+		g.sendBase = sent
+	}
 	if plies < lagSkipPlies {
 		return
 	}
@@ -950,14 +957,14 @@ func (g *gameRunner) notePaceHold(plies int, sent time.Duration) {
 		}
 		return
 	}
-	if sent >= paceHoldMs*time.Millisecond {
+	if sent-g.sendBase >= paceHoldMs*time.Millisecond {
 		g.held++
 	} else {
 		g.held = 0
 	}
 	if g.held >= 2 {
 		g.pace, g.slack = true, 0
-		g.logf("info", "Lichess is holding our moves (%d ms): pacing moves until its allowance refills", sent.Milliseconds())
+		g.logf("info", "Lichess is holding our moves (%d ms, usually %d): pacing moves until its allowance refills", sent.Milliseconds(), g.sendBase.Milliseconds())
 	}
 }
 

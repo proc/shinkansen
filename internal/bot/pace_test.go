@@ -40,8 +40,8 @@ func TestMovePacing(t *testing.T) {
 	}
 	start = time.Now()
 	g.paceMove(context.Background(), cfg)
-	if d := time.Since(start); d < 180*time.Millisecond || d > 300*time.Millisecond {
-		t.Fatalf("paced wait %v, want about 200ms", d)
+	if d := time.Since(start); d < 150*time.Millisecond || d > 270*time.Millisecond {
+		t.Fatalf("paced wait %v, want about 170ms (200 less the 30ms round trip)", d)
 	}
 	// Already past the interval: no wait.
 	g.moveBack = time.Now().Add(-time.Second)
@@ -79,5 +79,30 @@ func TestMovePacing(t *testing.T) {
 	g.notePaceHold(84, 250*time.Millisecond)
 	if !g.pace {
 		t.Fatal("not paced again after two held moves")
+	}
+}
+
+// From a server far from lichess every move request takes long: that is not a
+// hold (all 108 games on such a server were paced, up to 12 s of a 30 s game).
+func TestMovePacingFarServer(t *testing.T) {
+	g := newGameRunner(New("b", config.Default(), NewHub()), "g1")
+	g.full = &lichess.GameFull{Speed: "bullet"}
+	for i, ms := range []int{158, 179, 159, 158, 158, 160, 156, 246, 158, 163, 209, 167, 158} {
+		g.notePaceHold(1+2*i, time.Duration(ms)*time.Millisecond)
+		if g.pace {
+			t.Fatalf("paced by the plain round trip (move %d)", i+1)
+		}
+	}
+	// Real holds on top of it still count.
+	g.notePaceHold(31, 300*time.Millisecond)
+	g.notePaceHold(33, 300*time.Millisecond)
+	if !g.pace {
+		t.Fatal("not paced after two held moves")
+	}
+	// The wait allows for the round trip: 310 ms apart at lichess's end.
+	start := time.Now()
+	g.paceMove(context.Background(), &config.Config{MovePacing: 310})
+	if d := time.Since(start); d < 130*time.Millisecond || d > 260*time.Millisecond {
+		t.Fatalf("paced wait %v, want about 154ms", d)
 	}
 }

@@ -27,8 +27,8 @@ type Config struct {
 	// MovePacing (ms, 0 = off): once lichess has held two of our moves in a
 	// row in a game (it holds a bot's move requests to a 300 ms grid after a
 	// burst of fast moves), and until its allowance has had time to refill, each
-	// move is sent no sooner than this long
-	// after the previous one came back. Sending just off the grid keeps
+	// move is timed to reach lichess no sooner than this long after the
+	// previous one. Sending just off the grid keeps
 	// lichess's allowance from running dry, so another request no longer
 	// pushes a move to the next slot (600 ms or more).
 	MovePacing              int    `yaml:"move_pacing" json:"move_pacing"`
