@@ -21,10 +21,17 @@ type Config struct {
 
 	Engine EngineConfig `yaml:"engine" json:"engine"`
 
-	AbortTime               int    `yaml:"abort_time" json:"abort_time"`                   // seconds
-	FakeThinkTime           bool   `yaml:"fake_think_time" json:"fake_think_time"`         //
-	RateLimitingDelay       int    `yaml:"rate_limiting_delay" json:"rate_limiting_delay"` // ms
-	MoveOverhead            int    `yaml:"move_overhead" json:"move_overhead"`             // ms
+	AbortTime         int  `yaml:"abort_time" json:"abort_time"`                   // seconds
+	FakeThinkTime     bool `yaml:"fake_think_time" json:"fake_think_time"`         //
+	RateLimitingDelay int  `yaml:"rate_limiting_delay" json:"rate_limiting_delay"` // ms
+	// MovePacing (ms, 0 = off): once lichess has held two of our moves in a
+	// row in a game (it holds a bot's move requests to a 300 ms grid after a
+	// burst of fast moves), each later move is sent no sooner than this long
+	// after the previous one came back. Sending just off the grid keeps
+	// lichess's allowance from running dry, so another request no longer
+	// pushes a move to the next slot (600 ms or more).
+	MovePacing              int    `yaml:"move_pacing" json:"move_pacing"`
+	MoveOverhead            int    `yaml:"move_overhead" json:"move_overhead"` // ms
 	MaxTakebacksAccepted    int    `yaml:"max_takebacks_accepted" json:"max_takebacks_accepted"`
 	QuitAfterAllGamesFinish bool   `yaml:"quit_after_all_games_finish" json:"quit_after_all_games_finish"`
 	PGNDirectory            string `yaml:"pgn_directory" json:"pgn_directory"`
@@ -334,6 +341,7 @@ func Default() *Config {
 		AbortTime:            30,
 		FakeThinkTime:        false,
 		RateLimitingDelay:    0,
+		MovePacing:           310,
 		MoveOverhead:         2000,
 		MaxTakebacksAccepted: 0,
 		PGNFileGrouping:      "game",

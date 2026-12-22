@@ -2190,6 +2190,7 @@ const SCHEMA = {
       ['abort_time', 'Abort if opponent doesn\'t move (s)', 'int'],
       ['move_overhead', 'Move overhead (ms)', 'int'],
       ['rate_limiting_delay', 'Delay after each move (ms)', 'int'],
+      ['move_pacing', 'Space moves once lichess throttles them (ms, 0 = off)', 'int'],
       ['fake_think_time', 'Fake think time for instant moves', 'bool'],
       ['max_takebacks_accepted', 'Takebacks to accept per game', 'int'],
       ['quit_after_all_games_finish', 'Stop waits for games to finish', 'bool'],

@@ -233,6 +233,7 @@ type PlaySettings struct {
 	MoveOverhead           int  `json:"move_overhead"`
 	FakeThinkTime          bool `json:"fake_think_time"`
 	RateLimitingDelay      int  `json:"rate_limiting_delay"`
+	MovePacing             int  `json:"move_pacing"`
 	AbortTime              int  `json:"abort_time"`
 	Concurrency            int  `json:"concurrency"`
 	CorrespondenceMoveTime int  `json:"correspondence_move_time,omitempty"`
@@ -436,7 +437,7 @@ const lossReportAbout = `Shinkansen loss report: one lost game of a Lichess bot,
 setup: the settings that shaped play in one place: time_control (minutes+increment seconds, or days), engine, threads (when the game ended; threads_min/max over our moves, which change with thread sharing), hash_mb, ponder, multipv, syzygy_path, move_overhead_ms, go_commands (fixed limits replacing the clock), share_threads/solo, cpus and games_playing (this bot's games when it ended, this one included). engine.option_values has every engine option's value.
 Read diagnosis first (an automatic first reading: summary lines, termination, clock, eval drops ranked by expected_loss = points of 100 of expected score lost, slowest moves, engine book use, time-budget problems; a drop shows where our engine noticed trouble, often a move or more after the mistake), then notes and runs (whether the trace is complete), then plies.
 plies: one entry per ply from traced_from_ply on; side us/them; fen is the position the move was played in (re-analyse it with an engine); san/move the move.
-Times are milliseconds unless noted. wtime/btime: clocks lichess reported after that ply. Our moves: clock_before = our clock when the position reached us; clock_after = our clock once lichess had our move (increment included); prep_ms (position in -> search start), search_ms (our wall time for the search), other_ms (fake think, delays), send_ms (move POST round trip); engine_ms = search time the engine itself reported; lag_ms = clock lost beyond what we timed (network/lichess); lag_estimate_ms = what the engine was told to allow for; limits = what the engine was given (wtime/btime already reduced by move_overhead; movetime for fixed-time moves).
+Times are milliseconds unless noted. wtime/btime: clocks lichess reported after that ply. Our moves: clock_before = our clock when the position reached us; clock_after = our clock once lichess had our move (increment included); prep_ms (position in -> search start), search_ms (our wall time for the search), other_ms (fake think, delays, move pacing), send_ms (move POST round trip); engine_ms = search time the engine itself reported; lag_ms = clock lost beyond what we timed (network/lichess); lag_estimate_ms = what the engine was told to allow for; limits = what the engine was given (wtime/btime already reduced by move_overhead; movetime for fixed-time moves).
 eval/eval_cp: from our side's point of view (mate = +-100000 in eval_cp; a tablebase or other proven win/loss, which engines send as about +-20000 cp, = +-50000 and eval "TB win"/"TB loss" with the engine's score); bound set = not an exact score. depth/seldepth/nodes/nps/hashfull/tbhits: the final search info. pv and ponder_move in SAN. iterations: the search depth by depth (score, nodes, time, pv in SAN) to see how the eval and the chosen line moved as it deepened. ponderhit: the move came from a ponder search the opponent's reply confirmed (iterations then include the pondering).
 source: engine, book (shinkansen's polyglot book), egtb, chessdb, cloud, explorer, fallback (random legal move after lichess rejected ours).
 telemetry (engines such as Esper that report it), as it stood when the engine sent bestmove: book = the engine played this move from its own book (source prep|hand|book, and which book); book_moves = engine book moves so far; time = the engine's time manager for this search (soft/hard limits and target, fixed = fixed time); root = root moves by share of the search effort with scores; thread_depths = depth per search thread; syzygy_pieces = tablebases loaded. time_manager: each change of the engine's time manager during the search, raw (Esper: soft/hard/target ms and the factors falling, reduction, instability, effort, bmc), with t = ms into the search, depth and best move then. telemetry_last: the search's last raw telemetry line (act = lines being searched, root, threads, nodes).
@@ -755,7 +756,7 @@ func (g *gameRunner) buildReport(s *lichess.GameState, result, incomplete, panic
 		r.Engine.Options = g.eng.Options()
 	}
 	r.Play = PlaySettings{
-		MoveOverhead: cfg.MoveOverhead, FakeThinkTime: cfg.FakeThinkTime, RateLimitingDelay: cfg.RateLimitingDelay,
+		MoveOverhead: cfg.MoveOverhead, FakeThinkTime: cfg.FakeThinkTime, RateLimitingDelay: cfg.RateLimitingDelay, MovePacing: cfg.MovePacing,
 		AbortTime: cfg.AbortTime, Concurrency: cfg.Challenge.Concurrency, CorrespondenceMoveTime: cfg.Correspondence.MoveTime,
 	}
 	if or, ok := g.eng.(engine.OptionReporter); ok {

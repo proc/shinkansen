@@ -74,6 +74,13 @@ type gameRunner struct {
 	// position, and its fallback then played random moves.
 	movedAt int
 
+	// Move pacing (config MovePacing): pace is set once lichess has held
+	// two of our move requests in a row; held counts the current run;
+	// moveBack is when our last move request came back.
+	pace     bool
+	held     int
+	moveBack time.Time
+
 	// Move lag: what each of our moves costs our clock beyond the time from
 	// receiving the opponent's move to sending ours (network both ways,
 	// lichess, our own processing). Measured from the clock lichess shows
@@ -836,6 +843,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	if src := res.Info.Source; src != "engine" && cfg.FakeThinkTime && len(g.state.MoveList()) > 1 {
 		g.fakeThink(ctx, cfg, time.Since(start))
 	}
+	g.paceMove(ctx, cfg)
 	sentAt := time.Now()
 	for attempt := 0; attempt < 3; attempt++ {
 		err = g.b.client.MakeMove(ctx, g.id, res.Move, offerDraw)
@@ -865,6 +873,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	}
 	g.movedAt = plies
 	sent := time.Since(sentAt)
+	g.notePaceHold(plies, sent)
 	// Clocks run only once both sides have moved, and the first moves of a
 	// game are slow on lichess's end too: they say nothing about later ones.
 	if plies >= lagSkipPlies && !g.isCorrespondence() {
@@ -889,6 +898,47 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 		case <-ctx.Done():
 		case <-time.After(time.Duration(d) * time.Millisecond):
 		}
+	}
+}
+
+// paceHoldMs is how long a move request must take to count as held by
+// lichess: unheld ones come back in a few tens of ms.
+const paceHoldMs = 150
+
+// paceMove waits, once lichess is throttling our moves, until MovePacing
+// has passed since our previous move request came back.
+func (g *gameRunner) paceMove(ctx context.Context, cfg *config.Config) {
+	if cfg.MovePacing <= 0 || !g.pace || g.moveBack.IsZero() || g.isCorrespondence() {
+		return
+	}
+	wait := time.Until(g.moveBack.Add(time.Duration(cfg.MovePacing) * time.Millisecond))
+	if wait <= 0 {
+		return
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// notePaceHold records how long the move request for the position at plies
+// took, and turns pacing on for the rest of the game after two held ones
+// in a row.
+func (g *gameRunner) notePaceHold(plies int, sent time.Duration) {
+	g.moveBack = time.Now()
+	if plies < lagSkipPlies || g.pace {
+		return
+	}
+	if sent >= paceHoldMs*time.Millisecond {
+		g.held++
+	} else {
+		g.held = 0
+	}
+	if g.held >= 2 {
+		g.pace = true
+		g.logf("info", "Lichess is holding our moves (%d ms): pacing moves from now on", sent.Milliseconds())
 	}
 }
 
