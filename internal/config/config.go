@@ -26,7 +26,8 @@ type Config struct {
 	RateLimitingDelay int  `yaml:"rate_limiting_delay" json:"rate_limiting_delay"` // ms
 	// MovePacing (ms, 0 = off): once lichess has held two of our moves in a
 	// row in a game (it holds a bot's move requests to a 300 ms grid after a
-	// burst of fast moves), each later move is sent no sooner than this long
+	// burst of fast moves), and until its allowance has had time to refill, each
+	// move is sent no sooner than this long
 	// after the previous one came back. Sending just off the grid keeps
 	// lichess's allowance from running dry, so another request no longer
 	// pushes a move to the next slot (600 ms or more).

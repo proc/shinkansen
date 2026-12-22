@@ -57,4 +57,27 @@ func TestMovePacing(t *testing.T) {
 	if time.Since(start) > 50*time.Millisecond {
 		t.Fatal("waited with pacing off")
 	}
+
+	// Moves on the grid keep pacing on; a few seconds of slower play end it,
+	// and it takes two held moves in a row to start again.
+	for i := 0; i < 20; i++ {
+		g.moveBack = time.Now().Add(-335 * time.Millisecond)
+		g.notePaceHold(30+2*i, 25*time.Millisecond)
+	}
+	if !g.pace {
+		t.Fatal("pacing ended while moves stayed on the grid")
+	}
+	g.moveBack = time.Now().Add(-4 * time.Second)
+	g.notePaceHold(80, 25*time.Millisecond)
+	if g.pace {
+		t.Fatal("still paced after the allowance refilled")
+	}
+	g.notePaceHold(82, 250*time.Millisecond)
+	if g.pace {
+		t.Fatal("paced again after one held move")
+	}
+	g.notePaceHold(84, 250*time.Millisecond)
+	if !g.pace {
+		t.Fatal("not paced again after two held moves")
+	}
 }

@@ -75,10 +75,13 @@ type gameRunner struct {
 	movedAt int
 
 	// Move pacing (config MovePacing): pace is set once lichess has held
-	// two of our move requests in a row; held counts the current run;
-	// moveBack is when our last move request came back.
+	// two of our move requests in a row, and cleared once we have been slow
+	// enough for its allowance to refill; held counts the current run;
+	// slack is the time beyond lichess's grid our moves took since pacing
+	// began; moveBack is when our last move request came back.
 	pace     bool
 	held     int
+	slack    time.Duration
 	moveBack time.Time
 
 	// Move lag: what each of our moves costs our clock beyond the time from
@@ -905,6 +908,14 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 // lichess: unheld ones come back in a few tens of ms.
 const paceHoldMs = 150
 
+// Lichess's allowance seems to refill by one move every paceGrid. Pacing
+// ends once our moves have taken paceRelease longer than that in all: a hold
+// in the opening passes, and fast moves later in the game go through again.
+const (
+	paceGrid    = 300 * time.Millisecond
+	paceRelease = 3 * time.Second
+)
+
 // paceMove waits, once lichess is throttling our moves, until MovePacing
 // has passed since our previous move request came back.
 func (g *gameRunner) paceMove(ctx context.Context, cfg *config.Config) {
@@ -924,11 +935,19 @@ func (g *gameRunner) paceMove(ctx context.Context, cfg *config.Config) {
 }
 
 // notePaceHold records how long the move request for the position at plies
-// took, and turns pacing on for the rest of the game after two held ones
-// in a row.
+// took. It turns pacing on after two held ones in a row, and off again once
+// lichess's allowance has had time to refill.
 func (g *gameRunner) notePaceHold(plies int, sent time.Duration) {
-	g.moveBack = time.Now()
-	if plies < lagSkipPlies || g.pace {
+	now := time.Now()
+	gap := now.Sub(g.moveBack)
+	g.moveBack = now
+	if plies < lagSkipPlies {
+		return
+	}
+	if g.pace {
+		if g.slack = max(0, g.slack+gap-paceGrid); g.slack >= paceRelease {
+			g.pace, g.held = false, 0
+		}
 		return
 	}
 	if sent >= paceHoldMs*time.Millisecond {
@@ -937,8 +956,8 @@ func (g *gameRunner) notePaceHold(plies int, sent time.Duration) {
 		g.held = 0
 	}
 	if g.held >= 2 {
-		g.pace = true
-		g.logf("info", "Lichess is holding our moves (%d ms): pacing moves from now on", sent.Milliseconds())
+		g.pace, g.slack = true, 0
+		g.logf("info", "Lichess is holding our moves (%d ms): pacing moves until its allowance refills", sent.Milliseconds())
 	}
 }
 
