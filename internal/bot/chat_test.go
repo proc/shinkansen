@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -118,6 +119,29 @@ func TestGreetingSendsEveryMessageInOrder(t *testing.T) {
 	want := "player: Hi, I'm MyBot. | player: Good luck! | player: Type !help for commands. | spectator: Welcome. | spectator: Enjoy the game."
 	if got := strings.Join(sent, " | "); got != want {
 		t.Errorf("sent %q\nwant %q", got, want)
+	}
+}
+
+// The hello is left out where it would cost clock: lichess holds moves that
+// come right after a run of chat messages.
+func TestFastGamesSkipHello(t *testing.T) {
+	for _, c := range []struct {
+		clock string
+		fast  bool
+	}{
+		{`{"clock":{"initial":30000,"increment":0}}`, true},
+		{`{"clock":{"initial":60000,"increment":0}}`, true},
+		{`{"clock":{"initial":60000,"increment":1000}}`, false},
+		{`{"clock":{"initial":120000,"increment":0}}`, false},
+		{`{}`, false}, // correspondence
+	} {
+		g := &gameRunner{full: &lichess.GameFull{}}
+		if err := json.Unmarshal([]byte(c.clock), g.full); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.isFast(); got != c.fast {
+			t.Errorf("%s: fast %v, want %v", c.clock, got, c.fast)
+		}
 	}
 }
 

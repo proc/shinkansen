@@ -351,6 +351,14 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 	}
 }
 
+// isFast reports whether this is a game of a minute or less a side with no
+// increment. Lichess counts chat messages and moves against one allowance, so
+// saying hello there gets our first moves held on our own clock.
+func (g *gameRunner) isFast() bool {
+	c := g.full.Clock
+	return c != nil && c.Initial > 0 && c.Initial <= 60_000 && c.Increment == 0
+}
+
 func (g *gameRunner) isCorrespondence() bool {
 	return g.full != nil && g.full.Speed == "correspondence"
 }
@@ -409,7 +417,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 		if !already {
 			already = g.checkpointGreeted()
 		}
-		if len(gf.State.MoveList()) < 2 && !already {
+		if len(gf.State.MoveList()) < 2 && !already && !g.isFast() {
 			g.sendGreeting(ctx, cfg.Greeting.Hello, cfg.Greeting.HelloSpectators)
 		}
 	}
