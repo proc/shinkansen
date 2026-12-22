@@ -134,6 +134,10 @@ func (t gameType) key() string {
 	return fmt.Sprintf("%s/%d+%d/%dd/%v", t.variant, t.base, t.inc, t.days, t.rated)
 }
 
+func (t gameType) fast() bool {
+	return t.days == 0 && isFastClock(int64(t.base)*1000, int64(t.inc)*1000)
+}
+
 func (t gameType) String() string {
 	mode := "casual"
 	if t.rated {
@@ -211,9 +215,22 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 	b := m.b
 	mc := cfg.Matchmaking
 	t := m.chooseGameType(cfg)
+	if b.slots.fastBusy() {
+		// Only one fast game at a time: look for another kind to offer.
+		for i := 0; i < 50 && t.fast(); i++ {
+			t = m.chooseGameType(cfg)
+		}
+		if t.fast() {
+			m.mu.Lock()
+			m.lastChallenge = time.Time{} // none sent: try again as soon as it ends
+			m.mu.Unlock()
+			m.setStatus("waiting: a fast game is being played")
+			return nil
+		}
+	}
 	m.setStatus("looking for an opponent (" + t.String() + ")")
 
-	bots, err := b.client.OnlineBots(ctx, 200)
+	bots, err := b.client.OnlineBots(lichess.Background(ctx), 200)
 	if err != nil {
 		return fmt.Errorf("listing online bots: %w", err)
 	}
@@ -311,6 +328,9 @@ func (m *matchmaker) challenge(ctx context.Context, cfg *config.Config) error {
 	// An incoming challenge may have been accepted while we looked for an
 	// opponent: check again and hold the slot while the request is in flight.
 	reserved := b.slots.take(func() bool {
+		if t.fast() && b.slots.fastBusyLocked() {
+			return false
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.activeCount() >= cfg.Challenge.Concurrency || len(b.queue) > 0 || b.starting() || b.quitting || b.paused != "" {

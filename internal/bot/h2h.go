@@ -44,7 +44,7 @@ func (g *gameRunner) loadH2H(ctx context.Context, client *lichess.Client, me str
 		return
 	}
 	h := &HeadToHead{}
-	if t, err := client.Crosstable(ctx, me, opp.ID); err != nil {
+	if t, err := client.Crosstable(lichess.Background(ctx), me, opp.ID); err != nil {
 		g.logf("debug", "score against %s: %v", opp.PlainName(), err)
 	} else {
 		h.Score = h2hScore(&t.Score, me, opp.ID)

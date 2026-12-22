@@ -248,6 +248,15 @@ func runFakeGameOpts(t *testing.T, engineCfg config.EngineConfig, drawOffers, lo
 		t.Fatal("game did not finish")
 	}
 
+	// The goodbye is sent in the background: it does not hold up the next game.
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		f.mu.Lock()
+		done := strings.Contains(strings.Join(f.chats, "\n"), "player:Good game!")
+		f.mu.Unlock()
+		if done {
+			break
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.declined["cbad"] != "variant" {

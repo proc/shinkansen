@@ -65,6 +65,23 @@ sharing is on it replaces the `Threads` value in each bot's engine options. **Th
 every CPU core; set it lower to leave cores free. Only UCI engines with a `Threads` option take part; any
 other engine is counted as using one thread.
 
+## Fast games and lichess's request limit
+
+After a burst of quick requests, lichess takes only one every 300 ms from a server's address and holds the
+rest, while the clock of the bot whose move is held runs. All bots on a server share that allowance, so
+shinkansen queues their requests together once it sees moves being held:
+
+- Moves go out one at a time, just off lichess's 300 ms grid, the bot with the least time first. Waiting
+  counts too, so no bot is passed over for good. The queue ends when the allowance has had time to refill;
+  while lichess holds nothing, moves are never delayed.
+- Chat, ratings, opponent lookups and other requests that can wait go after moves. During a fast game (a
+  minute or less a side, no increment) they also wait, up to 10 seconds each, until there is allowance to spare.
+- `move_pacing` (default 310) is the spacing in ms for a bot's moves; 0 lets them skip the queue.
+
+The queue shares the allowance out but cannot add to it, so by default the bots play **one fast game at a
+time** (user menu → Server settings). While one is on, they offer and accept only slower games, and challenges
+to fast ones wait in the queue. Arena games, and challenges you send or accept by hand, are allowed through.
+
 ## Scheduled tournaments
 
 The **Tournaments** page (top bar) creates lichess tournaments on a schedule: Arena or Swiss, daily, on chosen

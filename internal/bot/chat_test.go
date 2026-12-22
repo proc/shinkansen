@@ -110,10 +110,10 @@ func TestGreetingSendsEveryMessageInOrder(t *testing.T) {
 	b.client = lichess.New(srv.URL, "tok")
 	b.account = &lichess.User{ID: "mybot", Username: "MyBot"}
 	g := &gameRunner{b: b, id: "game1", me: "white", full: &lichess.GameFull{}}
-	g.sendGreeting(context.Background(),
+	g.post(context.Background(), g.greetingLines(
 		config.Messages{"Hi, I'm {me}.", "Good luck!", "Type !help for commands."},
-		config.Messages{"Welcome.", "Enjoy the game."})
-	g.sendGreeting(context.Background(), nil, config.Messages{}) // none: says nothing
+		config.Messages{"Welcome.", "Enjoy the game."}))
+	g.post(context.Background(), g.greetingLines(nil, config.Messages{})) // none: says nothing
 	mu.Lock()
 	defer mu.Unlock()
 	want := "player: Hi, I'm MyBot. | player: Good luck! | player: Type !help for commands. | spectator: Welcome. | spectator: Enjoy the game."

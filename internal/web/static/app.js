@@ -2190,7 +2190,7 @@ const SCHEMA = {
       ['abort_time', 'Abort if opponent doesn\'t move (s)', 'int'],
       ['move_overhead', 'Move overhead (ms)', 'int'],
       ['rate_limiting_delay', 'Delay after each move (ms)', 'int'],
-      ['move_pacing', 'Space moves once lichess throttles them (ms, 0 = off)', 'int'],
+      ['move_pacing', 'Space moves once lichess throttles this server (ms, 0 = no waiting)', 'int'],
       ['fake_think_time', 'Fake think time for instant moves', 'bool'],
       ['max_takebacks_accepted', 'Takebacks to accept per game', 'int'],
       ['quit_after_all_games_finish', 'Stop waits for games to finish', 'bool'],
@@ -3105,11 +3105,13 @@ function settingsModal() {
     <div class="row"><label for="setThreads">Threads to share</label>
       <input id="setThreads" type="number" min="0" step="1" value="${S.settings?.threads || 0}">
       <div class="help">0 uses every CPU core (this machine has ${S.settings?.cpu_cores || '?'}). Set a lower number to leave cores free.</div></div>
+    <div class="row"><label><input id="setOneFast" type="checkbox" ${S.settings?.many_fast_games ? '' : 'checked'}> One fast game at a time, all bots together</label>
+      <div class="help">Fast games have a minute or less a side and no increment. Once moves come fast, lichess takes only one request every 300 ms from this whole server, so two such games run each other's clocks down. While one is being played, bots offer and accept only slower games. Arena games and challenges you send or accept by hand are allowed through.</div></div>
     <div class="buttons"><button data-close>${ic('x')}Cancel</button><button class="primary" id="setGo">${ic('save')}Save</button></div>`, (m, close) => {
     $('#setGo', m).onclick = async () => {
       const n = Number($('#setMax', m).value), th = Number($('#setThreads', m).value);
       if (!Number.isInteger(n) || n < 0 || !Number.isInteger(th) || th < 0) { toast('Enter a whole number, 0 or more', 'err'); return; }
-      const res = await act(() => api('PUT', '/api/settings', { max_games: n, share_threads: $('#setShare', m).checked, threads: th }), 'Settings saved');
+      const res = await act(() => api('PUT', '/api/settings', { max_games: n, share_threads: $('#setShare', m).checked, threads: th, many_fast_games: !$('#setOneFast', m).checked }), 'Settings saved');
       if (res) { S.settings = res; renderTopbar(); close(); }
     };
   });

@@ -285,3 +285,58 @@ func TestChallengesKeptWhileSlotsFree(t *testing.T) {
 		t.Fatal("a challenge was withdrawn with a slot still free")
 	}
 }
+
+func clockChallenge(id string, limit, inc int) *lichess.Challenge {
+	return &lichess.Challenge{ID: id, TimeControl: lichess.TimeControl{Type: "clock", Limit: limit, Increment: inc}}
+}
+
+// One fast game at a time across the bots: the next waits in the queue while
+// slower ones go ahead, unless the setting allows several.
+func TestOneFastGameAtATime(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	m := NewManager(&memStore{})
+	a, b := runtimeBot(t, m, "a", 5), runtimeBot(t, m, "b", 5)
+	b.client = lichess.New(srv.URL, "t")
+	playing := &gameRunner{}
+	playing.fast.Store(true)
+	a.games["g1"] = playing
+	queue := func() {
+		b.queue = []*queuedChallenge{{c: clockChallenge("fast", 60, 0)}, {c: clockChallenge("slow", 60, 1)}}
+	}
+	queue()
+	b.acceptFromQueue(context.Background(), b.cfgSnapshot())
+	if !b.accepting["slow"] || b.accepting["fast"] || len(b.queue) != 1 {
+		t.Fatalf("accepting %v with %d queued, want only the slower game", b.accepting, len(b.queue))
+	}
+	delete(b.accepting, "slow")
+
+	// Fast challenges waiting for an answer are withdrawn, slower ones kept.
+	b.outgoing["f"] = &outgoingChallenge{c: clockChallenge("f", 30, 0), sentAt: time.Now()}
+	b.outgoing["s"] = &outgoingChallenge{c: clockChallenge("s", 180, 0), sentAt: time.Now()}
+	b.expireOutgoing(context.Background())
+	if b.outgoing["f"] != nil || b.outgoing["s"] == nil {
+		t.Fatalf("left waiting: %v", b.outgoing)
+	}
+
+	// Matchmaking offers only slower games.
+	cfg := b.cfgSnapshot()
+	cfg.Matchmaking.ChallengeInitialTime, cfg.Matchmaking.ChallengeIncrement = []int{60}, []int{0}
+	if err := newMatchmaker(b).challenge(context.Background(), cfg); err != nil {
+		t.Fatalf("looked for an opponent for a second fast game: %v", err)
+	}
+
+	if err := m.SetSettings(Settings{ManyFastGames: true}); err != nil {
+		t.Fatal(err)
+	}
+	queue()
+	b.acceptFromQueue(context.Background(), b.cfgSnapshot())
+	if !b.accepting["fast"] {
+		t.Fatal("fast game refused with several allowed")
+	}
+	if !b.acceptingFast["fast"] {
+		t.Fatal("not noted as a fast game")
+	}
+}

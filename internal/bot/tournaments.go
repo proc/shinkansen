@@ -98,7 +98,7 @@ func (t *tourneys) tick(ctx context.Context, cfg *config.Config) {
 	t.mu.Unlock()
 	go func() {
 		defer func() { t.mu.Lock(); t.busy = false; t.mu.Unlock() }()
-		t.check(ctx, cfg)
+		t.check(lichess.Background(ctx), cfg)
 	}()
 }
 

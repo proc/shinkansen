@@ -407,7 +407,7 @@ func (s *Server) settingsView() map[string]any {
 	return map[string]any{
 		"max_games": set.MaxGames, "games_in_use": used, "game_limit": limit,
 		"share_threads": set.ShareThreads, "threads": set.Threads, "cpu_cores": runtime.NumCPU(),
-		"solo": s.mgr.SoloBot(),
+		"solo": s.mgr.SoloBot(), "many_fast_games": set.ManyFastGames,
 	}
 }
 

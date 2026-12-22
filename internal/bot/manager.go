@@ -48,7 +48,7 @@ func NewManager(store Persister) *Manager {
 	if s, err := store.LoadSettings(); err == nil {
 		s.MaxGames, s.Threads = max(s.MaxGames, 0), max(s.Threads, 0)
 		m.settings = s
-		m.slots.max = s.MaxGames
+		m.slots.max, m.slots.manyFast = s.MaxGames, s.ManyFastGames
 		m.threads.configure(s.ShareThreads, s.Threads)
 	}
 	return m
@@ -79,7 +79,7 @@ func (m *Manager) SetSettings(s Settings) error {
 	}
 	m.settings = s
 	m.slots.mu.Lock()
-	m.slots.max = s.MaxGames
+	m.slots.max, m.slots.manyFast = s.MaxGames, s.ManyFastGames
 	m.slots.mu.Unlock()
 	m.threads.configure(s.ShareThreads, s.Threads)
 	m.Hub.Publish(Event{Kind: "settings", Time: time.Now()})

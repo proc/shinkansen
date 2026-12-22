@@ -61,6 +61,7 @@ type Client struct {
 	token  string
 	http   *http.Client // for short requests
 	stream *http.Client // no timeout, for ndjson streams
+	gate   *gate        // the request queue all clients of this server share
 
 	mu           sync.Mutex
 	limitedUntil map[string]time.Time
@@ -75,6 +76,7 @@ func New(baseURL, token string) *Client {
 		base:         baseURL,
 		token:        token,
 		limitedUntil: map[string]time.Time{},
+		gate:         gateFor(baseURL),
 	}
 	tr := &loggingTransport{base: http.DefaultTransport, label: &c.label}
 	c.http = &http.Client{Timeout: 15 * time.Second, Transport: tr}
@@ -190,7 +192,12 @@ func (c *Client) doAccept(ctx context.Context, method, path string, form url.Val
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
+	turn, err := c.turn(ctx, path)
+	if err != nil {
+		return err
+	}
 	resp, err := c.http.Do(req)
+	turn.done(err == nil)
 	if err != nil {
 		return err
 	}
@@ -227,7 +234,12 @@ func (c *Client) Stream(ctx context.Context, path string, idle time.Duration, fn
 	if err != nil {
 		return err
 	}
+	turn, err := c.turn(ctx, path)
+	if err != nil {
+		return err
+	}
 	resp, err := c.stream.Do(req)
+	turn.done(err == nil)
 	if err != nil {
 		return err
 	}
@@ -347,8 +359,9 @@ func (c *Client) MakeMove(ctx context.Context, gameID, move string, offerDraw bo
 	return c.do(ctx, http.MethodPost, p, url.Values{}, nil)
 }
 
+// Chat gives way to moves: see Background.
 func (c *Client) Chat(ctx context.Context, gameID, room, text string) error {
-	return c.do(ctx, http.MethodPost, "api/bot/game/"+gameID+"/chat",
+	return c.do(Background(ctx), http.MethodPost, "api/bot/game/"+gameID+"/chat",
 		url.Values{"room": {room}, "text": {text}}, nil)
 }
 

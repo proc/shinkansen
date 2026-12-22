@@ -74,17 +74,14 @@ type gameRunner struct {
 	// position, and its fallback then played random moves.
 	movedAt int
 
-	// Move pacing (config MovePacing): pace is set once lichess has held
-	// two of our move requests in a row, and cleared once we have been slow
-	// enough for its allowance to refill; held counts the current run;
-	// slack is the time beyond lichess's grid our moves took since pacing
-	// began; moveBack is when our last move request came back; sendBase is
-	// this game's quickest move request, the plain round trip to lichess.
-	pace     bool
-	sendBase time.Duration
-	held     int
-	slack    time.Duration
-	moveBack time.Time
+	// fast: a game short enough for lichess's 300 ms limit on requests to
+	// decide it (isFastClock), of which the server plays one at a time;
+	// fastEnd takes it off the request queue's count.
+	fast    atomic.Bool
+	fastEnd func()
+	// throttled: lichess was holding this server's requests at our last move.
+	throttled bool
+	chatMu    sync.Mutex // keeps the messages of one post together
 
 	// Move lag: what each of our moves costs our clock beyond the time from
 	// receiving the opponent's move to sending ours (network both ways,
@@ -202,6 +199,11 @@ type streamMsg struct {
 
 func (g *gameRunner) run(ctx context.Context) {
 	defer close(g.done)
+	defer func() {
+		if g.fastEnd != nil {
+			g.fastEnd()
+		}
+	}()
 	defer func() {
 		if g.eng != nil {
 			g.quitEngine()
@@ -356,7 +358,30 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 // saying hello there gets our first moves held on our own clock.
 func (g *gameRunner) isFast() bool {
 	c := g.full.Clock
-	return c != nil && c.Initial > 0 && c.Initial <= 60_000 && c.Increment == 0
+	return c != nil && isFastClock(c.Initial, c.Increment)
+}
+
+// isFastClock is isFast for a clock in milliseconds.
+func isFastClock(initial, increment int64) bool {
+	return initial > 0 && initial <= 60_000 && increment == 0
+}
+
+// isFastChallenge is isFast for a challenge.
+func isFastChallenge(c *lichess.Challenge) bool {
+	tc := c.TimeControl
+	return tc.Type == "clock" && isFastClock(int64(tc.Limit)*1000, int64(tc.Increment)*1000)
+}
+
+// noteFast records whether this is a fast game once lichess has said so:
+// other fast challenges are withdrawn, and chat gives way to its moves.
+func (g *gameRunner) noteFast() {
+	fast := g.isFast()
+	if was := g.fast.Swap(fast); fast && !was {
+		go g.b.withdrawWaiting()
+	}
+	if fast && g.fastEnd == nil {
+		g.fastEnd = g.b.client.FastGame()
+	}
 }
 
 func (g *gameRunner) isCorrespondence() bool {
@@ -408,6 +433,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 		}
 	}
 	g.lastChange = time.Now()
+	g.noteFast()
 	if !g.greeted {
 		g.greeted = true
 		// A game is greeted once, not once per runner: a game that has not
@@ -418,7 +444,7 @@ func (g *gameRunner) onGameFull(ctx context.Context, cfg *config.Config, gf *lic
 			already = g.checkpointGreeted()
 		}
 		if len(gf.State.MoveList()) < 2 && !already && !g.isFast() {
-			g.sendGreeting(ctx, cfg.Greeting.Hello, cfg.Greeting.HelloSpectators)
+			g.postLater(ctx, g.greetingLines(cfg.Greeting.Hello, cfg.Greeting.HelloSpectators))
 		}
 	}
 	return nil
@@ -510,19 +536,44 @@ func (g *gameRunner) fmtGreeting(s string) string {
 	return r.Replace(s)
 }
 
-// sendGreeting says each room's messages, one after the other in order.
-func (g *gameRunner) sendGreeting(ctx context.Context, player, spectators config.Messages) {
-	say := func(room string, msgs config.Messages) {
-		for _, msg := range msgs {
-			if ctx.Err() != nil {
-				return
-			}
-			_ = g.b.client.Chat(ctx, g.id, room, g.fmtGreeting(msg))
-			g.sentChat(room, g.fmtGreeting(msg))
-		}
+type chatPost struct{ room, text string }
+
+// greetingLines is each room's messages, one after the other in order.
+func (g *gameRunner) greetingLines(player, spectators config.Messages) []chatPost {
+	var out []chatPost
+	for _, msg := range player {
+		out = append(out, chatPost{"player", g.fmtGreeting(msg)})
 	}
-	say("player", player)
-	say("spectator", spectators)
+	for _, msg := range spectators {
+		out = append(out, chatPost{"spectator", g.fmtGreeting(msg)})
+	}
+	return out
+}
+
+// postLater posts messages in order without holding up the game: chat waits
+// while moves need lichess's request allowance (lichess.Background). It goes
+// on after the game's runner is done, for the goodbye.
+func (g *gameRunner) postLater(ctx context.Context, msgs []chatPost) {
+	if len(msgs) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		g.post(ctx, msgs)
+	}()
+}
+
+func (g *gameRunner) post(ctx context.Context, msgs []chatPost) {
+	g.chatMu.Lock()
+	defer g.chatMu.Unlock()
+	for _, m := range msgs {
+		if err := g.b.client.Chat(ctx, g.id, m.room, m.text); err != nil {
+			g.b.log("warn", g.id, "chat: "+err.Error())
+			return
+		}
+		g.sentChat(m.room, m.text)
+	}
 }
 
 func (g *gameRunner) isMyTurn() bool {
@@ -778,7 +829,7 @@ func (g *gameRunner) finish(ctx context.Context, s *lichess.GameState) {
 		g.logf("info", "Move lag over the last %d moves: %d ms a move", n, g.lag.estimate())
 	}
 	if result != "aborted" {
-		g.sendGreeting(ctx, cfg.Greeting.Goodbye, cfg.Greeting.GoodbyeSpectators)
+		g.postLater(ctx, g.greetingLines(cfg.Greeting.Goodbye, cfg.Greeting.GoodbyeSpectators))
 	}
 	g.mu.Lock()
 	openingName := g.view_.Opening
@@ -856,10 +907,22 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	if src := res.Info.Source; src != "engine" && cfg.FakeThinkTime && len(g.state.MoveList()) > 1 {
 		g.fakeThink(ctx, cfg, time.Since(start))
 	}
-	g.paceMove(ctx, cfg)
+	// Wait for our turn if lichess is holding requests (lichess.MoveTurn).
+	queuedAt := time.Now()
+	turn, err := g.b.client.MoveTurn(ctx, lichess.Turn{
+		Clock:   time.Duration(clock)*time.Millisecond - time.Since(clockAt),
+		Spacing: time.Duration(max(cfg.MovePacing, 0)) * time.Millisecond,
+		Early:   plies < lagSkipPlies,
+	})
+	if err != nil {
+		tp.Error = "waiting to send the move: " + err.Error()
+		return
+	}
+	defer turn.Done() // if the request was never sent
 	sentAt := time.Now()
+	tp.QueueMs = sentAt.Sub(queuedAt).Milliseconds()
 	for attempt := 0; attempt < 3; attempt++ {
-		err = g.b.client.MakeMove(ctx, g.id, res.Move, offerDraw)
+		err = g.b.client.MakeMove(turn.With(ctx), g.id, res.Move, offerDraw)
 		if err == nil {
 			break
 		}
@@ -886,7 +949,12 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	}
 	g.movedAt = plies
 	sent := time.Since(sentAt)
-	g.notePaceHold(plies, sent)
+	if th := g.b.client.Throttled(); th != g.throttled {
+		g.throttled = th
+		if th {
+			g.logf("info", "Lichess is holding this server's requests: queueing them, the bot with the least time first, until its allowance refills")
+		}
+	}
 	// Clocks run only once both sides have moved, and the first moves of a
 	// game are slow on lichess's end too: they say nothing about later ones.
 	if plies >= lagSkipPlies && !g.isCorrespondence() {
@@ -911,68 +979,6 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 		case <-ctx.Done():
 		case <-time.After(time.Duration(d) * time.Millisecond):
 		}
-	}
-}
-
-// paceHoldMs is how much longer than the game's quickest one a move request
-// must take to count as held by lichess. The round trip alone is about 25 ms
-// from Europe but 155 ms from the US west coast.
-const paceHoldMs = 120
-
-// Lichess's allowance seems to refill by one move every paceGrid. Pacing
-// ends once our moves have taken paceRelease longer than that in all: a hold
-// in the opening passes, and fast moves later in the game go through again.
-const (
-	paceGrid    = 300 * time.Millisecond
-	paceRelease = 3 * time.Second
-)
-
-// paceMove waits, once lichess is throttling our moves, until this one will
-// reach lichess MovePacing after it took the previous one: that was half a
-// round trip before its reply came back, and this one takes the other half.
-func (g *gameRunner) paceMove(ctx context.Context, cfg *config.Config) {
-	if cfg.MovePacing <= 0 || !g.pace || g.moveBack.IsZero() || g.isCorrespondence() {
-		return
-	}
-	wait := time.Until(g.moveBack.Add(time.Duration(cfg.MovePacing)*time.Millisecond - g.sendBase))
-	if wait <= 0 {
-		return
-	}
-	t := time.NewTimer(wait)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
-	}
-}
-
-// notePaceHold records how long the move request for the position at plies
-// took. It turns pacing on after two held ones in a row, and off again once
-// lichess's allowance has had time to refill.
-func (g *gameRunner) notePaceHold(plies int, sent time.Duration) {
-	now := time.Now()
-	gap := now.Sub(g.moveBack)
-	g.moveBack = now
-	if g.sendBase == 0 || sent < g.sendBase {
-		g.sendBase = sent
-	}
-	if plies < lagSkipPlies {
-		return
-	}
-	if g.pace {
-		if g.slack = max(0, g.slack+gap-paceGrid); g.slack >= paceRelease {
-			g.pace, g.held = false, 0
-		}
-		return
-	}
-	if sent-g.sendBase >= paceHoldMs*time.Millisecond {
-		g.held++
-	} else {
-		g.held = 0
-	}
-	if g.held >= 2 {
-		g.pace, g.slack = true, 0
-		g.logf("info", "Lichess is holding our moves (%d ms, usually %d): pacing moves until its allowance refills", sent.Milliseconds(), g.sendBase.Milliseconds())
 	}
 }
 

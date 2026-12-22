@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.16.5"
+const Version = "1.16.6"
 
 type Bot struct {
 	id  string
@@ -72,6 +73,9 @@ type Bot struct {
 	engineName  string
 	lastGameEnd time.Time // when a game other than an arena game last ended
 	accepting   map[string]bool
+	// acceptingFast has the accepted challenges for fast games, so that a
+	// game counts as one from its start.
+	acceptingFast map[string]bool
 	// mmReserving counts matchmaking challenges being sent: they hold a
 	// game slot from before the request until they are tracked in outgoing.
 	mmReserving int
@@ -647,6 +651,7 @@ func (b *Bot) acceptDone(id string, err error) {
 	if err != nil {
 		b.mu.Lock()
 		delete(b.accepting, id)
+		delete(b.acceptingFast, id)
 		b.mu.Unlock()
 		b.publishState()
 		return
@@ -655,6 +660,7 @@ func (b *Bot) acceptDone(id string, err error) {
 		b.mu.Lock()
 		_, held := b.accepting[id]
 		delete(b.accepting, id)
+		delete(b.acceptingFast, id)
 		b.mu.Unlock()
 		if held {
 			b.publishState()
@@ -866,14 +872,26 @@ func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 	for {
 		var q *queuedChallenge
 		b.slots.take(func() bool {
+			fastBusy := b.slots.fastBusyLocked()
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.starting() || b.quitting || b.paused != "" {
 				return false
 			}
-			q = b.queue[0]
-			b.queue = b.queue[1:]
+			// With a fast game on, challenges to another wait in the queue.
+			i := slices.IndexFunc(b.queue, func(q *queuedChallenge) bool { return !fastBusy || !isFastChallenge(q.c) })
+			if i < 0 {
+				return false
+			}
+			q = b.queue[i]
+			b.queue = slices.Delete(b.queue, i, i+1)
 			b.accepting[q.c.ID] = true
+			if isFastChallenge(q.c) {
+				if b.acceptingFast == nil {
+					b.acceptingFast = map[string]bool{}
+				}
+				b.acceptingFast[q.c.ID] = true
+			}
 			return true
 		})
 		if q == nil {
@@ -890,15 +908,15 @@ func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 }
 
 // expireOutgoing cancels this bot's matchmaking challenges that have waited
-// too long for an answer, and all of them once the slots are full (see
-// withdrawWaiting). Safe to call from any goroutine at any time: each
+// too long for an answer, all of them once the slots are full, and those for
+// fast games once one is being played (see withdrawWaiting). Safe to call from any goroutine at any time: each
 // challenge is claimed under b.mu before it is cancelled, so it is cancelled
 // once.
 func (b *Bot) expireOutgoing(ctx context.Context) {
 	// A matchmaking challenge holds no slot while it waits for an answer, so
 	// once the slots fill up it is withdrawn: accepted, it would start a game
 	// over the limit.
-	serverFull := b.slots.full()
+	serverFull, fastBusy := b.slots.full(), b.slots.fastBusy()
 	cfg := b.cfgSnapshot()
 	b.mu.Lock()
 	client := b.client
@@ -909,7 +927,7 @@ func (b *Bot) expireOutgoing(ctx context.Context) {
 			continue
 		}
 		switch {
-		case full:
+		case full || fastBusy && isFastChallenge(o.c):
 			withdraw = append(withdraw, id)
 		case time.Since(o.sentAt) > 90*time.Second:
 			stale = append(stale, id)
@@ -923,7 +941,7 @@ func (b *Bot) expireOutgoing(ctx context.Context) {
 		return
 	}
 	for _, id := range withdraw {
-		b.logf("info", "Matchmaking challenge %s withdrawn: another game took the last free slot", id)
+		b.logf("info", "Matchmaking challenge %s withdrawn: another game took its place", id)
 		_ = client.CancelChallenge(ctx, id)
 		b.mm.withdrawn(id)
 	}
@@ -939,9 +957,10 @@ func (b *Bot) expireOutgoing(ctx context.Context) {
 // independently, so several challenges can be out at once: the first to be
 // accepted takes the slot, and if that leaves no free slot every other
 // challenge still waiting for an answer, on every bot, is cancelled at once.
+// If it is a fast game, every other challenge to one is.
 func (b *Bot) withdrawWaiting() {
 	bots := []*Bot{b}
-	if b.slots != nil && b.slots.full() {
+	if b.slots != nil && (b.slots.full() || b.slots.fastBusy()) {
 		bots = b.slots.bots()
 	}
 	for _, o := range bots {
@@ -983,7 +1002,7 @@ func (b *Bot) resumeOngoing(ctx context.Context) {
 }
 
 func (b *Bot) checkinCorrespondence(ctx context.Context) {
-	games, err := b.client.Playing(ctx)
+	games, err := b.client.Playing(lichess.Background(ctx))
 	if err != nil {
 		return
 	}
@@ -1015,8 +1034,11 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence, arena bo
 	b.mu.Lock()
 	// The challenge that led to this game no longer holds a slot of its own:
 	// release it in the same step the game takes one, so the count never dips.
+	o := b.outgoing[id]
+	fast := b.acceptingFast[id] || o != nil && o.c != nil && isFastChallenge(o.c)
 	delete(b.outgoing, id)
 	delete(b.accepting, id)
+	delete(b.acceptingFast, id)
 	b.countOutcome(id, true)
 	if _, ok := b.games[id]; ok {
 		b.mu.Unlock()
@@ -1024,6 +1046,7 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence, arena bo
 	}
 	g := newGameRunner(b, id)
 	g.arena = arena
+	g.fast.Store(fast) // or once lichess has said (noteFast)
 	b.games[id] = g
 	b.mu.Unlock()
 	b.publishState()
@@ -1145,7 +1168,7 @@ func (b *Bot) refreshRatings(ctx context.Context, client *lichess.Client) {
 		return
 	case <-time.After(3 * time.Second):
 	}
-	acct, err := client.Account(ctx)
+	acct, err := client.Account(lichess.Background(ctx))
 	if err != nil {
 		b.logf("debug", "refreshing ratings: %v", err)
 		return

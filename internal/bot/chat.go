@@ -129,13 +129,11 @@ func (g *gameRunner) onChat(ctx context.Context, line *lichess.ChatLine) {
 		return
 	}
 	msg := g.chatReply(line.Room, line.Text)
+	var posts []chatPost
 	for _, m := range chatChunks(msg) {
-		if err := g.b.client.Chat(ctx, g.id, line.Room, m); err != nil {
-			g.logf("warn", "chat: %v", err)
-			return
-		}
-		g.sentChat(line.Room, m)
+		posts = append(posts, chatPost{line.Room, m})
 	}
+	g.postLater(ctx, posts)
 }
 
 // chatReply answers one chat line: "" when it is no command of ours.

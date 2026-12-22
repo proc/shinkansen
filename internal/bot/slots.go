@@ -15,6 +15,11 @@ type Settings struct {
 	// core.
 	ShareThreads bool `json:"share_threads"`
 	Threads      int  `json:"threads"`
+	// ManyFastGames lets the bots play several fast games (isFastClock) at
+	// once. Off by default: lichess takes one request per 300 ms from the
+	// whole server once moves come fast, so two such games run each other's
+	// clocks down.
+	ManyFastGames bool `json:"many_fast_games"`
 }
 
 // slots enforces Settings.MaxGames. Only games being played take a slot. A
@@ -36,6 +41,40 @@ type slots struct {
 	// whatever max says. Games of paused bots, running from before, play on
 	// beside it and do not count: the usage can read 3/1.
 	solo bool
+	// manyFast lifts the limit of one fast game (Settings.ManyFastGames).
+	// Like max, that limit lets through games lichess has already started,
+	// arena games and challenges sent or accepted by hand.
+	manyFast bool
+}
+
+// fastBusy reports whether a fast game is being played and no other may be
+// taken on.
+func (s *slots) fastBusy() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fastBusyLocked()
+}
+
+// fastBusyLocked is fastBusy for a claim run by take. Call it without
+// holding a bot's mu.
+func (s *slots) fastBusyLocked() bool {
+	if s == nil || s.manyFast {
+		return false
+	}
+	for _, b := range s.bots() {
+		b.mu.Lock()
+		for _, g := range b.games {
+			if g.fast.Load() {
+				b.mu.Unlock()
+				return true
+			}
+		}
+		b.mu.Unlock()
+	}
+	return false
 }
 
 // limitLocked is the limit in force (0: none).

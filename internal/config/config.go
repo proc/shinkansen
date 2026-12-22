@@ -24,13 +24,12 @@ type Config struct {
 	AbortTime         int  `yaml:"abort_time" json:"abort_time"`                   // seconds
 	FakeThinkTime     bool `yaml:"fake_think_time" json:"fake_think_time"`         //
 	RateLimitingDelay int  `yaml:"rate_limiting_delay" json:"rate_limiting_delay"` // ms
-	// MovePacing (ms, 0 = off): once lichess has held two of our moves in a
-	// row in a game (it holds a bot's move requests to a 300 ms grid after a
-	// burst of fast moves), and until its allowance has had time to refill, each
-	// move is timed to reach lichess no sooner than this long after the
-	// previous one. Sending just off the grid keeps
-	// lichess's allowance from running dry, so another request no longer
-	// pushes a move to the next slot (600 ms or more).
+	// MovePacing (ms) is the time between this bot's move and the request
+	// before it, from any bot on the server, while lichess holds the server's
+	// requests to a 300 ms grid (see internal/lichess/gate.go). Just off the
+	// grid keeps lichess's allowance from running dry, so another request does
+	// not push a move to a later slot (600 ms or more). 0: this bot's moves do
+	// not wait in the queue.
 	MovePacing              int    `yaml:"move_pacing" json:"move_pacing"`
 	MoveOverhead            int    `yaml:"move_overhead" json:"move_overhead"` // ms
 	MaxTakebacksAccepted    int    `yaml:"max_takebacks_accepted" json:"max_takebacks_accepted"`
