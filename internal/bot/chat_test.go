@@ -180,36 +180,67 @@ func TestGreetingOncePerGame(t *testing.T) {
 	}
 }
 
-// The stream echoes our own chat messages back. Each is shown once, however
-// many we sent before the first echo arrived (a greeting of several lines in
-// both rooms), and a message we really said twice is shown twice.
+// The stream echoes our own chat messages back, before or after lichess has
+// answered the post. Each is shown once either way, and a message we really
+// said twice is shown twice.
 func TestOwnChatEchoShownOnce(t *testing.T) {
-	b := New("t", config.Default(), NewHub())
-	b.account = &lichess.User{ID: "testbot", Username: "TestBot"}
-	g := newGameRunner(b, "g1")
-	type msg struct{ room, text string }
-	var sent []msg
-	for _, room := range []string{"player", "spectator"} {
-		for _, text := range []string{"Hi!", "Join this team", "We have daily tournaments"} {
-			sent = append(sent, msg{room, text})
-			g.sentChat(room, text)
+	for _, echoFirst := range []bool{true, false} {
+		ctx := context.Background()
+		b := New("t", config.Default(), NewHub())
+		b.account = &lichess.User{ID: "testbot", Username: "TestBot"}
+		g := newGameRunner(b, "g1")
+		var late []*lichess.ChatLine
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			line := &lichess.ChatLine{Room: r.Form.Get("room"), Username: "testbot", Text: r.Form.Get("text")}
+			switch {
+			case line.Text == "refused":
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			case line.Text == "answer lost":
+				g.onChat(ctx, line)
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			case echoFirst:
+				g.onChat(ctx, line)
+			default:
+				late = append(late, line)
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer srv.Close()
+		b.client = lichess.New(srv.URL, "tok")
+
+		var want []string
+		for _, room := range []string{"player", "spectator"} {
+			for _, text := range []string{"Hi!", "Join this team", "gg", "gg"} {
+				if err := g.sendChat(ctx, room, text); err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, room+":"+text)
+			}
 		}
-	}
-	ctx := context.Background()
-	for _, m := range sent {
-		g.onChat(ctx, &lichess.ChatLine{Room: m.room, Username: "testbot", Text: m.text})
-	}
-	if len(g.chat) != len(sent) {
-		t.Fatalf("%d messages sent, %d shown: %+v", len(sent), len(g.chat), g.chat)
-	}
-	// Said from lichess's site, not by us: shown, and not taken for an echo.
-	g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: "Hi!"})
-	// The same line sent twice is two messages.
-	g.sentChat("player", "gg")
-	g.sentChat("player", "gg")
-	g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: "gg"})
-	g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: "gg"})
-	if len(g.chat) != len(sent)+3 {
-		t.Errorf("want %d messages, got %d: %+v", len(sent)+3, len(g.chat), g.chat)
+		for _, line := range late {
+			g.onChat(ctx, line)
+		}
+		// Refused: not shown. Echoed although the request failed: shown.
+		for _, text := range []string{"refused", "answer lost"} {
+			if err := g.sendChat(ctx, "player", text); err == nil {
+				t.Errorf("%q: want an error", text)
+			}
+		}
+		want = append(want, "player:answer lost")
+		// Said from lichess's site, not by us: shown, and not taken for an echo.
+		for _, text := range []string{"Hi!", "refused"} {
+			g.onChat(ctx, &lichess.ChatLine{Room: "player", Username: "TestBot", Text: text})
+			want = append(want, "player:"+text)
+		}
+		var got []string
+		for _, c := range g.chat {
+			got = append(got, c.Room+":"+c.Text)
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("echo first %v: shown %q, want %q", echoFirst, got, want)
+		}
 	}
 }

@@ -117,7 +117,7 @@ func chatChunks(msg string) []string {
 func (g *gameRunner) onChat(ctx context.Context, line *lichess.ChatLine) {
 	me := g.b.username()
 	if strings.EqualFold(line.Username, me) {
-		// Our own message coming back: shown already when we sent it, unless
+		// Our own message coming back: sendChat shows it, unless
 		// it was posted from elsewhere (lichess's site, another program).
 		if !g.takeEcho(line.Room, line.Text) {
 			g.addChat(line.Room, line.Username, line.Text)

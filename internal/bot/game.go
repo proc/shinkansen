@@ -63,7 +63,7 @@ type gameRunner struct {
 	opponentGoneAt time.Time
 	claimWinAt     time.Time
 	greeted        bool
-	// echoes are messages we posted that the stream has yet to echo back.
+	// echoes are messages we post that the stream has yet to echo back.
 	// Guarded by mu.
 	echoes      []ChatMessage
 	h2hAsked    bool
@@ -150,24 +150,37 @@ func (g *gameRunner) opponent() lichess.Player {
 	return g.full.White
 }
 
-// sentChat adds a message we posted to the game's chat. The stream echoes
-// our own messages back: the echo is expected, and takeEcho drops it.
-func (g *gameRunner) sentChat(room, text string) {
+// sendChat posts a message and adds it to the game's chat. The stream echoes
+// our own messages back, often before lichess has answered the post, so the
+// echo is expected from before the post on, and takeEcho drops it.
+func (g *gameRunner) sendChat(ctx context.Context, room, text string) error {
+	g.expectEcho(room, text)
+	err := g.b.client.Chat(ctx, g.id, room, text)
+	if err != nil && g.takeEcho(room, text) {
+		return err // never echoed: not posted, as far as we know
+	}
+	// Posted, or echoed although the request failed (an answer that got lost).
+	g.addChat(room, g.b.username(), text)
+	return err
+}
+
+// expectEcho notes a message about to be posted, for takeEcho.
+func (g *gameRunner) expectEcho(room, text string) {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	now := time.Now()
 	keep := g.echoes[:0]
 	for _, e := range g.echoes {
-		if now.Sub(e.Time) < 2*time.Minute {
+		// Longer than a post can wait for its turn (postLater).
+		if now.Sub(e.Time) < 5*time.Minute {
 			keep = append(keep, e)
 		}
 	}
 	g.echoes = append(keep, ChatMessage{Time: now, Room: room, Text: text})
-	g.mu.Unlock()
-	g.addChat(room, g.b.username(), text)
 }
 
-// takeEcho reports whether a chat line of ours from the stream is the echo
-// of a message sentChat already added, and stops expecting it.
+// takeEcho reports whether a message of ours was still waiting for its echo
+// from the stream, and stops expecting it.
 func (g *gameRunner) takeEcho(room, text string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -568,11 +581,10 @@ func (g *gameRunner) post(ctx context.Context, msgs []chatPost) {
 	g.chatMu.Lock()
 	defer g.chatMu.Unlock()
 	for _, m := range msgs {
-		if err := g.b.client.Chat(ctx, g.id, m.room, m.text); err != nil {
+		if err := g.sendChat(ctx, m.room, m.text); err != nil {
 			g.b.log("warn", g.id, "chat: "+err.Error())
 			return
 		}
-		g.sentChat(m.room, m.text)
 	}
 }
 

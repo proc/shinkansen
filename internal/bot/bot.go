@@ -21,7 +21,7 @@ import (
 	"shinkansen/internal/lichess"
 )
 
-const Version = "1.16.6"
+const Version = "1.16.7"
 
 type Bot struct {
 	id  string
@@ -1233,13 +1233,10 @@ func (b *Bot) GameAction(ctx context.Context, id, action, text string) error {
 		if strings.HasPrefix(text, "spectator:") {
 			room, text = "spectator", strings.TrimPrefix(text, "spectator:")
 		}
-		if err := client.Chat(ctx, id, room, text); err != nil {
-			return err
-		}
 		if g := b.game(id); g != nil {
-			g.sentChat(room, text)
+			return g.sendChat(ctx, room, text)
 		}
-		return nil
+		return client.Chat(ctx, id, room, text)
 	}
 	return fmt.Errorf("unknown action %q", action)
 }
