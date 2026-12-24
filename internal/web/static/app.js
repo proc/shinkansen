@@ -879,7 +879,7 @@ function renderTopbar() {
 function renderSidebar() {
   const el = $('#sidebar'); if (!el) return;
   const solo = S.settings?.solo || '';
-  patchHTML(el, `<div class="side-info subtle">${countsHTML()}</div>` + S.bots.map((b) => {
+  patchHTML(el, `<div class="side-info subtle">${countsHTML()}</div><div class="side-label">Bots<b>${S.bots.length}</b></div>` + S.bots.map((b) => {
     const on = b.status === 'running' || b.status === 'starting';
     const isSolo = b.id === solo;
     // The lichess account only when it differs from the bot's name.
