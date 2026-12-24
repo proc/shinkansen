@@ -298,3 +298,40 @@ func TestStartCancelsGracefulStop(t *testing.T) {
 		t.Fatal("restarted a bot whose connection is closing")
 	}
 }
+
+// Solo mode with an engine whose thread count cannot be set (XBoard,
+// homemade): the other bots' engines still drop to one thread each.
+func TestThreadPoolSoloFixedEngine(t *testing.T) {
+	p := &threadPool{}
+	p.configure(true, 8)
+	other1, other2 := &threadEngine{}, &threadEngine{}
+	p.joinBot("a", other1)
+	p.joinBot("b", other2)
+	if other1.last() != 4 || other2.last() != 4 {
+		t.Fatalf("sharing: %d and %d, want 4 and 4", other1.last(), other2.last())
+	}
+	p.setSolo("solo")
+	solo := &threadEngine{fixed: true}
+	p.joinBot("solo", solo)
+	if other1.last() != 1 || other2.last() != 1 {
+		t.Fatalf("solo game on: others have %d and %d threads, want 1 and 1", other1.last(), other2.last())
+	}
+	p.leave(solo)
+	if other1.last() != 4 || other2.last() != 4 {
+		t.Fatalf("solo game over: %d and %d, want 4 and 4", other1.last(), other2.last())
+	}
+}
+
+// Lichess lists every game in progress when the event stream connects. A
+// correspondence game waiting for the opponent gets no runner (and no
+// engine) for that.
+func TestWaitingCorrespondenceGameGetsNoRunner(t *testing.T) {
+	b := New("b", &config.Config{}, NewHub())
+	fakeRunning(b)
+	b.startGame(context.Background(), "corr0001", true, false)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.games) != 0 {
+		t.Fatal("a runner was started for a correspondence game that waits for the opponent")
+	}
+}

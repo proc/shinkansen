@@ -96,10 +96,13 @@ func (p *threadPool) setSolo(bot string) {
 
 func (p *threadPool) rebalanceLocked() {
 	var settable, soloEngines []*threadMember
+	soloPlays := false // the solo bot has a game, whatever its engine
 	for _, m := range p.members {
+		solo := p.solo != "" && m.bot == p.solo
+		soloPlays = soloPlays || solo
 		if m.set != nil {
 			settable = append(settable, m)
-			if p.solo != "" && m.bot == p.solo {
+			if solo {
 				soloEngines = append(soloEngines, m)
 			}
 		}
@@ -110,11 +113,15 @@ func (p *threadPool) rebalanceLocked() {
 	}
 	give := map[*threadMember]int{}
 	switch {
-	case len(soloEngines) > 0:
-		// Everyone else gets one thread; the solo bot shares the rest.
-		shares := splitThreads(total-(len(p.members)-len(soloEngines)), len(soloEngines))
-		for i, m := range soloEngines {
-			give[m] = shares[i]
+	case soloPlays:
+		// Everyone else gets one thread; the solo bot shares the rest. That
+		// holds too when the solo bot's engine has no thread count to set:
+		// the others still get out of its way.
+		if len(soloEngines) > 0 {
+			shares := splitThreads(total-(len(p.members)-len(soloEngines)), len(soloEngines))
+			for i, m := range soloEngines {
+				give[m] = shares[i]
+			}
 		}
 		for _, m := range settable {
 			if _, ok := give[m]; !ok {

@@ -180,6 +180,18 @@ func (b *Bot) Start() error {
 		b.mu.Unlock()
 		return err
 	}
+	// A bot that failed (a rejected token) is in the Error state at once, but
+	// its last run is still waiting for its games to end. That run would then
+	// write its end over this one's state: stopped while running, the new
+	// games forgotten, done closed twice.
+	if b.done != nil {
+		select {
+		case <-b.done:
+		default:
+			b.mu.Unlock()
+			return errors.New("bot is still shutting down; try again in a moment")
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b.ctx, b.cancel = ctx, cancel
 	b.done = make(chan struct{})
@@ -384,7 +396,7 @@ func (b *Bot) handleEvent(ctx context.Context, ev *lichess.Event) {
 		}
 	case "gameStart":
 		if ev.Game != nil {
-			b.startGame(ctx, ev.Game.GameIDOrID(), ev.Game.Speed == "correspondence", ev.Game.Source == "arena")
+			b.startGame(ctx, ev.Game.GameIDOrID(), ev.Game.Speed == "correspondence" && !ev.Game.IsMyTurn, ev.Game.Source == "arena")
 		}
 	case "gameFinish":
 		// The game stream reports the result; nothing to do here.
@@ -410,7 +422,18 @@ func (b *Bot) onChallenge(ctx context.Context, c *lichess.Challenge) {
 	cfg := b.cfgSnapshot()
 	b.mu.Lock()
 	quitting := b.quitting || b.paused != ""
+	// Lichess sends pending challenges again each time the event stream
+	// connects, and they are listed at start too: one already known must not
+	// be queued (and counted against its sender) a second time.
+	_, known := b.games[c.ID]
+	known = known || b.accepting[c.ID]
+	for _, q := range b.queue {
+		known = known || q.c.ID == c.ID
+	}
 	b.mu.Unlock()
+	if known {
+		return
+	}
 	reason := ""
 	if quitting {
 		reason = "later"
@@ -875,7 +898,9 @@ func (b *Bot) acceptFromQueue(ctx context.Context, cfg *config.Config) {
 			fastBusy := b.slots.fastBusyLocked()
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.starting() || b.quitting || b.paused != "" {
+			// mmReserving: a challenge of our own is on its way to lichess and
+			// has the slot.
+			if len(b.queue) == 0 || b.activeCount() >= cfg.Challenge.Concurrency || b.starting() || b.mmReserving > 0 || b.quitting || b.paused != "" {
 				return false
 			}
 			// With a fast game on, challenges to another wait in the queue.
@@ -997,7 +1022,7 @@ func (b *Bot) resumeOngoing(ctx context.Context) {
 			continue // check-ins will pick it up
 		}
 		b.logf("info", "Resuming game %s vs %s", g.GameIDOrID(), g.Opponent.Username)
-		b.startGame(ctx, g.GameIDOrID(), corr, g.Source == "arena")
+		b.startGame(ctx, g.GameIDOrID(), false, g.Source == "arena")
 	}
 }
 
@@ -1020,7 +1045,7 @@ func (b *Bot) checkinCorrespondence(ctx context.Context) {
 			if running || full {
 				return false
 			}
-			b.startGame(ctx, id, true, false)
+			b.startGame(ctx, id, false, false)
 			return true
 		})
 	}
@@ -1030,12 +1055,22 @@ func (b *Bot) checkinCorrespondence(ctx context.Context) {
 
 // arena marks a game lichess paired in an arena: matchmaking does not wait
 // for it (see matchmaker.tick), though it counts toward the game limits.
-func (b *Bot) startGame(ctx context.Context, id string, correspondence, arena bool) {
+//
+// waiting marks a correspondence game where the opponent is to move. Lichess
+// lists every game in progress each time the event stream connects; a bot
+// with fifty correspondence games would start fifty runners and engines to
+// wait in. Such a game gets no runner unless it has just begun (it came from
+// a challenge this run knows): the check-ins start one when it is our turn.
+func (b *Bot) startGame(ctx context.Context, id string, waiting, arena bool) {
 	b.mu.Lock()
 	// The challenge that led to this game no longer holds a slot of its own:
 	// release it in the same step the game takes one, so the count never dips.
 	o := b.outgoing[id]
 	fast := b.acceptingFast[id] || o != nil && o.c != nil && isFastChallenge(o.c)
+	if waiting && o == nil && !b.accepting[id] {
+		b.mu.Unlock()
+		return
+	}
 	delete(b.outgoing, id)
 	delete(b.accepting, id)
 	delete(b.acceptingFast, id)
@@ -1057,7 +1092,9 @@ func (b *Bot) startGame(ctx context.Context, id string, correspondence, arena bo
 		g.run(ctx)
 		b.mu.Lock()
 		delete(b.games, id)
-		if !arena {
+		// Only a game that ended: a correspondence runner that just
+		// disconnected to wait for the opponent must not put matchmaking off.
+		if !arena && g.over {
 			b.lastGameEnd = time.Now()
 		}
 		b.mu.Unlock()

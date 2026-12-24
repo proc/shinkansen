@@ -73,6 +73,14 @@ type gameRunner struct {
 	// offers change; moving again there resent the old move into a newer
 	// position, and its fallback then played random moves.
 	movedAt int
+	// unsent is a move chosen for the current position that lichess has not
+	// taken (the request failed on the way): it is sent again as it is,
+	// without another search.
+	ended  bool // the stream said the game is over (under mu); see endSearch
+	unsent *unsentMove
+	// gotFull: the current stream delivered the game, so it counts as a
+	// connection that worked.
+	gotFull bool
 
 	// fast: a game short enough for lichess's 300 ms limit on requests to
 	// decide it (isFastClock), of which the server plays one at a time;
@@ -203,6 +211,13 @@ func (g *gameRunner) addChat(room, user, text string) {
 	g.b.publishGame(g.id)
 }
 
+// unsentMove is a move whose request failed, and the position it is for.
+type unsentMove struct {
+	plies     int
+	res       *engine.Result
+	offerDraw bool
+}
+
 type streamMsg struct {
 	kind string
 	data any
@@ -238,10 +253,17 @@ func (g *gameRunner) run(ctx context.Context) {
 	cfg := g.b.cfgSnapshot()
 	go g.pollEngineStats(ctx)
 
+	// attempt counts stream failures in a row: a stream that delivered the
+	// game starts the count again, so that a long game on a poor connection
+	// is not given up for its eleventh disconnection.
 	for attempt := 0; ; attempt++ {
+		g.gotFull = false
 		over, err := g.playStream(ctx, cfg)
 		if over {
 			return
+		}
+		if g.gotFull {
+			attempt = 0
 		}
 		if ctx.Err() != nil {
 			if g.full != nil {
@@ -265,10 +287,16 @@ func (g *gameRunner) run(ctx context.Context) {
 		}
 		g.trace.ctr.StreamReconnects++
 		g.logf("warn", "game stream ended (%v); reconnecting", err)
+		wait := time.Duration(attempt+1) * time.Second
+		if errors.Is(err, lichess.ErrRateLimited) {
+			// Lichess asked for a pause (a 429): asking again sooner cannot
+			// work, and must not use up the attempts.
+			attempt--
+			wait = 5 * time.Second
+		}
 		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Duration(attempt+1) * time.Second):
+		case <-ctx.Done(): // the top of the loop writes the run's end
+		case <-time.After(wait):
 		}
 	}
 }
@@ -287,7 +315,21 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 			}
 			kind, data, err := lichess.ParseGameStreamLine(line)
 			if err != nil {
+				g.logf("warn", "unreadable game stream line (%v): %.200s", err, line)
 				return nil
+			}
+			// The game ended while the engine is thinking (a resignation, an
+			// abort, a flag): the runner reads this only after its search, so
+			// end the search from here.
+			switch d := data.(type) {
+			case *lichess.GameState:
+				if d.IsOver() {
+					g.endSearch()
+				}
+			case *lichess.GameFull:
+				if d.State.IsOver() {
+					g.endSearch()
+				}
 			}
 			select {
 			case msgs <- streamMsg{kind: kind, data: data, at: time.Now()}:
@@ -324,6 +366,7 @@ func (g *gameRunner) playStream(ctx context.Context, cfg *config.Config) (bool, 
 					_ = g.b.client.Abort(ctx, g.id)
 					return true, err
 				}
+				g.gotFull = true
 				g.stateAt = m.at
 				over = g.onState(ctx, &gf.State)
 			case "gameState":
@@ -751,9 +794,15 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	defer g.checkpoint(false, nil)
 	cfg := g.b.cfgSnapshot()
 
+	// A state from before our move, read after it (it waited while the
+	// engine searched): the opponent's proposal or offer it carries was for
+	// that position, and our move has answered it. Saying yes now would make
+	// lichess take it for a proposal of our own.
+	stale := g.isMyTurn() && len(moves) == g.movedAt
+
 	// Opponent takeback requests.
 	oppTakeback := (g.me == "white" && s.BTakeback) || (g.me == "black" && s.WTakeback)
-	if oppTakeback {
+	if oppTakeback && !stale {
 		accept := g.takebacks < cfg.MaxTakebacksAccepted
 		if accept {
 			g.takebacks++
@@ -777,7 +826,7 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	// was withdrawn), nothing else would play our move; if it did, lichess
 	// just refuses the move.
 	oppDraw := (g.me == "white" && s.BDraw) || (g.me == "black" && s.WDraw)
-	if oppDraw && g.shouldOfferDraw(cfg) {
+	if oppDraw && !stale && g.shouldOfferDraw(cfg) {
 		g.logf("info", "Accepting draw offer")
 		if err := g.b.client.HandleDraw(ctx, g.id, true); err != nil {
 			g.logf("warn", "accept draw: %v", err)
@@ -796,6 +845,13 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 
 func (g *gameRunner) onTick(ctx context.Context, cfg *config.Config) (bool, error) {
 	moves := g.state.MoveList()
+	// Our turn, and no move of ours has reached lichess: the search or the
+	// request failed. The position will not change until we move, so no
+	// game state will come to make us try again.
+	if !g.state.IsOver() && g.isMyTurn() && len(moves) != g.movedAt {
+		g.playMove(ctx, g.b.cfgSnapshot())
+		return false, nil
+	}
 	if !g.isMyTurn() && len(moves) < 2 && !g.abortDeadline.IsZero() && time.Now().After(g.abortDeadline) {
 		g.logf("info", "Opponent did not move within %ds; aborting", cfg.AbortTime)
 		if err := g.b.client.Abort(ctx, g.id); err != nil {
@@ -885,11 +941,19 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	plies := len(g.state.MoveList())
 	tp := g.tracePending(plies, clock)
 	tp.PrepMs = start.Sub(clockAt).Milliseconds()
-	res, err := g.chooseMove(ctx, cfg)
+	var res *engine.Result
+	var err error
+	resend := g.unsent != nil && g.unsent.plies == plies
+	if resend {
+		res = g.unsent.res
+	} else {
+		g.unsent = nil
+		res, err = g.chooseMove(ctx, cfg)
+	}
 	searched := time.Since(start)
 	tp.SearchMs = searched.Milliseconds()
 	if err != nil {
-		if ctx.Err() == nil && !errors.Is(err, errReloading) {
+		if ctx.Err() == nil && !errors.Is(err, errReloading) && !errors.Is(err, errGameOver) {
 			g.trace.ctr.MoveErrors++
 			tp.Error = "choosing move: " + err.Error()
 			g.logf("error", "choosing move: %v", err)
@@ -916,7 +980,7 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 		return
 	}
 	offerDraw := res.DrawOffer
-	if src := res.Info.Source; src != "engine" && cfg.FakeThinkTime && len(g.state.MoveList()) > 1 {
+	if src := res.Info.Source; !resend && src != "engine" && cfg.FakeThinkTime && len(g.state.MoveList()) > 1 {
 		g.fakeThink(ctx, cfg, time.Since(start))
 	}
 	// Wait for our turn if lichess is holding requests (lichess.MoveTurn).
@@ -933,6 +997,9 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	defer turn.Done() // if the request was never sent
 	sentAt := time.Now()
 	tp.QueueMs = sentAt.Sub(queuedAt).Milliseconds()
+	// maybeSent: a request failed in a way that does not say whether
+	// lichess took the move (a timeout, a 5xx).
+	maybeSent := resend
 	for attempt := 0; attempt < 3; attempt++ {
 		err = g.b.client.MakeMove(turn.With(ctx), g.id, res.Move, offerDraw)
 		if err == nil {
@@ -942,7 +1009,24 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 		g.trace.ctr.RejectedMoves++
 		tp.Rejected = append(tp.Rejected, res.Move+": "+err.Error())
 		var he *lichess.HTTPError
-		if !errors.As(err, &he) || he.Status != 400 || g.board == nil {
+		isHTTP := errors.As(err, &he)
+		if !isHTTP || he.Status >= 500 {
+			// The request failed on the way: the same move again, at once
+			// while there are attempts left and then every second (onTick).
+			if ctx.Err() != nil || errors.Is(err, lichess.ErrRateLimited) {
+				break
+			}
+			maybeSent = true
+			select {
+			case <-ctx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+			continue
+		}
+		// Refused after a request that may have arrived: lichess most likely
+		// has the move, and the game state will say so. Not a reason to play
+		// another one.
+		if he.Status != 400 || g.board == nil || maybeSent {
 			break
 		}
 		// Engine move illegal or stale: fall back to any legal move.
@@ -957,9 +1041,13 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	tp.SendMs = time.Since(sentAt).Milliseconds()
 	if err != nil {
 		tp.Error = "sending move: " + err.Error()
+		var he *lichess.HTTPError
+		if !errors.As(err, &he) || he.Status >= 500 || he.Status == 429 {
+			g.unsent = &unsentMove{plies: plies, res: res, offerDraw: offerDraw}
+		}
 		return
 	}
-	g.movedAt = plies
+	g.movedAt, g.unsent = plies, nil
 	sent := time.Since(sentAt)
 	if th := g.b.client.Throttled(); th != g.throttled {
 		g.throttled = th
@@ -1464,6 +1552,14 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 	}
 	res, err := g.search(ctx, req)
 	if err != nil {
+		if errors.Is(err, errEngineHung) {
+			// The next move (or the next try at this one) starts a new engine.
+			g.logf("error", "%v; quitting it", err)
+			g.trace.ctr.EngineRestarts++
+			g.setLiveEngine(nil)
+			g.quitEngine()
+			return nil, err
+		}
 		if errors.Is(err, engine.ErrEngineDied) {
 			g.logf("error", "engine died; restarting")
 			g.trace.ctr.EngineRestarts++
@@ -1488,13 +1584,34 @@ func (g *gameRunner) chooseMove(ctx context.Context, cfg *config.Config) (*engin
 
 var errReloading = errors.New("engine reload requested")
 
+// errGameOver means the game ended while its move was being searched.
+var errGameOver = errors.New("the game is over")
+
+// endSearch stops the search in progress, and any later one: the game is
+// over. Called from the stream's goroutine.
+func (g *gameRunner) endSearch() {
+	g.mu.Lock()
+	g.ended = true
+	if g.searchCancel != nil {
+		g.searchCancel()
+	}
+	g.mu.Unlock()
+}
+
 // search runs the engine search so that an engine reload can interrupt it.
 // An interrupted search's move is dropped: the reloaded engine searches
 // again.
 func (g *gameRunner) search(ctx context.Context, req engine.SearchRequest) (*engine.Result, error) {
 	sctx, cancel := context.WithCancel(ctx)
+	if d := searchDeadline(req); d > 0 {
+		sctx, cancel = context.WithTimeout(ctx, d)
+	}
 	defer cancel()
 	g.mu.Lock()
+	if g.ended {
+		g.mu.Unlock()
+		return nil, errGameOver
+	}
 	if g.reloadPending {
 		g.mu.Unlock()
 		return nil, errReloading
@@ -1504,12 +1621,46 @@ func (g *gameRunner) search(ctx context.Context, req engine.SearchRequest) (*eng
 	res, err := g.eng.Search(sctx, req)
 	g.mu.Lock()
 	g.searchCancel = nil
-	reloading := g.reloadPending
+	reloading, ended := g.reloadPending, g.ended
 	g.mu.Unlock()
+	if ended {
+		return nil, errGameOver
+	}
 	if reloading && ctx.Err() == nil {
 		return nil, errReloading
 	}
+	if err != nil && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%w (%v)", errEngineHung, err)
+	}
 	return res, err
+}
+
+// errEngineHung means the engine was given far longer than its search could
+// take and did not answer, not even when told to stop.
+var errEngineHung = errors.New("engine stopped answering")
+
+// searchHangMargin is how long past the end of its time an engine is waited
+// for before it counts as hung.
+const searchHangMargin = 5 * time.Second
+
+// searchDeadline is how long a search may take before the engine counts as
+// hung: all the time the search could use, and a margin. Without it a hung
+// engine would hold the game's runner, its slot and its threads for good,
+// long after the game was lost on time. 0: no limit (a search limited by
+// depth or nodes alone).
+func searchDeadline(req engine.SearchRequest) time.Duration {
+	l := req.Limits
+	ms := l.MoveTime
+	if ms <= 0 {
+		ms = l.BTime + l.BInc
+		if req.WhiteToMove {
+			ms = l.WTime + l.WInc
+		}
+	}
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms)*time.Millisecond + searchHangMargin
 }
 
 func (g *gameRunner) applyEGTBDrawResign(cfg *config.Config, res *engine.Result) *engine.Result {

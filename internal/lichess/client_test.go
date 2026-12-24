@@ -64,3 +64,92 @@ func TestChallengeRateLimitIsPerAccount(t *testing.T) {
 		t.Fatal("another account's client must not be limited")
 	}
 }
+
+// A 429 backs off the kind of request it answered. Chat and moves of a game
+// must not share a key: a limit on chat would stop moves.
+func TestEndpointKeySeparatesGameActions(t *testing.T) {
+	for path, want := range map[string]string{
+		"api/bot/game/abcd1234/chat":                        "api/bot/game/chat",
+		"api/bot/game/abcd1234/move/e2e4":                   "api/bot/game/move",
+		"api/bot/game/abcd1234/move/e2e4?offeringDraw=true": "api/bot/game/move",
+		"api/bot/game/abcd1234/draw/yes":                    "api/bot/game/draw",
+		"api/bot/game/stream/abcd1234":                      "api/bot/game",
+		"api/challenge/abcd1234/accept":                     "api/challenge/abcd1234",
+		"/api/account":                                      "api/account",
+		"api/team/t/arena?max=20":                           "api/team/t",
+	} {
+		if got := endpointKey(path); got != want {
+			t.Errorf("endpointKey(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A stream whose request is never answered is given up after the idle time:
+// the stream client has no timeout of its own.
+func TestStreamGivesUpWhenNoAnswerComes(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := New(srv.URL, "t")
+	start := time.Now()
+	err := c.Stream(context.Background(), "api/stream/event", 300*time.Millisecond, func([]byte) error { return nil })
+	if !errors.Is(err, ErrStreamIdle) {
+		t.Fatalf("err = %v, want ErrStreamIdle", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("gave up after %v", d)
+	}
+}
+
+// A 429 for one game export holds back the export of any other game.
+func TestExportRateLimitIsShared(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "t")
+	if _, err := c.ExportPGN(context.Background(), "game0001"); err == nil {
+		t.Fatal("want an error on 429")
+	}
+	if _, err := c.ExportGameJSON(context.Background(), "game0002"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("second export: err = %v, want ErrRateLimited", err)
+	}
+	if hits != 1 {
+		t.Fatalf("server hit %d times, want 1", hits)
+	}
+	if endpointKey("api/bot/game/abcd1234/move/e2e4") == endpointKey("game/export/abcd1234") {
+		t.Fatal("exports share a key with moves")
+	}
+}
+
+// A ticket given back unsent stood for no request: the next one is not
+// spaced after it.
+func TestUnsentTicketIsNotARequest(t *testing.T) {
+	c := New("http://unsent-ticket.test", "t")
+	g := c.gate
+	g.mu.Lock()
+	last := g.last
+	g.mu.Unlock()
+	turn, err := c.MoveTurn(context.Background(), Turn{Clock: time.Minute, Spacing: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Done()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.last.Equal(last) {
+		t.Error("an unsent ticket moved the time of the last request")
+	}
+	if len(g.inflight) != 0 {
+		t.Errorf("%d tickets still out", len(g.inflight))
+	}
+}

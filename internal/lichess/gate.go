@@ -268,9 +268,15 @@ func (t *Ticket) done(ok bool) {
 	now := time.Now()
 	gap := now.Sub(g.last)
 	g.last = now
+	// Every answered request says how quick a round trip can be, not only
+	// moves: when the first moves after a start are all held (the start's own
+	// requests can spend the allowance), moves alone would make the held time
+	// the baseline, and then nothing counts as held and nothing is spaced.
+	if ok {
+		g.noteRoundTrip(now.Sub(t.granted), now)
+	}
 	if ok && t.sampled {
 		took := now.Sub(t.granted)
-		g.noteRoundTrip(took, now)
 		slow := took-g.roundTrip() >= gateHold
 		onGrid := gap > gateGrid-30*time.Millisecond && gap < gateGrid+30*time.Millisecond
 		switch {
@@ -288,8 +294,24 @@ func (t *Ticket) done(ok bool) {
 }
 
 // Done gives back a ticket whose request was not sent. It does nothing for
-// one that was.
-func (t *Ticket) Done() { t.done(false) }
+// one that was. The request it stood for never reached lichess, so it is not
+// counted: the allowance it was charged comes back, and the next request is
+// not spaced after it.
+func (t *Ticket) Done() {
+	if t == nil || t.g == nil {
+		return
+	}
+	g := t.g
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.inflight[t] {
+		return
+	}
+	delete(g.inflight, t)
+	now := time.Now()
+	g.credit, g.creditAt = min(gateRefill, g.saved(now)+gateGrid), now
+	g.pump()
+}
 
 type ctxKey int
 

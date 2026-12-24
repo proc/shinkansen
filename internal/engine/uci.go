@@ -95,11 +95,15 @@ func (e *uciEngine) Threads() int {
 // syncThreads applies a pending thread count unless a search is running;
 // that search applies it itself when it ends.
 func (e *uciEngine) syncThreads() {
-	if !e.smu.TryLock() {
-		return
+	// Again after unlocking: a count asked for while this one was being
+	// applied found the lock taken and left it to us.
+	for e.threadsWant.Load() != e.threadsSet.Load() && e.p.alive() {
+		if !e.smu.TryLock() {
+			return
+		}
+		e.syncThreadsLocked()
+		e.smu.Unlock()
 	}
-	defer e.smu.Unlock()
-	e.syncThreadsLocked()
 }
 
 // syncThreadsLocked tells the engine the thread count last asked for, if it
@@ -553,7 +557,10 @@ func (e *uciEngine) waitBestmove(ctx context.Context) (string, error) {
 		case <-e.p.done:
 			return "", ErrEngineDied
 		case <-time.After(10 * time.Second):
-			return "", errors.New("engine ignored stop")
+			// Its bestmove may still come, and would be taken for the next
+			// search's: this engine cannot be used again.
+			e.p.kill(0)
+			return "", fmt.Errorf("engine ignored stop: %w", ErrEngineDied)
 		}
 	}
 }
@@ -578,7 +585,9 @@ func (e *uciEngine) stopPonderLocked() {
 	case <-e.bestmove:
 	case <-e.p.done:
 	case <-time.After(10 * time.Second):
-		e.log("engine did not answer stop while pondering")
+		// As in waitBestmove: a late bestmove would answer the next search.
+		e.log("engine did not answer stop while pondering; killing it")
+		e.p.kill(0)
 	}
 	e.pondering = false
 	e.ponderNow.Store(false)

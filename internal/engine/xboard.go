@@ -297,6 +297,13 @@ func (e *xboardEngine) Search(ctx context.Context, req SearchRequest) (*Result, 
 	}
 	l := liveLimits(req, time.Since(start).Milliseconds())
 	switch {
+	case l.Nodes > 0:
+		// XBoard has no node limit of its own. "nps N" makes the engine
+		// count its time in nodes, N to the second, so one second a move is
+		// N nodes a move. The clock means nothing to it then, so none is
+		// sent. ("new" above put the engine back on real time.)
+		send(fmt.Sprintf("nps %d", l.Nodes))
+		send("st 1")
 	case l.MoveTime > 0:
 		send(fmt.Sprintf("st %d", max64(l.MoveTime/1000, 1)))
 	case l.WTime > 0 || l.BTime > 0:
@@ -313,12 +320,19 @@ func (e *xboardEngine) Search(ctx context.Context, req SearchRequest) (*Result, 
 	if l.Depth > 0 {
 		send(fmt.Sprintf("sd %d", l.Depth))
 	}
-	if l.Nodes > 0 {
-		send(fmt.Sprintf("nps %d", l.Nodes))
-	}
 	e.mu.Lock()
 	e.info = Info{}
 	e.mu.Unlock()
+	// Anything left from the last search (a result claim after its move)
+	// would be taken for this one's answer, and every later answer would be
+	// one search late.
+	for drained := false; !drained; {
+		select {
+		case <-e.moves:
+		default:
+			drained = true
+		}
+	}
 	send("go")
 
 	var line string

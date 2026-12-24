@@ -89,7 +89,17 @@ func (c *Client) BaseURL() string { return c.base }
 // endpointKey groups paths by their first segments so rate limits on one
 // game don't block others' unrelated endpoints.
 func endpointKey(path string) string {
+	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	// A game's endpoints are api/bot/game/<id>/<action>: grouped by action,
+	// so that a 429 for chat does not stop moves (and lose games on time).
+	if len(parts) >= 5 && parts[0] == "api" && parts[1] == "bot" && parts[2] == "game" && parts[3] != "stream" {
+		return "api/bot/game/" + parts[4]
+	}
+	// One limit for every game's export, whichever game it was asked for.
+	if len(parts) >= 2 && parts[0] == "game" && parts[1] == "export" {
+		return "game/export"
+	}
 	if len(parts) > 3 {
 		parts = parts[:3]
 	}
@@ -196,6 +206,12 @@ func (c *Client) doAccept(ctx context.Context, method, path string, form url.Val
 	if err != nil {
 		return err
 	}
+	// Again after the wait in the queue: another request to this endpoint
+	// may have been told to back off meanwhile.
+	if err := c.checkLimit(path); err != nil {
+		turn.Done()
+		return err
+	}
 	resp, err := c.http.Do(req)
 	turn.done(err == nil)
 	if err != nil {
@@ -238,50 +254,43 @@ func (c *Client) Stream(ctx context.Context, path string, idle time.Duration, fn
 	if err != nil {
 		return err
 	}
+	if err := c.checkLimit(path); err != nil {
+		turn.Done()
+		return err
+	}
+	// Watchdog: cancel the request if nothing (not even a keep-alive) arrives
+	// for idle. It runs from before the request is sent: the stream client
+	// has no timeout of its own, so a server that never answered would
+	// otherwise hold the caller for good.
+	var timedOut atomic.Bool
+	watchdog := time.AfterFunc(idle, func() {
+		timedOut.Store(true)
+		cancel()
+	})
+	defer watchdog.Stop()
 	resp, err := c.stream.Do(req)
 	turn.done(err == nil)
 	if err != nil {
+		if timedOut.Load() {
+			return fmt.Errorf("%w: no answer for %s", ErrStreamIdle, idle)
+		}
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		c.setLimit(path, time.Minute)
-	}
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &HTTPError{Status: resp.StatusCode, Body: string(b), Path: path}
-	}
-
-	// Watchdog: cancel the request if nothing (not even a keep-alive) arrives.
-	alive := make(chan struct{}, 1)
-	var timedOut atomic.Bool
-	go func() {
-		t := time.NewTimer(idle)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-alive:
-				if !t.Stop() {
-					<-t.C
-				}
-				t.Reset(idle)
-			case <-t.C:
-				timedOut.Store(true)
-				cancel()
-				return
-			}
+		he := &HTTPError{Status: resp.StatusCode, Body: string(b), Path: path}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			he.RetryAfter = retryAfter(resp.Header, b)
+			c.setLimit(path, he.RetryAfter)
 		}
-	}()
+		return he
+	}
 
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	for sc.Scan() {
-		select {
-		case alive <- struct{}{}:
-		default:
-		}
+		watchdog.Reset(idle)
 		line := bytes.TrimSpace(sc.Bytes())
 		var err error
 		if len(line) == 0 {
@@ -388,49 +397,24 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// ExportPGN and ExportGameJSON go through doAccept like every other request,
+// so a 429 for one export holds back the next ones.
 func (c *Client) ExportPGN(ctx context.Context, gameID string) (string, error) {
-	if err := c.checkLimit("game/export"); err != nil {
-		return "", err
-	}
-	req, err := c.newRequest(ctx, http.MethodGet, c.base+"game/export/"+gameID+"?clocks=true&evals=false&opening=true", nil, true)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Accept", "application/x-chess-pgn")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return "", &HTTPError{Status: resp.StatusCode, Body: string(b), Path: "game/export"}
-	}
-	return string(b), nil
+	var pgn string
+	err := c.doAccept(ctx, http.MethodGet, "game/export/"+url.PathEscape(gameID)+"?clocks=true&evals=false&opening=true", nil, &pgn, "application/x-chess-pgn")
+	return pgn, err
 }
 
 // ExportGameJSON returns lichess's own record of a game as JSON: status,
 // winner, moves (SAN), clocks per move (centiseconds), opening, and the
 // server analysis when there is one.
 func (c *Client) ExportGameJSON(ctx context.Context, gameID string) (json.RawMessage, error) {
-	if err := c.checkLimit("game/export"); err != nil {
-		return nil, err
-	}
-	req, err := c.newRequest(ctx, http.MethodGet, c.base+"game/export/"+url.PathEscape(gameID)+"?clocks=true&evals=true&opening=true&accuracy=true&division=true&literate=false", nil, true)
+	var b string
+	err := c.doAccept(ctx, http.MethodGet, "game/export/"+url.PathEscape(gameID)+"?clocks=true&evals=true&opening=true&accuracy=true&division=true&literate=false", nil, &b, "application/json")
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 300 {
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(b), Path: "game/export"}
-	}
-	if !json.Valid(b) {
+	if !json.Valid([]byte(b)) {
 		return nil, fmt.Errorf("game export: not JSON")
 	}
 	return json.RawMessage(b), nil

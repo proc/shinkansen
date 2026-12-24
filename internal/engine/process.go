@@ -32,6 +32,7 @@ type process struct {
 func startProcess(path string, args []string, dir string, silenceStderr bool, log Logger) (*process, error) {
 	cmd := exec.Command(path, args...)
 	cmd.Dir = dir
+	ownGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -130,7 +131,12 @@ func (p *process) kill(grace time.Duration) {
 	select {
 	case <-p.done:
 	case <-time.After(grace):
-		_ = p.cmd.Process.Kill()
-		<-p.done
+		killGroup(p.cmd)
+		// Not forever: a child of the engine (a wrapper script's) can keep
+		// the pipe open after the engine itself is gone.
+		select {
+		case <-p.done:
+		case <-time.After(5 * time.Second):
+		}
 	}
 }

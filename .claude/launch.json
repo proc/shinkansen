@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "shinkansen-dev",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "SHINKANSEN_ADMIN_PASSWORD=$(cat /private/tmp/claude-501/s/333894018434/scratchpad/pw) exec go run ./cmd/shinkansen -listen 127.0.0.1:8099 -data /private/tmp/claude-501/s/333894018434/scratchpad/data -no-autostart"],
+      "port": 8099
+    }
+  ]
+}

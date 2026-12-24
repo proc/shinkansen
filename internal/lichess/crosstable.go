@@ -61,7 +61,13 @@ func (c *Client) GamesBetween(ctx context.Context, user, vs string, n int) ([]Pa
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/x-ndjson")
+	// Through the queue like every other /api request, and behind moves.
+	turn, err := c.turn(Background(ctx), key)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := c.http.Do(req)
+	turn.done(err == nil)
 	if err != nil {
 		return nil, err
 	}
