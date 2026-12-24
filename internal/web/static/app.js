@@ -1614,6 +1614,7 @@ function replayMoves(fen, moves) {
 // on; "Live" (or picking the latest move) follows the game again.
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const pickedPly = new Map(); // game id -> moves played in the position shown; none: live
+const mlShown = new Map(); // game id -> the move and move count its list was last scrolled for
 
 // viewedPly is how many of the game's moves the card's board shows.
 function viewedPly(g) {
@@ -1659,7 +1660,7 @@ function moveListHTML(g) {
     <div class="ml-head"><span>${at < n ? `Showing move ${at} of ${n}` : 'Moves'}</span>
       ${at < n ? `<button type="button" class="small ml-live" data-ply="${n}" data-g="${id}">${ic('play')}Live</button>` : ''}
       <span class="ml-navs">${nav(0, 'skip-back', 'Start position', at === 0)}${nav(at - 1, 'chevron-left', 'Previous move', at === 0)}${nav(at + 1, 'chevron-right', 'Next move', at >= n)}${nav(n, 'skip-forward', 'Latest move', at >= n)}</span></div>
-    <div class="ml-moves" tabindex="0" data-keep-scroll="${id}" aria-label="Moves; arrow keys step through them">${rows}</div>
+    <div class="ml-moves" tabindex="0" aria-label="Moves; arrow keys step through them">${rows}</div>
   </div>`;
 }
 
@@ -1682,15 +1683,19 @@ function bindMoveLists() {
       ev.preventDefault();
       pickMove(id, to);
     };
-    // Keep the move shown in sight: the latest one while live.
-    const on = $('.ml-mv.on', box);
+    // Keep the move shown in sight (the latest one while live), whenever it
+    // changes: between changes the list can be scrolled freely.
     const key = `${at}/${n}`;
-    if (box.dataset.shown === key) return;
-    box.dataset.shown = key;
+    // (_placed: a list element made anew starts at the top, whatever the map says.)
+    if (mlShown.get(id) === key && box._placed) return;
+    mlShown.set(id, key);
+    box._placed = true;
+    const on = $('.ml-mv.on', box);
     if (!on) { box.scrollTop = 0; return; }
-    const top = on.offsetTop - box.offsetTop, bottom = top + on.offsetHeight;
-    if (top < box.scrollTop) box.scrollTop = top - 4;
-    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight + 4;
+    const br = box.getBoundingClientRect(), r = on.getBoundingClientRect();
+    const top = r.top - br.top + box.scrollTop, bottom = top + r.height;
+    if (top < box.scrollTop + 4) box.scrollTop = top - 4;
+    else if (bottom > box.scrollTop + box.clientHeight - 4) box.scrollTop = bottom - box.clientHeight + 4;
   });
 }
 
