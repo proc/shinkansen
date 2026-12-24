@@ -60,7 +60,9 @@ On a machine with few cores, turn on **Share engine threads between games** (use
 The machine's threads are then split between all games being played, across every bot: one game searches
 with all of them, two games get half each, three a third each, and so on, never less than one. The split is
 redone whenever a game starts or ends, and each engine is sent a new `Threads` value mid-game: at once if it
-is idle or pondering (the ponder search is restarted), otherwise as soon as it has played its move. While
+is idle or pondering (the ponder search is restarted). An engine thinking about its move is stopped and
+restarted with the rest of its clock when it has to give threads up, so a fast game that starts beside a long
+think gets its share right away; with under 10 s left, or to get more threads, it plays its move first. While
 sharing is on it replaces the `Threads` value in each bot's engine options. **Threads to share** defaults to
 every CPU core; set it lower to leave cores free. Only UCI engines with a `Threads` option take part; any
 other engine is counted as using one thread.

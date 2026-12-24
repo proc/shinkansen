@@ -46,6 +46,9 @@ type uciEngine struct {
 	// configured count. They differ while a search is in the way.
 	threadsWant atomic.Int64
 	threadsSet  atomic.Int64
+	// fewerThreads wakes a running search that holds more threads than it is
+	// now allowed (see waitSearch).
+	fewerThreads chan struct{}
 
 	// optVals are the option values last sent, keyed by lower-case name.
 	optMu   sync.Mutex
@@ -56,8 +59,10 @@ type uciEngine struct {
 // its configured count) and reports whether the engine has a Threads option.
 // UCI only allows setoption while the engine is not searching, so the change
 // takes effect at once if the engine is idle or pondering (the ponder search
-// is stopped and started again), and otherwise as soon as the running search
-// has produced its move. Safe from any goroutine; does not block.
+// is stopped and started again). A search for a move is only interrupted to
+// take threads away, which another game is waiting for (see waitSearch);
+// extra threads wait until it has produced its move. Safe from any goroutine;
+// does not block.
 func (e *uciEngine) SetThreads(n int) bool {
 	o, ok := e.opts["threads"]
 	if !ok || o.Type != "spin" {
@@ -73,9 +78,30 @@ func (e *uciEngine) SetThreads(n int) bool {
 	}
 	e.threadsWant.Store(int64(n))
 	if int64(n) != e.threadsSet.Load() {
+		if e.tooManyThreads() {
+			select {
+			case e.fewerThreads <- struct{}{}:
+			default: // already told
+			}
+		}
 		go e.syncThreads()
 	}
 	return true
+}
+
+// tooManyThreads reports whether the engine searches with more threads than
+// it was last asked to.
+func (e *uciEngine) tooManyThreads() bool {
+	return e.threadCount(e.threadsWant.Load()) < e.threadCount(e.threadsSet.Load())
+}
+
+// threadCount is the number of threads n stands for: 0 is the configured one.
+func (e *uciEngine) threadCount(n int64) int {
+	if n > 0 {
+		return int(n)
+	}
+	c, _ := strconv.Atoi(optionValue(e.configuredThreads()))
+	return c
 }
 
 // Threads is the thread count the engine is searching with now: the one it
@@ -85,11 +111,7 @@ func (e *uciEngine) Threads() int {
 	if _, ok := e.opts["threads"]; !ok {
 		return 0
 	}
-	if n := e.threadsSet.Load(); n > 0 {
-		return int(n)
-	}
-	n, _ := strconv.Atoi(optionValue(e.configuredThreads()))
-	return n
+	return e.threadCount(e.threadsSet.Load())
 }
 
 // syncThreads applies a pending thread count unless a search is running;
@@ -154,6 +176,8 @@ func newUCI(p *process, cfg config.EngineConfig, log Logger) (*uciEngine, error)
 		opts:     map[string]Option{},
 		other:    make(chan string, 512),
 		bestmove: make(chan string, 4),
+
+		fewerThreads: make(chan struct{}, 1),
 	}
 	p.setHandler(e.handle)
 	if err := e.handshake(); err != nil {
@@ -447,8 +471,6 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 	e.mu.Unlock()
 	key := positionCommand(req.InitialFEN, req.Moves)
 
-	var line string
-	var err error
 	ponderHit := false
 	// Our clock runs from here: the ponder search below is given what is left of it.
 	start := req.ClockStart
@@ -468,7 +490,6 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		e.mu.Unlock()
 		ponderHit = true
 		_ = e.p.send("ponderhit")
-		line, err = e.waitBestmove(ctx)
 	} else {
 		if e.pondering {
 			e.stopPonderLocked()
@@ -477,10 +498,13 @@ func (e *uciEngine) Search(ctx context.Context, req SearchRequest) (*Result, err
 		e.resetInfo()
 		_ = e.p.send(key)
 		_ = e.p.send(goCommand(liveLimits(req, time.Since(start).Milliseconds()), false, req.SearchMoves))
-		line, err = e.waitBestmove(ctx)
 	}
+	line, restarted, err := e.waitSearch(ctx, req, key, start)
 	if err != nil {
 		return nil, err
+	}
+	if restarted {
+		ponderHit = false // the move came from a search of its own
 	}
 	res := e.parseBestmove(line)
 	if res.Move == "" || res.Move == "(none)" || res.Move == "0000" {
@@ -539,6 +563,89 @@ func ponderLimits(req SearchRequest, spent int64) Limits {
 		l.BTime += inc
 	}
 	return l
+}
+
+// minRestartClock is the least time on our clock, in ms, with which a search
+// is interrupted to give up threads. With less, it is over soon anyway, and
+// starting again costs time the game may not have.
+const minRestartClock = 10_000
+
+// waitSearch waits for the running search's move. If the engine must give up
+// threads meanwhile (another game has started), the search is stopped and
+// started again with the new count and what is left of the clock: a long
+// think would otherwise keep its threads until it ends, and a bullet game
+// beside it could be over by then, played on cores they both use. The engine
+// keeps its hash table, so it is soon back where it was. It does not know
+// that it has already thought about this move, though, and would plan a whole
+// think again (Esper took up to three times as long), so what it gets is
+// limited: see restartTime. restarted says that this happened. The caller
+// holds smu.
+func (e *uciEngine) waitSearch(ctx context.Context, req SearchRequest, key string, start time.Time) (line string, restarted bool, err error) {
+	// The move of a search we stop for good.
+	stop := func() (string, bool, error) {
+		stopped, cancel := context.WithCancel(ctx)
+		cancel()
+		line, err := e.waitBestmove(stopped)
+		return line, restarted, err
+	}
+	var timeUp <-chan time.Time
+	for {
+		select {
+		case l := <-e.bestmove:
+			return l, restarted, nil
+		default:
+		}
+		select {
+		case l := <-e.bestmove:
+			return l, restarted, nil
+		case <-e.fewerThreads:
+			l := liveLimits(req, time.Since(start).Milliseconds())
+			if !e.tooManyThreads() || !restartable(l, req.WhiteToMove) {
+				continue
+			}
+			// Its move stands if the search is to end here.
+			if line, _, err := stop(); err != nil || ctx.Err() != nil {
+				return line, restarted, err
+			}
+			e.syncThreadsLocked()
+			e.resetInfo()
+			l = liveLimits(req, time.Since(start).Milliseconds())
+			_ = e.p.send(key)
+			_ = e.p.send(goCommand(l, false, req.SearchMoves))
+			restarted = true
+			timer := time.NewTimer(restartTime(l, req.WhiteToMove))
+			defer timer.Stop()
+			timeUp = timer.C
+			e.log("search restarted with fewer threads")
+		case <-e.p.done:
+			return "", restarted, ErrEngineDied
+		case <-timeUp:
+			return stop()
+		case <-ctx.Done():
+			return stop()
+		}
+	}
+}
+
+// restartTime is how long a restarted search may take: about what a move
+// gets on that clock.
+func restartTime(l Limits, white bool) time.Duration {
+	ours, inc := l.BTime, l.BInc
+	if white {
+		ours, inc = l.WTime, l.WInc
+	}
+	return time.Duration(min(ours/40+inc, ours/2)) * time.Millisecond
+}
+
+// restartable reports whether a search with these limits may be stopped and
+// started again: it must run on the clock alone (a fixed time, depth or node
+// count would start over) with enough of it left.
+func restartable(l Limits, white bool) bool {
+	ours := l.BTime
+	if white {
+		ours = l.WTime
+	}
+	return ours >= minRestartClock && l.MoveTime == 0 && l.Depth == 0 && l.Nodes == 0
 }
 
 // waitBestmove waits for bestmove; on ctx cancellation it stops the engine
