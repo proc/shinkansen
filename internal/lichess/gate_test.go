@@ -224,3 +224,29 @@ func TestGateHeldDetection(t *testing.T) {
 		t.Fatal("not queueing after two held moves")
 	}
 }
+
+// An answer from a cache near us must not become the round trip to lichess:
+// every move would then count as held, and wait far too long in the queue.
+func TestGateCachedAnswers(t *testing.T) {
+	const far = 155 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			time.Sleep(far)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "tok")
+	if err := c.do(context.Background(), http.MethodGet, "api/bot/online", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		sendMove(t, c, "game", time.Minute)
+	}
+	if c.Throttled() {
+		t.Error("queueing with nothing held")
+	}
+	if rt := c.gate.roundTrip(); rt < far {
+		t.Errorf("round trip %v, want at least %v", rt, far)
+	}
+}

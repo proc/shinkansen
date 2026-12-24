@@ -78,7 +78,10 @@ type Ticket struct {
 	sampled bool // its round trip tells whether lichess holds requests
 	early   bool
 	used    bool
-	Waited  time.Duration
+	// cacheable: a cache near us may answer instead of lichess, so its round
+	// trip says nothing about how far away lichess is.
+	cacheable bool
+	Waited    time.Duration
 }
 
 type gate struct {
@@ -268,11 +271,15 @@ func (t *Ticket) done(ok bool) {
 	now := time.Now()
 	gap := now.Sub(g.last)
 	g.last = now
-	// Every answered request says how quick a round trip can be, not only
-	// moves: when the first moves after a start are all held (the start's own
+	// Every request lichess itself answered says how quick a round trip can
+	// be, not only moves: when the first moves after a start are all held (the start's own
 	// requests can spend the allowance), moves alone would make the held time
 	// the baseline, and then nothing counts as held and nothing is spaced.
-	if ok {
+	// Plain GETs do not count: Cloudflare answers some (api/bot/online) from
+	// its cache in 8 ms where lichess takes 155, and with that as the baseline
+	// every move counts as held and waits twice as long as it must (games
+	// d1RFdNHH and N3qBAF8i, both lost on time).
+	if ok && !t.cacheable {
 		g.noteRoundTrip(now.Sub(t.granted), now)
 	}
 	if ok && t.sampled {

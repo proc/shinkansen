@@ -66,6 +66,9 @@ func (c *Client) GamesBetween(ctx context.Context, user, vs string, n int) ([]Pa
 	if err != nil {
 		return nil, err
 	}
+	if turn != nil {
+		turn.cacheable = true
+	}
 	resp, err := c.http.Do(req)
 	turn.done(err == nil)
 	if err != nil {

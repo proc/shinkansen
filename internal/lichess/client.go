@@ -212,6 +212,9 @@ func (c *Client) doAccept(ctx context.Context, method, path string, form url.Val
 		turn.Done()
 		return err
 	}
+	if turn != nil {
+		turn.cacheable = method == http.MethodGet
+	}
 	resp, err := c.http.Do(req)
 	turn.done(err == nil)
 	if err != nil {
