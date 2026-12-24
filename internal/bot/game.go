@@ -76,7 +76,8 @@ type gameRunner struct {
 	// unsent is a move chosen for the current position that lichess has not
 	// taken (the request failed on the way): it is sent again as it is,
 	// without another search.
-	ended  bool // the stream said the game is over (under mu); see endSearch
+	ended  bool     // the stream said the game is over (under mu); see endSearch
+	san    []string // the moves in SAN so far (see sanMoves)
 	unsent *unsentMove
 	// gotFull: the current stream delivered the game, so it counts as a
 	// connection that worked.
@@ -662,14 +663,14 @@ func (g *gameRunner) rebuildBoard() {
 	if g.board != nil && len(moves) >= len(g.boardMoves) && slices.Equal(moves[:len(g.boardMoves)], g.boardMoves) {
 		for _, m := range moves[len(g.boardMoves):] {
 			if !playUCI(g.board, m) {
-				g.board, g.boardMoves = nil, nil
+				g.board, g.boardMoves, g.san = nil, nil, nil
 				return
 			}
 			g.boardMoves = append(g.boardMoves, m)
 		}
 		return
 	}
-	g.board, g.boardMoves = nil, nil
+	g.board, g.boardMoves, g.san = nil, nil, nil
 	v := g.full.Variant.Key
 	if v != "standard" && v != "fromPosition" && v != "" {
 		return
@@ -689,6 +690,20 @@ func (g *gameRunner) rebuildBoard() {
 		}
 	}
 	g.board, g.boardMoves = b, slices.Clone(moves)
+}
+
+// sanMoves are the game's moves as they are written, for the panel's move
+// list. Only the moves played since the last call are worked out.
+func (g *gameRunner) sanMoves() []string {
+	if g.board == nil {
+		return nil
+	}
+	pos, mv := g.board.Positions(), g.board.Moves()
+	for i := len(g.san); i < len(mv) && i < len(pos); i++ {
+		g.san = append(g.san, chess.AlgebraicNotation{}.Encode(pos[i], mv[i]))
+	}
+	// Capped, so that a later append cannot write into what a view holds.
+	return g.san[:len(g.san):len(g.san)]
 }
 
 // openingName names the opening on the board: standard games from the
@@ -771,8 +786,13 @@ func (g *gameRunner) onState(ctx context.Context, s *lichess.GameState) bool {
 	if n := len(moves); prevMoves > 0 && n == prevMoves+1 && g.plyIsWhite(n-1) != (g.me == "white") {
 		g.logf("info", "%s %s played by %s", g.moveLabel(n-1), g.sanAt(n-1, moves[n-1]), g.opponent().DisplayName())
 	}
+	san := g.sanMoves()
 	g.updateView(func(v *GameView) {
 		v.Moves = moves
+		v.SAN = san
+		if fen := g.full.InitialFEN; fen != "startpos" {
+			v.InitialFEN = fen
+		}
 		v.WTime, v.BTime = s.WTime, s.BTime
 		v.clockAt = time.Now()
 		v.Status = s.Status

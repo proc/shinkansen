@@ -39,8 +39,14 @@ type GameView struct {
 	Rated          bool     `json:"rated"`
 	FEN            string   `json:"fen,omitempty"`
 	Moves          []string `json:"moves"`
-	WTime          int64    `json:"wtime"`
-	BTime          int64    `json:"btime"`
+	// SAN are the moves as they are written (Nf3), one per move, and
+	// InitialFEN the position they start from ("": the usual one). The panel
+	// lists the moves and shows the position after any of them. Only for
+	// games whose board is followed (standard chess).
+	SAN        []string `json:"san,omitempty"`
+	InitialFEN string   `json:"initial_fen,omitempty"`
+	WTime      int64    `json:"wtime"`
+	BTime      int64    `json:"btime"`
 	// ClockAge is how long ago, in ms, lichess reported WTime and BTime:
 	// the side to move has used that much of its time since.
 	ClockAge       int64         `json:"clock_age"`

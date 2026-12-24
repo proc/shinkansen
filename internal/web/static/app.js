@@ -62,6 +62,9 @@ const ICONS = {
   'log-in': '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+  'skip-back': '<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>',
+  'skip-forward': '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
   pencil: '<path d="M21.2 6.8a1 1 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6L7 20.7a2 2 0 0 0 .8-.5z"/><path d="m15 5 4 4"/>',
@@ -1252,8 +1255,12 @@ function h2hHTML(b, g) {
 
 function gameHTML(b, g) {
   const flip = g.color === 'black';
-  const last = g.moves && g.moves.length ? g.moves[g.moves.length - 1] : '';
-  const board = g.fen ? boardHTML(g.fen, flip, last, g.id, g.moves) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
+  // An earlier position picked from the move list, or the game as it stands.
+  const at = viewedPly(g), past = at < (g.moves || []).length;
+  const shown = past ? g.moves.slice(0, at) : g.moves;
+  const fen = past ? fenAfter(g, at) || g.fen : g.fen;
+  const last = shown && shown.length ? shown[shown.length - 1] : '';
+  const board = g.fen ? boardHTML(fen, flip, last, g.id, shown) : `<div class="nofen">${esc(g.variant)} — live board unavailable for this variant<br><br>${esc((g.moves || []).slice(-12).join(' '))}</div>`;
   const myClock = g.color === 'white' ? 'w' : 'b';
   const oppClock = myClock === 'w' ? 'b' : 'w';
   const whiteToMove = sideToMove(g) === 'w';
@@ -1273,6 +1280,7 @@ function gameHTML(b, g) {
       ${g.move_source && g.move_source !== 'engine' ? `<span>last move: ${esc(g.move_source)}</span>` : ''}
       <span>move ${Math.floor((g.moves || []).length / 2) + 1}</span>
     </div>
+    ${moveListHTML(g)}
     ${h2hHTML(b, g)}
     ${engineStatsHTML(g.live)}
     <div class="chat" data-chat="${esc(g.id)}">${chat.length ? chat.map((c) => `<div><span class="room">[${esc(c.room === 'spectator' ? 'spec' : 'game')}]</span> <b>${esc(c.username)}</b>: ${esc(c.text)}</div>`).join('') : '<span class="subtle">No chat</span>'}</div>
@@ -1444,6 +1452,7 @@ function bindOverview(b) {
     f.text.value = '';
   });
   $$('.chat').forEach((c) => c.scrollTop = c.scrollHeight);
+  bindMoveLists();
   const cb = $('#chBtn'); if (cb) cb.onclick = () => challengeModal(b);
 }
 
@@ -1557,8 +1566,23 @@ const sqName = (f, r) => 'abcdefgh'[f] + (r + 1);
 // slidesByMoves replays moves (UCI) on the position fen and returns where
 // each piece that moved went, or null when a move makes no sense there.
 function slidesByMoves(fen, moves) {
+  const at = replayMoves(fen, moves);
+  if (!at) return null;
+  const out = [];
+  for (const [sq, pc] of Object.entries(at)) {
+    if (sq === pc.from) continue;
+    const a = sqIdx(pc.from), b = sqIdx(sq);
+    out.push({ to: sq, df: a.f - b.f, dr: a.r - b.r });
+  }
+  return out;
+}
+
+// replayMoves plays moves (UCI) on the position fen and returns what stands
+// where afterwards (square -> { p: piece, from: its square in fen }), or
+// null when a move makes no sense there.
+function replayMoves(fen, moves) {
   const g = fenGrid(fen);
-  const at = {}; // square -> { p, from }
+  const at = {};
   for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) { const p = g[7 - r]?.[f]; if (p) at[sqName(f, r)] = { p, from: sqName(f, r) }; }
   for (const m of moves) {
     if (!/^[a-h][1-8][a-h][1-8][qrbnk]?$/.test(m)) return null;
@@ -1581,13 +1605,93 @@ function slidesByMoves(fen, moves) {
     if (m.length === 5) pc.p = white ? m[4].toUpperCase() : m[4];
     at[to] = pc;
   }
-  const out = [];
-  for (const [sq, pc] of Object.entries(at)) {
-    if (sq === pc.from) continue;
-    const a = sqIdx(pc.from), b = sqIdx(sq);
-    out.push({ to: sq, df: a.f - b.f, dr: a.r - b.r });
+  return at;
+}
+
+// ---------- move list ----------
+// Each game card lists the game's moves. Picking one shows the position
+// after it on the card's board, which then stays there while the game goes
+// on; "Live" (or picking the latest move) follows the game again.
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+const pickedPly = new Map(); // game id -> moves played in the position shown; none: live
+
+// viewedPly is how many of the game's moves the card's board shows.
+function viewedPly(g) {
+  const n = (g.moves || []).length, p = pickedPly.get(g.id);
+  return p == null || p >= n || !canPickMoves(g) ? n : Math.max(p, 0);
+}
+const canPickMoves = (g) => !!g.fen && (g.san || []).length === (g.moves || []).length && (g.moves || []).length > 0;
+
+// fenAfter is the position after the first n moves (the pieces only, which
+// is all a board shows), or '' when the moves cannot be followed.
+function fenAfter(g, n) {
+  const at = replayMoves(g.initial_fen || START_FEN, g.moves.slice(0, n));
+  if (!at) return '';
+  const rows = [];
+  for (let r = 7; r >= 0; r--) {
+    let row = '', gap = 0;
+    for (let f = 0; f < 8; f++) {
+      const pc = at[sqName(f, r)];
+      if (!pc) { gap++; continue; }
+      row += (gap || '') + pc.p; gap = 0;
+    }
+    rows.push(row + (gap || ''));
   }
-  return out;
+  return rows.join('/');
+}
+
+function moveListHTML(g) {
+  if (!canPickMoves(g)) return '';
+  const n = g.moves.length, at = viewedPly(g), id = esc(g.id);
+  // A game from a position with Black to move starts on Black's half of a row.
+  const first = (g.initial_fen || START_FEN).split(' ');
+  const off = first[1] === 'b' ? 1 : 0, no = (+first[5] || 1) - 1;
+  // A move number stays on the line of its moves.
+  let rows = '';
+  for (let i = 0; i < n; i++) {
+    const k = i + off, opens = k % 2 === 0 || i === 0;
+    if (opens) rows += `<span class="ml-row"><span class="ml-no">${no + Math.floor(k / 2) + 1}${k % 2 ? '…' : '.'}</span>`;
+    rows += `<button type="button" class="ml-mv${at === i + 1 ? ' on' : ''}" data-ply="${i + 1}" data-g="${id}">${esc(g.san[i])}</button>`;
+    if (k % 2 === 1 || i === n - 1) rows += '</span>';
+  }
+  const nav = (ply, icon, label, off) => `<button type="button" class="ml-nav" data-ply="${ply}" data-g="${id}" title="${label}" aria-label="${label}"${off ? ' disabled' : ''}>${ic(icon)}</button>`;
+  return `<div class="movelist${at < n ? ' past' : ''}" data-moves="${id}" data-at="${at}" data-n="${n}">
+    <div class="ml-head"><span>${at < n ? `Showing move ${at} of ${n}` : 'Moves'}</span>
+      ${at < n ? `<button type="button" class="small ml-live" data-ply="${n}" data-g="${id}">${ic('play')}Live</button>` : ''}
+      <span class="ml-navs">${nav(0, 'skip-back', 'Start position', at === 0)}${nav(at - 1, 'chevron-left', 'Previous move', at === 0)}${nav(at + 1, 'chevron-right', 'Next move', at >= n)}${nav(n, 'skip-forward', 'Latest move', at >= n)}</span></div>
+    <div class="ml-moves" tabindex="0" data-keep-scroll="${id}" aria-label="Moves; arrow keys step through them">${rows}</div>
+  </div>`;
+}
+
+// pickMove shows the position after ply moves of game id; the latest (or
+// beyond) is the live game again.
+function pickMove(id, ply) {
+  const g = (cur()?.games || []).find((x) => x.id === id) || [...endedGames.values()].map((e) => e.g).find((x) => x.id === id);
+  const n = g ? (g.moves || []).length : 0;
+  if (ply >= n) pickedPly.delete(id); else pickedPly.set(id, Math.max(ply, 0));
+  renderBody();
+}
+
+function bindMoveLists() {
+  $$('.movelist [data-ply]').forEach((b) => b.onclick = () => pickMove(b.dataset.g, +b.dataset.ply));
+  $$('.movelist').forEach((ml) => {
+    const box = $('.ml-moves', ml), at = +ml.dataset.at, n = +ml.dataset.n, id = ml.dataset.moves;
+    box.onkeydown = (ev) => {
+      const to = { ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: 0, ArrowDown: n, Home: 0, End: n }[ev.key];
+      if (to == null) return;
+      ev.preventDefault();
+      pickMove(id, to);
+    };
+    // Keep the move shown in sight: the latest one while live.
+    const on = $('.ml-mv.on', box);
+    const key = `${at}/${n}`;
+    if (box.dataset.shown === key) return;
+    box.dataset.shown = key;
+    if (!on) { box.scrollTop = 0; return; }
+    const top = on.offsetTop - box.offsetTop, bottom = top + on.offsetHeight;
+    if (top < box.scrollTop) box.scrollTop = top - 4;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight + 4;
+  });
 }
 
 // slidesByDiff guesses the moves from the two positions alone.

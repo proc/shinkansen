@@ -675,6 +675,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--text) 3%, transparent);
 .games.wide .g-side .info { margin-top: 4px; }
 .games.wide .g-side .estats { margin-top: 10px; }
 .games.wide .g-side .chat { max-height: none; min-height: 60px; height: calc(var(--g-board) - 488px); }
+/* The move list takes its height from the chat, down to the chat's minimum. */
+.games.wide .g-side:has(.movelist) .chat { height: calc(var(--g-board) - 488px - 112px); }
 /* The card's padding and the player rows are counted in app.js (GAME_PAD_X,
    GAME_PLAYERS_Y): change them together. */
 .game { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
@@ -723,6 +725,23 @@ a.player:hover .pname { color: var(--accent); }
 .title.bot { color: var(--bot); font-weight: 600; }
 /* Full width like the panels below it: the game columns share the room. */
 .g-side { container-type: inline-size; }
+/* move list: the game's moves, each a button that shows its position */
+.movelist { margin-top: 10px; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--tile); font-size: 12.5px; }
+.movelist.past { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.ml-head { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 4px 0 10px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line-soft); }
+.movelist.past .ml-head > span:first-child { color: var(--text); font-weight: 600; }
+.ml-navs { margin-left: auto; display: flex; }
+.ml-nav { all: unset; display: grid; place-items: center; width: 26px; height: 24px; border-radius: 6px; color: var(--muted); cursor: pointer; }
+.ml-nav .i { width: 15px; height: 15px; }
+.ml-nav:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.ml-nav:disabled { opacity: .35; cursor: default; }
+.ml-nav:focus-visible, .ml-mv:focus-visible, .ml-moves:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ml-moves { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 1px 0; height: 70px; overflow-y: auto; padding: 4px 6px; line-height: 20px; font-variant-numeric: tabular-nums; position: relative; }
+.ml-row { display: inline-flex; white-space: nowrap; }
+.ml-no { color: var(--muted); padding: 0 2px 0 6px; min-width: 2.1em; text-align: right; }
+.ml-mv { all: unset; padding: 0 5px; border-radius: 5px; cursor: pointer; font-weight: 500; }
+.ml-mv:hover { background: var(--hover); }
+.ml-mv.on { background: var(--accent); color: var(--on-accent); }
 .h2h { display: flex; height: 58px; margin-top: 10px; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--tile); overflow: hidden; font-size: 13px; line-height: 28px; font-variant-numeric: tabular-nums; }
 .h2h-games { flex: 1 1 0; min-width: 0; display: flex; flex-flow: row-reverse wrap; align-content: flex-start; overflow: hidden; padding: 0 6px; }
 .h2h-games > * { flex: 1 0 13px; height: 56px; text-align: center; }
