@@ -82,6 +82,7 @@ type Ticket struct {
 	// trip says nothing about how far away lichess is.
 	cacheable bool
 	Waited    time.Duration
+	Resent    int // extra copies MakeMove sent because no answer came
 }
 
 type gate struct {
@@ -275,10 +276,11 @@ func (t *Ticket) done(ok bool) {
 	// be, not only moves: when the first moves after a start are all held (the start's own
 	// requests can spend the allowance), moves alone would make the held time
 	// the baseline, and then nothing counts as held and nothing is spaced.
-	// Plain GETs do not count: Cloudflare answers some (api/bot/online) from
-	// its cache in 8 ms where lichess takes 155, and with that as the baseline
-	// every move counts as held and waits twice as long as it must (games
-	// d1RFdNHH and N3qBAF8i, both lost on time).
+	// GETs do not count, plain or streamed, but for the event and game
+	// streams: Cloudflare answers some (api/bot/online) from its cache in 8 ms
+	// where lichess takes 155, and with that as the baseline every move counts
+	// as held and waits far longer than it must (games d1RFdNHH, N3qBAF8i and
+	// 2q3yJnQC, all lost on time).
 	if ok && !t.cacheable {
 		g.noteRoundTrip(now.Sub(t.granted), now)
 	}

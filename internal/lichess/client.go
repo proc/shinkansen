@@ -78,7 +78,7 @@ func New(baseURL, token string) *Client {
 		limitedUntil: map[string]time.Time{},
 		gate:         gateFor(baseURL),
 	}
-	tr := &loggingTransport{base: http.DefaultTransport, label: &c.label}
+	tr := &loggingTransport{base: sharedTransport, label: &c.label}
 	c.http = &http.Client{Timeout: 15 * time.Second, Transport: tr}
 	c.stream = &http.Client{Transport: tr}
 	return c
@@ -185,6 +185,11 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 // doAccept is do with an Accept header, for the endpoints outside /api
 // that answer a browser with a page and an API client with JSON.
 func (c *Client) doAccept(ctx context.Context, method, path string, form url.Values, out any, accept string) error {
+	return c.doWith(ctx, c.http, method, path, form, out, accept)
+}
+
+// doWith is doAccept through the HTTP client hc.
+func (c *Client) doWith(ctx context.Context, hc *http.Client, method, path string, form url.Values, out any, accept string) error {
 	if err := c.checkLimit(path); err != nil {
 		return err
 	}
@@ -215,7 +220,7 @@ func (c *Client) doAccept(ctx context.Context, method, path string, form url.Val
 	if turn != nil {
 		turn.cacheable = method == http.MethodGet
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	turn.done(err == nil)
 	if err != nil {
 		return err
@@ -271,6 +276,11 @@ func (c *Client) Stream(ctx context.Context, path string, idle time.Duration, fn
 		cancel()
 	})
 	defer watchdog.Stop()
+	if turn != nil {
+		// Lists (api/bot/online) may come from a cache near us. The event and
+		// game streams always come from lichess itself.
+		turn.cacheable = !strings.HasPrefix(path, "api/stream/") && !strings.HasPrefix(path, "api/bot/game/stream/")
+	}
 	resp, err := c.stream.Do(req)
 	turn.done(err == nil)
 	if err != nil {
@@ -362,14 +372,6 @@ func (c *Client) OnlineBots(ctx context.Context, n int) ([]User, error) {
 }
 
 // ---- game actions ----
-
-func (c *Client) MakeMove(ctx context.Context, gameID, move string, offerDraw bool) error {
-	p := fmt.Sprintf("api/bot/game/%s/move/%s", gameID, move)
-	if offerDraw {
-		p += "?offeringDraw=true"
-	}
-	return c.do(ctx, http.MethodPost, p, url.Values{}, nil)
-}
 
 // Chat gives way to moves: see Background.
 func (c *Client) Chat(ctx context.Context, gameID, room, text string) error {

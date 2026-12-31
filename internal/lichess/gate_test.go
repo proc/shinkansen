@@ -237,7 +237,11 @@ func TestGateCachedAnswers(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := New(srv.URL, "tok")
-	if err := c.do(context.Background(), http.MethodGet, "api/bot/online", nil, nil); err != nil {
+	if err := c.do(context.Background(), http.MethodGet, "api/account", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The list of online bots, the way the bots fetch it: as a stream.
+	if _, err := c.OnlineBots(context.Background(), 200); err != nil {
 		t.Fatal(err)
 	}
 	for range 4 {

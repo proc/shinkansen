@@ -1020,8 +1020,15 @@ func (g *gameRunner) playMove(ctx context.Context, cfg *config.Config) {
 	// maybeSent: a request failed in a way that does not say whether
 	// lichess took the move (a timeout, a 5xx).
 	maybeSent := resend
+	resent := 0
 	for attempt := 0; attempt < 3; attempt++ {
 		err = g.b.client.MakeMove(turn.With(ctx), g.id, res.Move, offerDraw)
+		if n := turn.Resent - resent; n > 0 {
+			resent = turn.Resent
+			tp.Resent += n
+			maybeSent = true
+			g.logf("warn", "No answer to move %s in time: sent %d more on new connections", res.Move, n)
+		}
 		if err == nil {
 			break
 		}

@@ -25,6 +25,8 @@ type APIRequest struct {
 	Ms     int64  `json:"ms"`
 	Status int    `json:"status,omitempty"`
 	Err    string `json:"error,omitempty"`
+	// NewConn: a move sent again on a connection of its own (MakeMove).
+	NewConn bool `json:"new_conn,omitempty"`
 }
 
 const reqLogSize = 8192
@@ -70,6 +72,8 @@ func RequestsBetween(from, to time.Time, max int) []APIRequest {
 type loggingTransport struct {
 	base  http.RoundTripper
 	label *atomic.Pointer[string]
+
+	newConn bool // see APIRequest.NewConn
 }
 
 func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -80,6 +84,8 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		URL:    req.URL.Host + req.URL.Path,
 		Start:  start,
 		Ms:     time.Since(start).Milliseconds(),
+
+		NewConn: t.newConn,
 	}
 	if l := t.label.Load(); l != nil {
 		r.Bot = *l

@@ -169,7 +169,10 @@ type PlyTrace struct {
 	DrawOffer     bool              `json:"draw_offer,omitempty"`
 	// Rejected are moves lichess refused before this one was accepted.
 	Rejected []string `json:"rejected,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	// Resent counts extra copies of the move, sent on new connections because
+	// lichess had not answered.
+	Resent int    `json:"resent,omitempty"`
+	Error  string `json:"error,omitempty"`
 
 	// Their moves only: whether we expected it (it was our ponder move).
 	Expected *bool `json:"expected,omitempty"`
@@ -446,7 +449,7 @@ Their moves: expected says whether it was the reply our engine predicted (ponder
 unsent_move: a move we were choosing or sending when the game ended (typical of losses on time); resign=true there means we resigned.
 result incomplete: the runner stopped before the game ended (see panic for crashes, runs for each runner's stretch). A later report for the same game, if lost, covers the whole game.
 lichess_export: lichess's own record of the game: clocks (centiseconds, one per ply, lichess's view of the clock after each move), opening, and analysis/accuracy if lichess analysed it.
-api_requests: every HTTP request shinkansen sent during the game, from all its bots (bot = which one; scheduler/web for the others): method, url, start, ms to the response headers (for streams only the opening), status or error. Lichess holds a bot's move POSTs to a 300 ms grid once moves come fast; a move held 600 ms or more lost its slot, and the requests sent from the account or the machine just before it show what may have taken the slot.
+api_requests: every HTTP request shinkansen sent during the game, from all its bots (bot = which one; scheduler/web for the others): method, url, start, ms to the response headers (for streams only the opening), status or error. Lichess holds a bot's move POSTs to a 300 ms grid once moves come fast; a move held 600 ms or more lost its slot, and the requests sent from the account or the machine just before it show what may have taken the slot. new_conn: a copy of an unanswered move, sent on a connection of its own (the ply's resent counts them; a dead connection to lichess is then the likely cause).
 log: this game's log lines including engine output; counters: restarts, reconnects, rejected moves, errors. engine (config and options), play_settings and server (thread sharing, concurrent games, CPU, load) describe the setup at the time.`
 
 // ---- recording during the game ----

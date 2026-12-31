@@ -80,6 +80,10 @@ shinkansen queues their requests together once it sees moves being held:
   minute or less a side, no increment) they also wait, up to 10 seconds each, until there is allowance to spare.
 - `move_pacing` (default 310) is the spacing in ms for a bot's moves; 0 lets them skip the queue.
 
+Lichess connections can also go dead without closing. One that brings nothing for 3 seconds is pinged, and
+replaced if no answer comes in 3 more. A move not answered in a second (2.5 while lichess is holding requests)
+is sent again on a new connection, up to three times, and the first copy lichess takes counts.
+
 The queue shares the allowance out but cannot add to it, so by default the bots play **one fast game at a
 time** (user menu → Server settings). While one is on, they offer and accept only slower games, and challenges
 to fast ones wait in the queue. Arena games, and challenges you send or accept by hand, are allowed through.

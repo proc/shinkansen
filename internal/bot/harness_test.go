@@ -222,6 +222,38 @@ func TestHarnessMoveRequestFails(t *testing.T) {
 	}
 }
 
+// A move lichess never answers is sent again long before the request times
+// out (game rwC3hJPM was lost on time with 30 s left while waiting for that).
+// A late copy may still arrive after the game has gone on: it does no harm.
+func TestHarnessMoveNeverAnswered(t *testing.T) {
+	for name, f := range map[string]lichesstest.Fault{
+		"lost": {Status: 503, Delay: 20 * time.Second},
+		"late": {Delay: 1500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := lichesstest.New(t)
+			me := s.AddBot("TestBot", "tok")
+			opp := s.AddPlayer("Human1", 1600, nil)
+			eng, _ := lichesstest.FakeEngine(t, lichesstest.EngineOpts{})
+			b, _ := harnessBot(t, s, me, eng, nil)
+			g := s.StartGame(lichesstest.GameOpts{White: me, Black: opp, Initial: 8 * time.Second, MaxPlies: 60})
+			g.WaitPlies(8, 20*time.Second)
+			f.Method, f.PathContains, f.Times = "POST", "/move/", 1
+			s.AddFault(f)
+			if st, winner := g.Wait(30 * time.Second); st != "draw" {
+				t.Fatalf("game ended with %s (winner %q)", st, winner)
+			}
+			resent := false
+			for _, e := range b.Logs() {
+				resent = resent || strings.HasPrefix(e.Message, "No answer to move")
+			}
+			if !resent {
+				t.Error("the log does not mention the resent move")
+			}
+		})
+	}
+}
+
 // Lichess answers a chat message with 429: moves must still go out.
 func TestHarnessChatRateLimitDoesNotStopMoves(t *testing.T) {
 	s := lichesstest.New(t)
